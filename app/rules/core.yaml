@@ -1,0 +1,183 @@
+# Sungur rules: one SQL WHERE clause over one evidence node table.
+# Fields: id, title, level (critical|high|medium|low|info), node (tree node id), where (DuckDB SQL),
+#         summary (SQL expression), time (SQL expression), mitre (list), description.
+# Paths in the tables keep their original case; compare with lower(...).
+
+- id: tv-svc-user-writable
+  title: Service binary in a user-writable folder
+  level: high
+  node: windows_registry_service
+  mitre: [T1543.003]
+  where: >
+    regexp_matches(lower(coalesce(image_path,'') || ' ' || coalesce(service_dll,'')),
+      '(\\users\\|\\programdata\\|\\windows\\temp\\|\\temp\\|\\perflogs\\|\\\$recycle\.bin\\|\\appdata\\)')
+    AND NOT regexp_matches(lower(image_path), '\\programdata\\microsoft\\windows defender\\')
+  summary: "name || ' → ' || coalesce(image_path, service_dll)"
+  time: '"Content Modification Time"'
+
+- id: tv-svc-lolbin
+  title: Service runs a script host or LOLBin
+  level: high
+  node: windows_registry_service
+  mitre: [T1543.003, T1218]
+  where: >
+    regexp_matches(lower(image_path),
+      '(powershell|pwsh|cmd\.exe /c|mshta|rundll32|regsvr32|wscript|cscript|certutil|bitsadmin|msiexec .*http)')
+  summary: "name || ' → ' || image_path"
+  time: '"Content Modification Time"'
+
+- id: tv-run-user-writable
+  title: Run key value points to a user-writable folder or script host
+  level: high
+  node: windows_registry_run
+  mitre: [T1547.001]
+  where: >
+    regexp_matches(lower(entries),
+      '(\\users\\[^\\]+\\appdata\\|\\programdata\\|\\temp\\|\\perflogs\\|powershell|mshta|wscript|cscript|rundll32 .*,|regsvr32)')
+  summary: "key_path || ' → ' || left(entries, 300)"
+  time: '"Content Modification Time"'
+
+- id: tv-task-lolbin
+  title: Scheduled task runs a script host or LOLBin
+  level: medium
+  node: tasks_xml
+  mitre: [T1053.005]
+  where: >
+    regexp_matches(lower(command || ' ' || arguments),
+      '(powershell|pwsh|cmd\.exe|\bcmd\b|mshta|rundll32|regsvr32|wscript|cscript|certutil|bitsadmin|curl\.exe|wmic)')
+    AND NOT regexp_matches(lower(task_path), '^\\microsoft\\')
+  summary: "task_path || ' → ' || command || ' ' || arguments"
+  time: "try_cast(left(registration_date, 19) AS TIMESTAMP)"
+
+- id: tv-task-user-writable
+  title: Scheduled task binary in a user-writable folder
+  level: medium
+  node: tasks_xml
+  mitre: [T1053.005]
+  where: >
+    regexp_matches(lower(command), '(\\users\\|\\programdata\\|\\temp\\|\\perflogs\\|\\appdata\\|%temp%|%appdata%|%localappdata%|%public%)')
+  summary: "task_path || ' → ' || command || ' ' || arguments"
+  time: "try_cast(left(registration_date, 19) AS TIMESTAMP)"
+
+- id: tv-task-hidden
+  title: Hidden scheduled task (non-Microsoft)
+  level: low
+  node: tasks_xml
+  mitre: [T1053.005]
+  where: >
+    lower(hidden) = 'true' AND NOT regexp_matches(lower(task_path), '^\\microsoft\\')
+  summary: "task_path || ' → ' || command || ' ' || arguments"
+  time: "try_cast(left(registration_date, 19) AS TIMESTAMP)"
+
+- id: tv-ps-download-cradle
+  title: PowerShell download cradle in console history
+  level: high
+  node: ps_history
+  mitre: [T1059.001, T1105]
+  where: >
+    regexp_matches(lower(command),
+      '(iwr |invoke-webrequest|irm |invoke-restmethod|downloadstring|downloadfile|net\.webclient|start-bitstransfer|bitsadmin|certutil.*-urlcache|curl(\.exe)? .*http|wget .*http)')
+  summary: "user || ': ' || left(command, 300)"
+
+- id: tv-ps-encoded
+  title: Encoded or hidden PowerShell in console history
+  level: high
+  node: ps_history
+  mitre: [T1059.001, T1027]
+  where: >
+    regexp_matches(lower(command), '(\s-e(nc|ncodedcommand)?\s+[a-z0-9+/=]{20,}|frombase64string|-w(indowstyle)?\s+hidden|-nop\b.*-w)')
+  summary: "user || ': ' || left(command, 300)"
+
+- id: tv-ps-defender-tamper
+  title: Defender tampering in console history
+  level: high
+  node: ps_history
+  mitre: [T1562.001]
+  where: >
+    regexp_matches(lower(command), '(set-mppreference|add-mppreference.*exclusion|disablerealtimemonitoring|disable.*antispyware|uninstall-windowsfeature.*defender)')
+  summary: "user || ': ' || left(command, 300)"
+
+- id: tv-ps-recon-creds
+  title: Credential access or discovery command in console history
+  level: medium
+  node: ps_history
+  mitre: [T1003, T1087]
+  where: >
+    regexp_matches(lower(command), '(mimikatz|sekurlsa|lsass|procdump|comsvcs.*minidump|ntds\.dit|vssadmin.*shadow|reg (save|export) hklm\\(sam|security|system)|net (user|group|localgroup) .*(/add|/domain)|nltest|dsquery|adfind)')
+  summary: "user || ': ' || left(command, 300)"
+
+- id: tv-amcache-user-path
+  title: Program executed from a user-writable folder (Amcache)
+  level: low
+  node: windows_registry_amcache
+  mitre: [T1204.002]
+  where: >
+    regexp_matches(lower(full_path), '(\\users\\[^\\]+\\(downloads|desktop|appdata\\local\\temp|documents)\\|\\programdata\\[^\\]+\.exe|\\windows\\temp\\|\\perflogs\\|\\users\\public\\)')
+  summary: "full_path || coalesce(' (' || nullif(company_name, '') || ')', '')"
+  time: '"Link Time"'
+
+- id: tv-recyclebin-exec
+  title: Executable, script or archive in the Recycle Bin
+  level: medium
+  node: windows_metadata_deleted_item
+  mitre: [T1070.004]
+  where: >
+    regexp_matches(lower(original_filename), '\.(exe|dll|ps1|bat|cmd|vbs|js|hta|scr|zip|7z|rar|iso)$')
+  summary: "original_filename"
+  time: '"Content Deletion Time"'
+
+- id: tv-mft-timestomp
+  title: Possible timestomping ($SI created before $FN created) in a user-writable folder
+  level: low
+  node: mft
+  mitre: [T1070.006]
+  description: >
+    Installers and archive extraction also copy old timestamps, so this is a lead, not a verdict.
+    Windows and Program Files folders are skipped.
+  where: >
+    si_before_fn AND NOT is_dir AND ext IN ('exe','dll','ps1','bat','cmd','vbs','js','hta','scr','sys')
+    AND date_diff('day', si_created, fn_created) > 1
+    AND regexp_matches(lower(path), '^c:\\(users|programdata|perflogs|windows\\temp|\$recycle\.bin)\\')
+  summary: "path || '  [$SI ' || strftime(si_created, '%Y-%m-%d') || ' / $FN ' || strftime(fn_created, '%Y-%m-%d') || ']'"
+  time: "fn_created"
+
+- id: tv-mft-usec-zero
+  title: Executable with zero sub-second $SI creation time outside Windows folders
+  level: low
+  node: mft
+  mitre: [T1070.006]
+  where: >
+    si_usec_zero AND NOT is_dir AND in_use AND ext IN ('exe','dll','ps1','sys')
+    AND NOT starts_with(lower(path), 'c:\windows\') AND NOT starts_with(lower(path), 'c:\program files')
+  summary: "path"
+  time: "si_created"
+
+- id: tv-mft-exec-user-dirs
+  title: Executable or script in Downloads / Desktop / Public / Temp
+  level: low
+  node: mft
+  mitre: [T1204.002]
+  where: >
+    NOT is_dir AND ext IN ('exe','dll','ps1','bat','cmd','vbs','js','hta','scr','msi')
+    AND regexp_matches(lower(path), '(\\users\\[^\\]+\\(downloads|desktop)\\|\\users\\public\\|\\windows\\temp\\[^\\]+$|\\appdata\\local\\temp\\[^\\]+$)')
+  summary: "path || CASE WHEN in_use THEN '' ELSE ' (deleted)' END"
+  time: "si_created"
+
+- id: tv-download-raw-ip
+  title: Browser download from a raw IP address
+  level: medium
+  node: chrome_history_file_downloaded
+  mitre: [T1105]
+  where: >
+    regexp_matches(url, '^https?://\d{1,3}(\.\d{1,3}){3}')
+  summary: "url || ' → ' || full_path"
+  time: '"Start Time"'
+
+- id: tv-sam-recent-user
+  title: Local account with recent password set
+  level: low
+  node: windows_registry_sam_users
+  mitre: [T1136.001]
+  where: "\"Last Password Set Time\" > (SELECT max(\"Last Password Set Time\") FROM p_windows_registry_sam_users) - INTERVAL 30 DAY"
+  summary: "username || ' (RID ' || account_rid || ')'"
+  time: '"Last Password Set Time"'

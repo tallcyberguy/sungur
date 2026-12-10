@@ -1,0 +1,911 @@
+/* Sungur UI: hash router, no framework, no external assets.
+ * Evidence values are attacker-influenced: everything goes through textContent, never innerHTML. */
+"use strict";
+
+const $ = (s) => document.querySelector(s);
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === "class") el.className = v;
+    else if (k === "text") el.textContent = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat(Infinity)) {
+    if (kid == null || kid === false) continue;
+    el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+  return el;
+}
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  if (r.status === 401) { location.replace("/login"); throw new Error("login required"); }
+  if (!r.ok) {
+    let m = r.statusText;
+    try { m = (await r.json()).detail || m; } catch (e) { /* not json */ }
+    throw new Error(m);
+  }
+  return r.json();
+}
+const fmt = (n) => (n == null ? "" : Number(n).toLocaleString("en-US"));
+function bytes(n) {
+  if (n == null) return "";
+  const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0; n = Number(n);
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return `${n.toFixed(i ? 1 : 0)} ${u[i]}`;
+}
+const when = (t) => (t ? new Date(t * 1000).toLocaleString("en-GB") : "");
+const dur = (a, b) => (a && b ? `${Math.max(0, Math.round(b - a))} s` : "");
+const STATUS_PILL = { done: "ok", running: "info", queued: "muted", failed: "bad", uploading: "muted" };
+const pill = (text, cls) => h("span", { class: `pill ${cls}` }, text);
+function collPill(s) {
+  const cls = !s ? "muted" : /evtx/i.test(s) ? "info" : /finished|complete/i.test(s) ? "ok" : /cancel|error|fail/i.test(s) ? "bad" : "warn";
+  return pill(s || "unknown", cls);
+}
+
+let poll = null;
+let view = { name: "", cid: "" };
+const gridState = {};
+
+function setPoll(fn, ms) { clearInterval(poll); poll = fn ? setInterval(fn, ms) : null; }
+function main(...kids) { const m = $("#main"); m.replaceChildren(...kids); m.scrollTop = 0; }
+function crumbs(...kids) { $("#crumbs").replaceChildren(...kids.filter((k) => k != null)); }
+function tabs(cid, active, show) {
+  const t = $("#tabs");
+  t.hidden = !show;
+  if (!show) return;
+  const items = [["overview", "Overview"], ["findings", "Findings"], ["timeline", "Timeline"], ["connections", "Connections"], ["evidence", "Evidence"], ["health", "Collection health"], ["log", "Parser log"]];
+  t.replaceChildren(...items.map(([k, l]) => h("a", { href: `#/case/${cid}/${k}`, class: k === active ? "active" : "" }, l)));
+}
+function closeDrawer() { $("#drawer").hidden = true; document.querySelectorAll("table.g tr.sel").forEach((r) => r.classList.remove("sel")); }
+
+/* ---------------- router ---------------- */
+async function route() {
+  const parts = location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
+  closeDrawer();
+  $("#main").style.overflow = parts[0] === "case" && parts[2] === "evidence" ? "hidden" : "";
+  try {
+    if (parts[0] === "case" && parts[1]) {
+      const cid = parts[1], tab = parts[2] || "overview", node = parts[3] || "";
+      if (view.name === "evidence" && view.cid === cid && tab === "evidence" && view.ready) {
+        selectNode(node);
+        return;
+      }
+      await caseView(cid, tab, node);
+    } else {
+      await home();
+    }
+  } catch (e) {
+    main(h("div", { class: "page" }, h("div", { class: "banner bad" }, "Error: ", e.message)));
+  }
+}
+
+/* ---------------- home ---------------- */
+async function home() {
+  view = { name: "home" };
+  setPoll(null);
+  tabs(null, null, false);
+  crumbs();
+  const list = h("div");
+  const inbox = h("div");
+  const bar = h("div");
+  const status = h("div", { class: "muted", style: "margin-top:8px" });
+  const pw = h("input", { type: "password", placeholder: "Archive password (optional)", autocomplete: "off",
+    title: "For a password-protected .7z or ZIP of .evtx files. Also used by Import below.", style: "width:220px" });
+  const input = h("input", { type: "file", accept: ".zip,.evtx,.7z", hidden: true, onchange: () => input.files[0] && upload(input.files[0]) });
+  const drop = h("div", { class: "drop" },
+    h("div", { style: "font-size:15px;color:var(--text);margin-bottom:6px" }, "Drop a Velociraptor or KAPE collection, or Windows event logs here"),
+    h("div", {}, "Velociraptor hunt export or offline collection (Windows.Triage.Targets uploads), KAPE target output such as KapeTriage or SANS_Triage (ZIP or .7z), one .evtx file, or a ZIP or .7z of .evtx files."),
+    h("div", { style: "margin-top:12px;display:flex;gap:8px;justify-content:center;align-items:center" },
+      h("button", { class: "primary", onclick: () => input.click() }, "Choose file…"), pw),
+    input, bar, status);
+  drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
+  drop.addEventListener("dragleave", () => drop.classList.remove("over"));
+  drop.addEventListener("drop", (e) => { e.preventDefault(); drop.classList.remove("over"); if (e.dataTransfer.files[0]) upload(e.dataTransfer.files[0]); });
+
+  function upload(file) {
+    if (!/\.(zip|evtx|7z)$/i.test(file.name)) { status.textContent = "Only .zip, .7z or .evtx files"; return; }
+    const prog = h("div"); bar.replaceChildren(h("div", { class: "progress" }, prog));
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", "/api/upload?name=" + encodeURIComponent(file.name));
+    if (pw.value) xhr.setRequestHeader("X-Archive-Password", encodeURIComponent(pw.value));
+    xhr.upload.onprogress = (e) => {
+      if (!e.lengthComputable) return;
+      prog.style.width = `${(100 * e.loaded) / e.total}%`;
+      status.textContent = `Uploading ${file.name}: ${bytes(e.loaded)} of ${bytes(e.total)}`;
+    };
+    xhr.onload = () => {
+      if (xhr.status === 401) { location.replace("/login"); return; }
+      if (xhr.status === 200) {
+        pw.value = "";
+        const r = JSON.parse(xhr.responseText);
+        if (r.cases.length === 1) location.hash = `#/case/${r.id}/overview`;
+        else { status.textContent = `${r.cases.length} hosts found: one case per host, processed one after the other.`; bar.replaceChildren(); refresh(); }
+      }
+      else {
+        let m = xhr.responseText;
+        try { m = JSON.parse(m).detail || m; } catch (e) { /* not json */ }
+        status.textContent = "Upload failed: " + m; bar.replaceChildren();
+      }
+    };
+    xhr.onerror = () => { status.textContent = "Upload failed"; };
+    xhr.send(file);
+  }
+
+  async function refresh() {
+    const [invs, files] = await Promise.all([api("/api/investigations"), api("/api/inbox")]);
+    inbox.replaceChildren(files.length
+      ? h("table", { class: "t" }, files.map((f) => h("tr", {},
+          h("td", { class: "mono" }, f.name), h("td", { class: "num muted" }, bytes(f.size)),
+          h("td", { class: "num" }, h("button", { onclick: async (e) => {
+            const btn = e.target;
+            btn.disabled = true;
+            let r;
+            try {
+              r = await api("/api/import", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: f.name, password: pw.value }) });
+            } catch (err) { status.textContent = `Import of ${f.name} failed: ${err.message}`; btn.disabled = false; return; }
+            pw.value = "";
+            if (r.cases.length === 1) location.hash = `#/case/${r.id}/overview`; else refresh();
+          } }, "Import")))))
+      : h("div", { class: "muted" }, "Empty. Copy .zip, .7z or .evtx files into ", h("span", { class: "mono" }, "data/inbox/"), " to import large files without uploading."));
+    list.replaceChildren(invs.length ? h("div", {}, invs.map(invCard)) : h("div", { class: "muted" }, "No cases yet."));
+    const busy = invs.some((i) => i.cases.some((c) => ["queued", "running"].includes(c.status)));
+    setPoll(busy ? refresh : null, 3000);
+  }
+  function invCard(inv) {
+    const notes = h("textarea", { class: "notes", rows: 2, placeholder: "Investigation notes (scope, ticket, contacts)…", hidden: !inv.notes,
+      onchange: (e) => api(`/api/investigations/${inv.id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ notes: e.target.value }) }) });
+    notes.value = inv.notes || "";
+    const statusSel = h("select", { onchange: (e) => api(`/api/investigations/${inv.id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ status: e.target.value }) }) },
+      ["open", "in review", "closed"].map((s) => h("option", { value: s, selected: s === (inv.status || "open") }, s)));
+    const done = inv.cases.filter((c) => c.status === "done").length;
+    const exp = (fmt_) => `/api/investigations/${inv.id}/export/findings?format=${fmt_}&levels=critical,high,medium,low`;
+    return h("div", { class: `inv ${inv.status === "closed" ? "closed" : ""}` },
+      h("div", { class: "invhead" },
+        h("b", { class: "invname" }, inv.name),
+        h("span", { class: "muted" }, `${inv.cases.length} host${inv.cases.length === 1 ? "" : "s"} · ${done} done · ${when(inv.created)}`),
+        h("div", { class: "spacer" }),
+        statusSel,
+        h("button", { class: "ghost", title: "Notes", onclick: () => { notes.hidden = !notes.hidden; if (!notes.hidden) notes.focus(); } }, "Notes"),
+        h("button", { class: "ghost", title: "Rename", onclick: async () => {
+          const n = prompt("Investigation name", inv.name); if (!n) return;
+          await api(`/api/investigations/${inv.id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: n }) }); refresh();
+        } }, "Rename"),
+        done ? h("a", { class: "btn ghost", href: exp("csv"), title: "Findings of all hosts (critical to low, not suppressed)" }, "Export CSV") : null,
+        done ? h("a", { class: "btn ghost", href: exp("json") }, "JSON") : null,
+        h("button", { class: "ghost danger", onclick: async () => {
+          if (!confirm(`Delete investigation ${inv.name} with ${inv.cases.length} host(s), the ZIP and all parsed data?`)) return;
+          await api(`/api/investigations/${inv.id}`, { method: "DELETE" }); refresh();
+        } }, "Delete")),
+      notes,
+      h("table", { class: "t" },
+        h("tr", {}, ["Host", "Processing", "Findings", "Case status", "Notes", ""].map((x) => h("th", {}, x))),
+        inv.cases.map((c) => {
+          const lv = (c.summary || {}).levels || {};
+          return h("tr", { class: "click", onclick: () => (location.hash = `#/case/${c.id}/overview`) },
+            h("td", {}, h("b", {}, c.host || "…")),
+            h("td", {}, pill(c.status, STATUS_PILL[c.status] || "muted"), " ",
+              h("span", { class: "muted small" }, c.status === "running" ? `${c.stage}: ${c.message}` : c.status === "done" ? "" : c.message || "")),
+            h("td", {}, c.summary ? h("span", { class: "lvls" }, ["critical", "high", "medium"].map((l) => lv[l] ? h("span", {}, lvl(l), " ", fmt(lv[l]), " ") : null),
+              !lv.critical && !lv.high && !lv.medium ? h("span", { class: "muted" }, "no medium+ hits") : null) : ""),
+            h("td", {}, h("span", { class: `pill ${c.case_status === "closed" ? "ok" : c.case_status === "in review" ? "info" : "muted"}` }, c.case_status || "open")),
+            h("td", { class: "muted small ellip", style: "max-width:260px" }, c.notes || ""),
+            h("td", { class: "num" }, h("button", { class: "ghost danger", title: "Delete this host", onclick: async (e) => {
+              e.stopPropagation();
+              if (!confirm(`Delete host ${c.host || c.name} and its parsed data?`)) return;
+              await api(`/api/cases/${c.id}`, { method: "DELETE" }); refresh();
+            } }, "Delete")));
+        })));
+  }
+  main(h("div", { class: "page" },
+    h("div", { class: "grid2", style: "margin-bottom:14px" },
+      h("div", { class: "card" }, h("h3", {}, "New case"), drop),
+      h("div", { class: "card" }, h("h3", {}, "Inbox"), inbox)),
+    h("div", { class: "card" }, h("h3", {}, "Investigations"), list)));
+  await refresh();
+}
+
+/* ---------------- case shell ---------------- */
+async function caseView(cid, tab, node) {
+  setPoll(null);
+  const c = await api(`/api/cases/${cid}`);
+  crumbs(h("span", {}, "›"), c.investigation_name ? h("a", { href: "#/", class: "muted" }, c.investigation_name) : null,
+    c.investigation_name ? h("span", {}, "›") : null, h("b", {}, c.host || c.name),
+    c.status === "done" ? null : pill(c.status, STATUS_PILL[c.status] || "muted"));
+  if (!c.ready) {
+    tabs(cid, "", false);
+    view = { name: "progress", cid };
+    return progressView(c);
+  }
+  tabs(cid, tab, true);
+  if (c.status === "running" || c.status === "queued") setPoll(async () => {
+    const n = await api(`/api/cases/${cid}`);
+    if (n.status !== c.status) route();
+  }, 4000);
+  if (tab === "evidence") return evidenceView(cid, node);
+  view = { name: tab, cid };
+  if (tab === "findings") return findingsView(cid);
+  if (tab === "timeline") return timelineView(cid, node);
+  if (tab === "connections") return connectionsView(cid, node || "endpoints");
+  if (tab === "health") return healthView(cid);
+  if (tab === "log") return logView(cid);
+  return overviewView(cid);
+}
+
+function stageList(c) {
+  return h("ul", { class: "stages" }, c.stages.map((s) => h("li", {},
+    s.status === "running" ? h("span", { class: "spin" }) : h("span", {}, { done: "✓", failed: "✕", pending: "·" }[s.status] || "·"),
+    h("b", {}, s.stage), h("span", { class: "muted" }, s.status === "running" ? dur(s.started, Date.now() / 1000) : dur(s.started, s.ended)),
+    h("span", { class: s.status === "failed" ? "" : "muted", style: s.status === "failed" ? "color:var(--bad)" : "" }, s.message || ""))));
+}
+
+async function progressView(c) {
+  const body = h("div");
+  const logPre = h("pre", { class: "log" });
+  async function refresh() {
+    const n = await api(`/api/cases/${c.id}`);
+    if (n.ready) { route(); return; }
+    body.replaceChildren(
+      h("div", { class: `banner ${n.status === "failed" ? "bad" : ""}` },
+        n.status === "running" ? h("span", { class: "spin" }) : null,
+        h("div", {}, h("b", {}, n.status === "failed" ? "Processing failed" : n.status === "queued" ? "Queued" : "Processing"),
+          h("div", { class: "muted" }, n.error || n.message || "")),
+        h("div", { class: "spacer" }),
+        n.status === "failed" ? h("button", { onclick: async () => { await api(`/api/cases/${c.id}/rerun`, { method: "POST" }); refresh(); } }, "Retry") : null),
+      h("div", { class: "card" }, h("h3", {}, "Pipeline"), stageList(n)));
+    const r = await api(`/api/cases/${c.id}/runs`);
+    logPre.textContent = r.pipeline_log || "";
+    if (n.status === "failed") setPoll(null);
+  }
+  main(h("div", { class: "page" }, body, h("div", { class: "card", style: "margin-top:14px" }, h("h3", {}, "Pipeline log"), logPre)));
+  await refresh();
+  setPoll(refresh, 2000);
+}
+
+/* ---------------- overview ---------------- */
+function caseCard(cid, c) {
+  const save = (body) => api(`/api/cases/${cid}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const notes = h("textarea", { class: "notes", rows: 3, placeholder: "Case notes: what you checked, conclusions, next steps…", onchange: (e) => save({ notes: e.target.value }) });
+  notes.value = c.notes || "";
+  const ex = `/api/cases/${cid}/export`;
+  return h("div", { class: "card", style: "margin-bottom:14px" },
+    h("div", { class: "frow" }, h("h3", { style: "margin:0" }, "Case"),
+      h("select", { onchange: (e) => save({ case_status: e.target.value }) },
+        (c.statuses || ["open", "in review", "closed"]).map((s) => h("option", { value: s, selected: s === (c.case_status || "open") }, s))),
+      h("div", { class: "spacer" }),
+      h("span", { class: "muted" }, "Export:"),
+      h("a", { class: "btn ghost", href: `${ex}/findings?format=csv&levels=critical,high,medium,low`, title: "Findings, critical to low, suppressed noise left out" }, "Findings CSV"),
+      h("a", { class: "btn ghost", href: `${ex}/findings?format=json&levels=critical,high,medium,low` }, "Findings JSON"),
+      h("a", { class: "btn ghost", href: `${ex}/report`, title: "Collection facts, findings, analyst items, network and registry highlights" }, "Report JSON")),
+    notes);
+}
+
+async function overviewView(cid) {
+  const o = await api(`/api/cases/${cid}/overview`);
+  const i = o.info, host = i.host || {}, col = i.collection || {}, hs = (i.health || {}).states || {};
+  const evidenceRows = o.groups.filter((g) => g.group !== "Velociraptor results").reduce((a, g) => a + g.rows, 0);
+  const nodesWithData = o.groups.filter((g) => g.group !== "Velociraptor results").reduce((a, g) => a + g.nodes, 0);
+  const notUp = (hs.not_uploaded || {}).files || 0;
+  const procSecs = (o.case.stages || []).reduce((a, s) => a + (s.started && s.ended ? s.ended - s.started : 0), 0);
+  const targets = Object.values(col.parameters || {}).map((p) => p.Targets || p.HighLevelTargets).filter(Boolean);
+  const maxRows = Math.max(1, ...o.groups.map((g) => g.rows));
+  const order = ["Execution", "Persistence", "User activity", "File system", "Event logs", "Network", "Browsers", "Accounts", "System", "Velociraptor results", "Other"];
+  const groups = [...o.groups].sort((a, b) => order.indexOf(a.group) - order.indexOf(b.group));
+  const status = col.status || "";
+  const src = i.source || null, isEvtx = src && src.format === "evtx";
+  const srcFiles = isEvtx ? (src.files || []).filter((f) => f.state === "complete") : [];
+  main(h("div", { class: "page" },
+    h("div", { class: `banner ${/finished|complete/i.test(status) ? "ok" : /cancel|error/i.test(status) ? "bad" : "warn"}` },
+      h("div", {}, h("div", { style: "font-size:16px;font-weight:650" }, host.hostname || "Unknown host"),
+        h("div", { class: "muted" }, [host.release, host.ip_address && `client ${host.ip_address}`, col.started && `collected ${col.started}`].filter(Boolean).join(" · "))),
+      h("div", { class: "spacer" }), h("span", { class: "muted" }, "Collection "), collPill(status)),
+    h("div", { class: "kpis" },
+      kpi(fmt(evidenceRows), "Parsed rows"), kpi(fmt(nodesWithData), "Artifacts with data"),
+      isEvtx ? kpi(fmt(srcFiles.length), "EVTX files") : kpi(`${bytes(col.uploaded_bytes)} / ${bytes(col.expected_bytes)}`, "Uploaded / expected"),
+      isEvtx ? kpi(bytes(col.uploaded_bytes), "EVTX size") : kpi(fmt(notUp), "Matched, not uploaded", notUp ? "var(--bad)" : null),
+      kpi(`${Math.round(procSecs / 60)} min`, "Processing time")),
+    isEvtx ? h("div", { class: "banner warn", style: "margin-bottom:14px" }, h("div", {},
+      h("b", {}, "Event logs only"),
+      h("div", { class: "muted" }, "This case has no registry, file system or Velociraptor results. Findings come from Hayabusa, Chainsaw and event-log rules only, so few findings does not mean a clean host."))) : null,
+    caseCard(cid, o.case),
+    i.findings ? h("div", { class: "card fcard", style: "margin-bottom:14px", onclick: () => (location.hash = `#/case/${cid}/findings`) },
+      h("h3", {}, "Findings"), h("div", { class: "frow" }, LEVELS.map((l) => h("div", { class: "fk" }, lvl(l), h("b", {}, fmt((i.findings[l] || {}).visible || 0)))),
+        h("span", { class: "muted" }, `${fmt((i.findings_linked || {}).total)} hits from Hayabusa, Chainsaw, own rules and reference lists · suppressed noise excluded`))) : null,
+    i.connections ? h("div", { class: "card fcard", style: "margin-bottom:14px", onclick: () => (location.hash = `#/case/${cid}/connections`) },
+      h("h3", {}, "Connections"), h("div", { class: "frow" },
+        h("div", { class: "fk" }, h("b", {}, fmt(i.connections.endpoints)), h("span", { class: "muted small" }, "remote endpoints")),
+        h("div", { class: "fk" }, h("b", { style: i.connections.public ? "color:var(--bad)" : "" }, fmt(i.connections.public)), h("span", { class: "muted small" }, "public")),
+        h("div", { class: "fk" }, h("b", {}, fmt(i.connections.inbound_logon_sources)), h("span", { class: "muted small" }, "sources with inbound logons")),
+        h("div", { class: "fk" }, h("b", { style: i.connections.failed_logon_sources ? "color:var(--warn)" : "" }, fmt(i.connections.failed_logon_sources)), h("span", { class: "muted small" }, "with failed logons")))) : null,
+    (i.pipeline_warnings || []).length ? h("div", { class: "banner warn" }, h("div", {}, h("b", {}, "Pipeline warnings"), i.pipeline_warnings.map((w) => h("div", { class: "muted" }, w)))) : null,
+    h("div", { class: "grid2" },
+      h("div", { class: "card" }, h("h3", {}, "Rows per category"),
+        h("div", { class: "bars" }, groups.map((g) => h("div", { class: "bar", onclick: () => (location.hash = `#/case/${cid}/evidence/${firstNodeOf(o.top, g.group) || ""}`) },
+          h("span", { class: "lbl" }, g.group), h("div", { class: "track" }, h("div", { class: "fill", style: `width:${(100 * g.rows) / maxRows}%` })),
+          h("span", { class: "num muted" }, fmt(g.rows)))))),
+      h("div", { class: "card" }, h("h3", {}, "Largest artifacts"),
+        h("table", { class: "t" }, o.top.map((t) => h("tr", { class: "click", onclick: () => (location.hash = `#/case/${cid}/evidence/${t.id}`) },
+          h("td", {}, t.label), h("td", { class: "muted" }, t.group), h("td", { class: "num" }, fmt(t.count)))))),
+      h("div", { class: "card" }, h("h3", {}, "Host"), kv([
+        ["Hostname", host.hostname], ["Hostname from", host.hostname_source], ["FQDN", host.fqdn], ["OS", host.release], ["Architecture", host.architecture],
+        ["Last client IP", host.ip_address], ["MAC", (host.mac_addresses || []).join(", ")],
+        ["Client ID", host.client_id], ["Velociraptor", host.client_version]])),
+      isEvtx ? h("div", { class: "card" }, h("h3", {}, "Evidence"),
+        kv([["Source", { zip: "ZIP of .evtx files", "7z": ".7z of .evtx files" }[src.container] || "Single .evtx file"],
+          ["Upload", (i.zip || {}).name], ["Password protected", src.encrypted ? "yes (password kept with the evidence, not in case data)" : null], ["SHA-256", h("span", { class: "mono" }, (i.zip || {}).sha256 || "")],
+          ["Computers in events", ((i.host || {}).computers || []).join(", ")]]),
+        h("table", { class: "t", style: "margin-top:8px" },
+          h("tr", {}, ["File", "Records", "Size", "SHA-256"].map((x) => h("th", {}, x))),
+          (src.files || []).map((f) => h("tr", {},
+            h("td", { class: "mono" }, f.original, f.state !== "complete" ? h("span", { class: "muted" }, ` (skipped: ${f.reason})`) : null),
+            h("td", { class: "num" }, fmt(f.records)), h("td", { class: "num" }, bytes(f.size)),
+            h("td", { class: "mono small", title: f.sha256 || "" }, (f.sha256 || "").slice(0, 16)))))) :
+      h("div", { class: "card" }, h("h3", {}, "Collection"), kv([
+        ["Status", collPill(status)], ["Collector", src && src.format === "kape" ? `KAPE (${src.container === "7z" ? ".7z" : "ZIP"}${src.prefix ? `, folder ${src.prefix}` : ""})` : null],
+        ["Password protected", src && src.encrypted ? "yes (password kept with the evidence, not in case data)" : null],
+        ["Artifacts", (col.artifacts || []).join(", ")], ["Targets", targets.join(", ")],
+        ["Created", col.created], ["Duration", col.duration_s != null ? `${col.duration_s} s` : ""],
+        ["Files uploaded", fmt(col.uploaded_files)], ["Rows collected", fmt(col.collected_rows)],
+        ["Flow", col.flow_id], ["Hunt", (i.hunt || {}).hunt_id], ["ZIP SHA-256", h("span", { class: "mono" }, (i.zip || {}).sha256 || "")]])))));
+}
+function firstNodeOf(top, group) { const t = top.find((x) => x.group === group); return t && t.id; }
+function kpi(v, l, color) { return h("div", { class: "kpi" }, h("div", { class: "v", style: color ? `color:${color}` : null }, v), h("div", { class: "l" }, l)); }
+function kv(pairs) { return h("div", { class: "kv" }, pairs.filter(([, v]) => v != null && v !== "").map(([k, v]) => [h("div", { class: "k" }, k), h("div", { class: "v" }, v)])); }
+
+/* ---------------- evidence ---------------- */
+let treeData = null;
+const openGroups = new Set();
+
+async function evidenceView(cid, node) {
+  view = { name: "evidence", cid, ready: false };
+  treeData = await api(`/api/cases/${cid}/tree`);
+  const search = h("input", { type: "search", placeholder: "Filter artifacts…", oninput: () => renderTree(cid, search.value) });
+  const layout = h("div", { class: "evidence" },
+    h("div", { class: "tree" }, h("div", { class: "tree-search" }, search), h("div", { class: "tree-body", id: "treeBody" })),
+    h("div", { class: "gridpane", id: "gridPane" }));
+  main(layout);
+  if (!openGroups.size) treeData.groups.forEach((g) => { if (treeData.nodes.some((n) => n.group === g && n.count > 0 && !n.parent)) openGroups.add(g); });
+  renderTree(cid, "");
+  view.ready = true;
+  if (!node) {
+    const first = treeData.groups.map((g) => treeData.nodes.find((n) => n.group === g && !n.parent && n.count > 0)).find(Boolean);
+    if (first) { history.replaceState(null, "", `#/case/${cid}/evidence/${first.id}`); node = first.id; }
+  }
+  selectNode(node);
+}
+
+function renderTree(cid, filter) {
+  const f = filter.trim().toLowerCase();
+  const body = $("#treeBody");
+  const out = [];
+  for (const g of treeData.groups) {
+    const nodes = treeData.nodes.filter((n) => n.group === g && !n.parent);
+    if (!nodes.length) continue;
+    const match = (n) => !f || n.label.toLowerCase().includes(f) || treeData.nodes.some((c) => c.parent === n.id && c.label.toLowerCase().includes(f));
+    const shown = nodes.filter(match);
+    if (!shown.length) continue;
+    const open = f ? true : openGroups.has(g);
+    const total = nodes.reduce((a, n) => a + (n.count || 0), 0);
+    out.push(h("div", { class: "tg" },
+      h("div", { class: "th", onclick: () => { openGroups.has(g) ? openGroups.delete(g) : openGroups.add(g); renderTree(cid, filter); } },
+        h("span", { class: "caret" }, open ? "▾" : "▸"), h("span", { style: "flex:1" }, g), h("span", { class: "cnt" }, fmt(total))),
+      open ? shown.sort((a, b) => a.label.localeCompare(b.label)).map((n) => {
+        const kids = treeData.nodes.filter((c) => c.parent === n.id && (!f || c.label.toLowerCase().includes(f) || n.label.toLowerCase().includes(f)));
+        const openKids = f || openGroups.has("node:" + n.id);
+        return [treeNode(cid, n, false, kids.length ? h("span", { class: "caret", onclick: (e) => {
+            e.stopPropagation(); openGroups.has("node:" + n.id) ? openGroups.delete("node:" + n.id) : openGroups.add("node:" + n.id); renderTree(cid, filter);
+          } }, openKids ? "▾" : "▸") : h("span", { class: "caret" })),
+          openKids ? kids.map((k) => treeNode(cid, k, true)) : null];
+      }) : null));
+  }
+  body.replaceChildren(...(out.length ? out : [h("div", { class: "empty" }, "No match")]));
+  markSelected();
+}
+function treeNode(cid, n, child, caret) {
+  const tag = n.status === "planned" ? h("span", { class: "tag planned", title: n.note }, "planned")
+    : n.status === "error" ? h("span", { class: "tag error", title: n.note }, "error") : null;
+  return h("div", { class: `tn ${child ? "child" : ""} ${n.count ? "" : "zero"}`, "data-id": n.id, title: n.note || n.label,
+    onclick: () => (location.hash = `#/case/${cid}/evidence/${encodeURIComponent(n.id)}`) },
+    caret || null, h("span", { class: "lbl" }, n.label), tag, h("span", { class: "cnt" }, n.count ? fmt(n.count) : n.status === "ok" ? "0" : ""));
+}
+function markSelected() {
+  document.querySelectorAll(".tn").forEach((el) => el.classList.toggle("sel", el.dataset.id === view.node));
+}
+
+function selectNode(node) {
+  view.node = node;
+  markSelected();
+  const pane = $("#gridPane");
+  if (!node) { pane.replaceChildren(h("div", { class: "empty" }, "Select an artifact on the left")); return; }
+  const st = gridState[node] || (gridState[node] = { offset: 0, limit: 100, sort: "", dir: "asc", q: "" });
+  loadGrid(view.cid, node, st);
+}
+
+async function loadGrid(cid, node, st) {
+  const pane = $("#gridPane");
+  const qs = new URLSearchParams({ offset: st.offset, limit: st.limit, sort: st.sort, dir: st.dir, q: st.q });
+  let d;
+  try { d = await api(`/api/cases/${cid}/nodes/${encodeURIComponent(node)}/rows?${qs}`); }
+  catch (e) { pane.replaceChildren(h("div", { class: "empty" }, e.message)); return; }
+  if (view.node !== node) return;
+  const filter = h("input", { type: "search", placeholder: "Filter rows (all columns)…", value: st.q });
+  let timer;
+  filter.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => { st.q = filter.value; st.offset = 0; loadGrid(cid, node, st); }, 350); });
+  const head = h("div", { class: "gridbar" },
+    h("div", {}, h("div", { class: "path" }, d.group), h("h2", {}, d.label)),
+    h("span", { class: "pill muted" }, `${fmt(d.total)} rows`),
+    h("div", { class: "spacer" }), d.columns.length ? filter : null);
+  if (!d.columns.length) {
+    pane.replaceChildren(head, h("div", { class: "empty" }, d.note || (d.status === "empty" ? "Not collected" : "No data")));
+    return;
+  }
+  const cols = d.columns.map((c, i) => ({ ...c, i })).filter((c) => c.name !== "row_id");
+  const ridIdx = d.columns.findIndex((c) => c.name === "row_id");
+  const thead = h("tr", {}, cols.map((c) => h("th", { title: `${c.name} (${c.type})`, onclick: () => {
+    if (st.sort === c.name) st.dir = st.dir === "asc" ? "desc" : "asc"; else { st.sort = c.name; st.dir = /TIMESTAMP/.test(c.type) ? "desc" : "asc"; }
+    st.offset = 0; loadGrid(cid, node, st);
+  } }, c.name, st.sort === c.name ? h("span", { class: "arr" }, st.dir === "asc" ? "▲" : "▼") : null)));
+  const rows = d.rows.map((r) => {
+    const tr = h("tr", { onclick: () => {
+      document.querySelectorAll("table.g tr.sel").forEach((x) => x.classList.remove("sel"));
+      tr.classList.add("sel"); openRow(cid, node, r[ridIdx], d.label);
+    } }, cols.map((c) => cell(r[c.i], c.type)));
+    return tr;
+  });
+  const wrap = h("div", { class: "gridwrap" }, h("table", { class: "g" }, h("thead", {}, thead), h("tbody", {}, rows)));
+  const last = Math.min(st.offset + st.limit, d.total);
+  const pager = h("div", { class: "pager" },
+    h("span", {}, d.total ? `${fmt(st.offset + 1)}–${fmt(last)} of ${fmt(d.total)}` : "No rows match"),
+    h("div", { class: "spacer" }),
+    h("button", { disabled: st.offset === 0, onclick: () => { st.offset = 0; loadGrid(cid, node, st); } }, "⏮"),
+    h("button", { disabled: st.offset === 0, onclick: () => { st.offset = Math.max(0, st.offset - st.limit); loadGrid(cid, node, st); } }, "◀ Prev"),
+    h("button", { disabled: last >= d.total, onclick: () => { st.offset += st.limit; loadGrid(cid, node, st); } }, "Next ▶"),
+    h("button", { disabled: last >= d.total, onclick: () => { st.offset = Math.max(0, Math.floor((d.total - 1) / st.limit) * st.limit); loadGrid(cid, node, st); } }, "⏭"));
+  const keepFocus = document.activeElement && document.activeElement.type === "search" && pane.contains(document.activeElement);
+  pane.replaceChildren(head, wrap, pager);
+  if (keepFocus) { filter.focus(); filter.setSelectionRange(filter.value.length, filter.value.length); }
+}
+function cell(v, type) {
+  if (v == null || v === "") return h("td", { class: "nil" }, "");
+  const s = String(v);
+  if (/TIMESTAMP/.test(type)) return h("td", { class: "ts", title: s }, s.slice(0, 23));
+  if (type === "BOOLEAN") return h("td", {}, v ? "✓" : "");
+  return h("td", { title: s.length > 60 ? s.slice(0, 2000) : null, class: /INT|DOUBLE|DECIMAL|FLOAT/.test(type) ? "num" : "" }, s.length > 300 ? s.slice(0, 300) + "…" : s);
+}
+
+let drawerData = null;
+async function openRow(cid, node, rid, label, extra) {
+  const d = await api(`/api/cases/${cid}/nodes/${encodeURIComponent(node)}/rows/${rid}`);
+  drawerData = Object.fromEntries(d.fields);
+  $("#drawerTitle").textContent = `${label || d.label || node} · row ${rid}`;
+  const head = [];
+  if ((d.findings || []).length) {
+    head.push(h("div", { class: "field" }, h("div", { class: "k" }, `Findings on this row (${d.findings.length})`),
+      h("div", { class: "flist" }, d.findings.map((f) => h("div", {}, lvl(f.level), " ", h("span", { class: f.suppressed ? "muted" : "" }, f.title),
+        h("span", { class: "muted" }, ` · ${f.source}`))))));
+  }
+  head.push(h("div", { class: "drawer-actions" },
+    h("button", { onclick: () => promoteRow(cid, node, rid) }, "★ Mark as finding"),
+    node !== view.evNode ? h("button", { onclick: () => { location.hash = `#/case/${cid}/evidence/${node}`; } }, "Open artifact") : null,
+    extra || null));
+  $("#drawerBody").replaceChildren(...head, ...d.fields.filter(([k, v]) => k !== "row_id" && v != null && v !== "").map(([k, v]) => {
+    let s = String(v);
+    if (/^[[{]/.test(s)) { try { s = JSON.stringify(JSON.parse(s), null, 2); } catch (e) { /* keep raw */ } }
+    return h("div", { class: "field" }, h("div", { class: "k" }, k), h("div", { class: "v" }, s));
+  }));
+  $("#drawer").hidden = false;
+}
+async function promoteRow(cid, node, rid) {
+  const title = prompt("Finding title (what is suspicious about this row?)");
+  if (!title) return;
+  let level = (prompt("Level: critical, high, medium, low or info", "high") || "high").trim().toLowerCase();
+  if (!LEVELS.includes(level)) level = "high";
+  const note = prompt("Analyst note (optional)", "") || "";
+  await api(`/api/cases/${cid}/findings/promote`, { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ node, row_id: rid, title, level, note }) });
+  alert("Saved. It is listed at the top of the Findings tab.");
+}
+$("#drawerClose").onclick = closeDrawer;
+$("#drawerCopy").onclick = () => navigator.clipboard && navigator.clipboard.writeText(JSON.stringify(drawerData, null, 2));
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDrawer(); });
+
+/* ---------------- health ---------------- */
+const STATE_INFO = {
+  not_uploaded: ["Matched, not uploaded", "bad", "The target glob matched the file but it never reached the server (cancelled collection, size limit)."],
+  missing_in_zip: ["Missing in archive", "bad", "The collector recorded the file (Velociraptor upload list or KAPE CopyLog) but it is not in the archive."],
+  partial: ["Partial", "warn", "Fewer bytes uploaded than the file size."],
+  sparse: ["Sparse", "info", "Sparse file: only allocated ranges uploaded (normal for $J)."],
+  empty: ["Empty (0 bytes)", "muted", "Matched but empty; Velociraptor does not upload 0-byte files."],
+  complete: ["Complete", "ok", "Uploaded in full."],
+};
+async function healthView(cid) {
+  const d = await api(`/api/cases/${cid}/health`);
+  const col = d.collection || {}, states = (d.health || {}).states || {};
+  const active = new Set(Object.keys(STATE_INFO).filter((s) => !["complete", "empty", "sparse"].includes(s) && states[s]));
+  if (!active.size) Object.keys(STATE_INFO).forEach((s) => active.add(s));
+  const search = h("input", { type: "search", placeholder: "Filter paths…", style: "width:320px" });
+  const tableBox = h("div");
+  const chips = h("div", { class: "chips" });
+  function renderTable() {
+    const q = search.value.toLowerCase();
+    const rows = d.files.filter((f) => active.has(f.state) && (!q || f.path.toLowerCase().includes(q)));
+    chips.replaceChildren(...Object.entries(STATE_INFO).map(([s, [l]]) => h("span", { class: `chip ${active.has(s) ? "on" : ""}`, title: STATE_INFO[s][2],
+      onclick: () => { active.has(s) ? active.delete(s) : active.add(s); renderTable(); } }, `${l} · ${fmt((states[s] || {}).files || 0)}`)));
+    tableBox.replaceChildren(h("table", { class: "t" },
+      h("tr", {}, ["State", "Path", "Accessor", "Size", "Uploaded"].map((x) => h("th", {}, x))),
+      rows.slice(0, 1500).map((f) => h("tr", {},
+        h("td", {}, pill(STATE_INFO[f.state] ? STATE_INFO[f.state][0] : f.state, STATE_INFO[f.state] ? STATE_INFO[f.state][1] : "muted")),
+        h("td", { class: "mono" }, f.path), h("td", { class: "muted" }, f.accessor),
+        h("td", { class: "num" }, bytes(f.file_size)), h("td", { class: "num" }, bytes(f.uploaded_size))))),
+      rows.length > 1500 ? h("div", { class: "muted", style: "padding:8px" }, `Showing 1,500 of ${fmt(rows.length)}; filter to narrow down.`) : "");
+  }
+  search.addEventListener("input", renderTable);
+  const st = col.status || "";
+  const bad = /cancel|error|fail/i.test(st);
+  if (d.source && d.source.format === "evtx") {
+    main(h("div", { class: "page" },
+      h("div", { class: "banner ok" }, h("div", {}, h("div", { style: "font-weight:650;font-size:15px" }, "EVTX upload ", collPill(st)),
+        h("div", { class: "muted" }, d.source.note || "Loose event logs: there is no collection to check."))),
+      d.warnings.length ? h("div", { class: "card", style: "margin-bottom:14px" }, h("h3", {}, "Pipeline warnings"), d.warnings.map((w) => h("div", {}, w))) : null,
+      h("div", { class: "card" }, h("h3", {}, "Files"), h("table", { class: "t" },
+        h("tr", {}, ["File", "Placed as", "Records", "Size", "Computers", "SHA-256"].map((x) => h("th", {}, x))),
+        (d.source.files || []).map((f) => h("tr", {},
+          h("td", { class: "mono" }, f.original), h("td", { class: "mono" }, f.placed_as || h("span", { class: "muted" }, `skipped: ${f.reason}`)),
+          h("td", { class: "num" }, fmt(f.records)), h("td", { class: "num" }, bytes(f.size)),
+          h("td", {}, (f.computers || []).join(", ")), h("td", { class: "mono small" }, f.sha256 || "")))))));
+    return;
+  }
+  main(h("div", { class: "page" },
+    h("div", { class: `banner ${bad ? "bad" : /finished|complete/i.test(st) ? "ok" : "warn"}` },
+      h("div", {}, h("div", { style: "font-weight:650;font-size:15px" }, "Collection ", collPill(st)),
+        bad ? h("div", { class: "muted" }, "The collection did not finish: files matched by the targets are missing below. Re-collect with a higher upload limit or narrower targets.") :
+          h("div", { class: "muted" }, "All matched files were uploaded unless listed below."))),
+    h("div", { class: "kpis" },
+      kpi(`${bytes(col.uploaded_bytes)}`, "Uploaded bytes"), kpi(`${bytes(col.expected_bytes)}`, "Expected bytes"),
+      kpi(fmt(col.uploaded_files), "Files uploaded"), kpi(fmt((d.health || {}).matched_files), "Files matched by targets"),
+      kpi(fmt((states.not_uploaded || {}).files || 0), "Not uploaded", (states.not_uploaded || {}).files ? "var(--bad)" : null),
+      kpi(col.outstanding_transactions != null ? fmt(col.outstanding_transactions) : "", "Outstanding uploads")),
+    d.issues.length ? h("div", { class: "card", style: "margin-bottom:14px" }, h("h3", {}, "Collection log errors"),
+      d.issues.map((m) => h("div", { class: "mono", style: "padding:3px 0;color:var(--bad)" }, m))) : null,
+    d.warnings.length ? h("div", { class: "card", style: "margin-bottom:14px" }, h("h3", {}, "Pipeline warnings"), d.warnings.map((w) => h("div", {}, w))) : null,
+    h("div", { class: "card" }, h("h3", {}, "Files"),
+      h("div", { style: "display:flex;gap:10px;align-items:center;flex-wrap:wrap" }, chips, h("div", { class: "spacer" }), search),
+      tableBox)));
+  renderTable();
+}
+
+/* ---------------- parser log ---------------- */
+async function logView(cid) {
+  const d = await api(`/api/cases/${cid}/runs`);
+  main(h("div", { class: "page" },
+    h("div", { class: "grid2", style: "margin-bottom:14px" },
+      h("div", { class: "card" }, h("div", { style: "display:flex;align-items:center" }, h("h3", { style: "margin:0" }, "Pipeline stages"), h("div", { class: "spacer" }),
+        h("button", { disabled: ["queued", "running"].includes(d.case.status), onclick: async () => {
+          if (!confirm("Re-run the whole pipeline for this case? Current results stay visible until it finishes.")) return;
+          await api(`/api/cases/${cid}/rerun`, { method: "POST" }); route();
+        } }, "Re-run pipeline"),
+        h("button", { style: "margin-left:8px", disabled: ["queued", "running"].includes(d.case.status), onclick: async () => {
+          await api(`/api/cases/${cid}/rerun?scope=detect`, { method: "POST" }); route();
+        } }, "Re-run connections + detections")), stageList(d.case))),
+    h("div", { class: "card", style: "margin-bottom:14px" }, h("h3", {}, "Parser runs"),
+      h("table", { class: "t" }, h("tr", {}, ["Stage", "Tool", "Version", "Status", "Rows", "Warnings", "Time", "Notes"].map((x) => h("th", {}, x))),
+        d.runs.map((r) => h("tr", {}, h("td", {}, r.stage), h("td", {}, h("div", {}, r.tool), h("div", { class: "mono muted", style: "font-size:11px" }, r.command)),
+          h("td", { class: "muted" }, r.version), h("td", {}, pill(r.status, r.status === "ok" ? "ok" : "bad")),
+          h("td", { class: "num" }, fmt(r.rows)), h("td", { class: "num" }, fmt(r.warnings)), h("td", { class: "num" }, `${r.seconds} s`),
+          h("td", { class: "muted" }, r.message))))),
+    h("div", { class: "card", style: "margin-bottom:14px" }, h("h3", {}, "Pipeline log"), h("pre", { class: "log" }, d.pipeline_log)),
+    h("div", { class: "card" }, h("h3", {}, "Plaso output (tail)"), h("pre", { class: "log" }, d.plaso_log || "(empty)"))));
+}
+
+
+/* ---------------- findings ---------------- */
+const LEVELS = ["critical", "high", "medium", "low", "info"];
+const lvl = (l) => h("span", { class: `lv lv-${l}` }, l === "medium" ? "med" : l === "critical" ? "crit" : l);
+const SRC_LABEL = { hayabusa: "Hayabusa", "velociraptor": "Velociraptor (live Hayabusa)", chainsaw: "Chainsaw", "tv-rule": "Sungur rules",
+  "list:lolrmm": "LOLRMM", "list:loldrivers": "LOLDrivers", "list:signature-base": "signature-base IOCs", "list:keywords": "ThreatHunting-Keywords" };
+const fState = {};
+
+async function findingsView(cid) {
+  view = { name: "findings", cid };
+  const st = fState[cid] || (fState[cid] = { levels: new Set(["critical", "high", "medium", "low"]), sources: new Set(), q: "", sup: false, open: null });
+  const bar = h("div", { class: "fbar" });
+  const promoted = h("div");
+  const list = h("div", { class: "card", style: "padding:0" });
+  main(h("div", { class: "page wide" }, bar, promoted, list));
+  let timer = null;
+  async function load() {
+    const qs = new URLSearchParams({ levels: [...st.levels].join(","), sources: [...st.sources].join(","), q: st.q, suppressed: st.sup ? 1 : 0 });
+    const d = await api(`/api/cases/${cid}/findings?${qs}`);
+    if (!d.available) { list.replaceChildren(h("div", { class: "banner warn" }, "No findings yet: re-run detections from the Parser log tab.")); return; }
+    const search = h("input", { type: "search", placeholder: "Filter title, summary, MITRE…", value: st.q, oninput: (e) => { st.q = e.target.value; clearTimeout(timer); timer = setTimeout(load, 300); } });
+    bar.replaceChildren(
+      h("div", { class: "chips" }, LEVELS.map((l) => h("span", { class: `chip ${st.levels.has(l) ? "on" : ""}`, onclick: () => { st.levels.has(l) ? st.levels.delete(l) : st.levels.add(l); load(); } },
+        lvl(l), " ", fmt(d.by_level[l] || 0)))),
+      h("div", { class: "chips" }, Object.entries(d.by_source).sort((a, b) => b[1] - a[1]).map(([s, n]) => h("span", { class: `chip ${st.sources.has(s) ? "on" : ""}`,
+        onclick: () => { st.sources.has(s) ? st.sources.delete(s) : st.sources.add(s); load(); } }, SRC_LABEL[s] || s, h("span", { class: "muted" }, ` ${fmt(n)}`)))),
+      h("div", { class: "frow" }, search,
+        h("label", { class: "muted" }, h("input", { type: "checkbox", checked: st.sup, onchange: (e) => { st.sup = e.target.checked; load(); } }), " show suppressed"),
+        !st.sup && d.suppressed_hidden ? h("span", { class: "muted" }, `${fmt(d.suppressed_hidden)} suppressed hits hidden`) : null,
+        h("div", { class: "spacer" }),
+        ["csv", "json"].map((f) => h("a", { class: "btn ghost", title: "Export the hits of the selected levels",
+          href: `/api/cases/${cid}/export/findings?${new URLSearchParams({ format: f, levels: [...st.levels].join(","), suppressed: st.sup ? 1 : 0 })}` }, `Export ${f.toUpperCase()}`))));
+    if (document.activeElement && document.activeElement.type === "search") { /* keep typing focus */ }
+    promoted.replaceChildren(d.promoted.length ? h("div", { class: "card", style: "margin-bottom:12px" }, h("h3", {}, `Analyst findings (${d.promoted.length})`),
+      h("table", { class: "t" }, d.promoted.map((p) => h("tr", { class: "click", onclick: () => openRow(cid, p.node, p.row_id, p.node_label) },
+        h("td", {}, lvl(p.level)), h("td", {}, h("b", {}, p.title), p.note ? h("div", { class: "muted" }, p.note) : null),
+        h("td", { class: "muted" }, p.node_label), h("td", { class: "mono" }, p.ts || ""), h("td", { class: "muted ellip" }, p.summary),
+        h("td", {}, h("button", { class: "ghost", onclick: async (e) => { e.stopPropagation(); if (!confirm("Remove this analyst finding?")) return; await api(`/api/cases/${cid}/findings/promote/${p.id}`, { method: "DELETE" }); load(); } }, "✕")))))) : "");
+    const total = d.groups.reduce((a, g) => a + g.count, 0);
+    list.replaceChildren(
+      h("div", { class: "lhead" }, h("b", {}, `${fmt(d.groups.length)} rules`), h("span", { class: "muted" }, ` · ${fmt(total)} hits`)),
+      d.groups.length ? h("table", { class: "g fg" },
+        h("tr", {}, ["Level", "Rule", "Source", "Hits", "Rows", "First", "Last", ""].map((x) => h("th", {}, x))),
+        d.groups.map((g) => {
+          const key = `${g.source}||${g.title}||${g.level}`;
+          const tr = h("tr", { class: `${g.suppressed ? "supp" : ""} ${st.open === key ? "sel" : ""}`, onclick: () => { st.open = st.open === key ? null : key; load(); } },
+            h("td", {}, lvl(g.level)),
+            h("td", { class: "wrap" }, h("div", {}, g.title), h("div", { class: "muted small" }, [g.mitre, g.author && `by ${g.author}`].filter(Boolean).join(" · "))),
+            h("td", { class: "muted" }, SRC_LABEL[g.source] || SRC_LABEL[g.source.split(":")[0]] || g.source),
+            h("td", { class: "num" }, fmt(g.count)), h("td", { class: "num muted" }, fmt(g.rows)),
+            h("td", { class: "ts" }, (g.first || "").slice(0, 19)), h("td", { class: "ts" }, (g.last || "").slice(0, 19)),
+            h("td", {}, h("button", { class: "ghost small", title: g.suppressed ? "Show again" : "Hide this rule for this case",
+              onclick: async (e) => { e.stopPropagation(); await api(`/api/cases/${cid}/findings/suppress`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ source: g.source, title: g.title, suppressed: !g.suppressed }) }); load(); } },
+              g.suppressed ? "Unsuppress" : "Suppress")));
+          if (st.open !== key) return tr;
+          const box = h("td", { colspan: 8, class: "hits" });
+          hitsTable(cid, g, box);
+          return [tr, h("tr", { class: "hitsrow" }, box)];
+        })) : h("div", { class: "muted", style: "padding:14px" }, "No findings match the filters."));
+  }
+  await load();
+}
+
+async function hitsTable(cid, g, box, offset = 0) {
+  const d = await api(`/api/cases/${cid}/findings/hits?${new URLSearchParams({ source: g.source, title: g.title, level: g.level, offset, limit: 50 })}`);
+  box.replaceChildren(
+    h("table", { class: "g" }, h("tr", {}, ["Time (UTC)", "Summary", "Evidence", ""].map((x) => h("th", {}, x))),
+      d.rows.map((r) => h("tr", { onclick: (e) => { e.stopPropagation(); hitDrawer(cid, g, r); } },
+        h("td", { class: "ts" }, (r.ts || "").slice(0, 23)), h("td", { class: "wrap" }, r.summary),
+        h("td", { class: "muted" }, r.node ? `${r.node} #${r.row_id}` : "not linked"),
+        h("td", {}, r.ts ? h("a", { href: `#/case/${cid}/timeline/${encodeURIComponent(r.ts)}`, onclick: (e) => e.stopPropagation() }, "timeline") : null)))),
+    d.total > 50 ? h("div", { class: "pager" }, h("span", { class: "muted" }, `${fmt(offset + 1)}–${fmt(Math.min(offset + 50, d.total))} of ${fmt(d.total)}`),
+      h("button", { disabled: offset === 0, onclick: (e) => { e.stopPropagation(); hitsTable(cid, g, box, offset - 50); } }, "‹ Prev"),
+      h("button", { disabled: offset + 50 >= d.total, onclick: (e) => { e.stopPropagation(); hitsTable(cid, g, box, offset + 50); } }, "Next ›")) : null);
+}
+
+function hitDrawer(cid, g, r) {
+  const ruleBox = h("div", { class: "field" }, h("div", { class: "k" }, "Detection"),
+    h("div", { class: "v" }, `${g.title}\n${SRC_LABEL[g.source] || g.source} · ${r.level}${r.rule_id ? " · " + r.rule_id : ""}${r.author ? "\nAuthor: " + r.author : ""}${r.mitre ? "\nMITRE: " + r.mitre : ""}`));
+  let det = r.details || "";
+  try { det = JSON.stringify(JSON.parse(det), null, 2); } catch (e) { /* raw */ }
+  const detBox = det ? h("div", { class: "field" }, h("div", { class: "k" }, "Tool output"), h("div", { class: "v" }, det)) : null;
+  if (r.node) {
+    openRow(cid, r.node, r.row_id, null).then(() => $("#drawerBody").prepend(ruleBox, detBox || ""));
+  } else {
+    drawerData = r;
+    $("#drawerTitle").textContent = g.title;
+    $("#drawerBody").replaceChildren(ruleBox, h("div", { class: "field" }, h("div", { class: "k" }, "Summary"), h("div", { class: "v" }, r.summary)), detBox || "");
+    $("#drawer").hidden = false;
+  }
+}
+
+/* ---------------- timeline ---------------- */
+const tState = {};
+function fmtTs(sec) { return new Date(sec * 1000).toISOString().slice(0, 19).replace("T", " "); }
+
+async function timelineView(cid, around) {
+  view = { name: "timeline", cid };
+  const f = await api(`/api/cases/${cid}/timeline/facets`);
+  if (!f.available) { main(h("div", { class: "page" }, h("div", { class: "banner warn" }, "No timeline yet: re-run detections from the Parser log tab."))); return; }
+  const st = tState[cid] || (tState[cid] = { start: "", end: "", q: "", groups: new Set(), subsOff: new Set(f.hide_subs), mft: false, onlyF: false, minLevel: "medium", offset: 0, order: "asc", focus: null });
+  if (around) {
+    const t = Date.parse(around.replace(" ", "T") + "Z") / 1000;
+    if (!isNaN(t)) { st.start = fmtTs(t - 1800); st.end = fmtTs(t + 1800); st.offset = 0; st.focus = around.slice(0, 19); st.q = ""; st.onlyF = false; }
+  }
+  const ctl = h("div", { class: "fbar" });
+  const hist = h("div", { class: "hist" });
+  const histInfo = h("div", { class: "muted small" });
+  const tableBox = h("div", { class: "card", style: "padding:0" });
+  main(h("div", { class: "page wide" }, ctl, h("div", { class: "card", style: "margin-bottom:12px" }, hist, histInfo), tableBox));
+  let timer = null;
+  const params = () => new URLSearchParams({ start: st.start, end: st.end, q: st.q, groups: [...st.groups].join(","), subs_off: [...st.subsOff].join(",") || "none",
+    mft: st.mft ? 1 : 0, only_findings: st.onlyF ? 1 : 0, min_level: st.minLevel });
+  const reload = () => { st.offset = 0; drawCtl(); loadHist(); loadRows(); };
+  function drawCtl() {
+    const inp = (k, ph) => h("input", { type: "text", class: "mono", placeholder: ph, value: st[k], style: "width:170px",
+      onchange: (e) => { st[k] = e.target.value.trim(); reload(); } });
+    const subsBox = h("details", { class: "subs" }, h("summary", {}, `Channels (${st.subsOff.size} hidden)`),
+      h("div", { class: "subslist" }, f.subs.map((s) => h("label", {}, h("input", { type: "checkbox", checked: !st.subsOff.has(s.name),
+        onchange: (e) => { e.target.checked ? st.subsOff.delete(s.name) : st.subsOff.add(s.name); reload(); } }), ` ${s.name} `, h("span", { class: "muted" }, fmt(s.count))))));
+    ctl.replaceChildren(
+      h("div", { class: "frow" }, inp("start", "from (UTC)"), h("span", { class: "muted" }, "→"), inp("end", "to (UTC)"),
+        (st.start || st.end) ? h("button", { class: "ghost", onclick: () => { st.start = st.end = ""; st.focus = null; reload(); } }, "All time") : null,
+        h("input", { type: "search", placeholder: "Search summaries…", value: st.q, style: "width:260px",
+          oninput: (e) => { st.q = e.target.value; clearTimeout(timer); timer = setTimeout(() => { st.offset = 0; loadHist(); loadRows(); }, 350); } }),
+        h("label", { class: "muted" }, h("input", { type: "checkbox", checked: st.onlyF, onchange: (e) => { st.onlyF = e.target.checked; reload(); } }), " only rows with findings ≥ "),
+        h("select", { onchange: (e) => { st.minLevel = e.target.value; if (st.onlyF) reload(); } }, LEVELS.map((l) => h("option", { value: l, selected: l === st.minLevel }, l))),
+        h("label", { class: "muted" }, h("input", { type: "checkbox", checked: st.mft, onchange: (e) => { st.mft = e.target.checked; reload(); } }), ` $MFT file creations (${fmt(f.mft_rows)})`),
+        subsBox),
+      h("div", { class: "chips" }, f.groups.map((g) => h("span", { class: `chip ${st.groups.has(g.name) ? "on" : ""}`,
+        onclick: () => { st.groups.has(g.name) ? st.groups.delete(g.name) : st.groups.add(g.name); reload(); } }, g.name, h("span", { class: "muted" }, ` ${fmt(g.count)}`)))));
+  }
+  async function loadHist() {
+    const d = await api(`/api/cases/${cid}/timeline/hist?${params()}&bins=150`);
+    if (!d.bins.length) { hist.replaceChildren(); histInfo.textContent = "No events."; return; }
+    const max = Math.max(1, ...d.bins.map((b) => b[0]));
+    hist.replaceChildren(...d.bins.map((b, i) => {
+      const a = d.start + i * d.width;
+      return h("div", { class: "hb", title: `${fmtTs(a)} → ${fmtTs(a + d.width)}\n${fmt(b[0])} events${b[1] ? `, ${fmt(b[1])} with findings` : ""}\nclick to zoom`,
+        onclick: () => { st.start = fmtTs(a); st.end = fmtTs(a + d.width + 1); st.focus = null; reload(); } },
+        h("div", { class: "hbar", style: `height:${b[0] ? Math.max(3, (100 * Math.log1p(b[0])) / Math.log1p(max)) : 0}%` }),
+        b[1] ? h("div", { class: "hflag" }) : null);
+    }));
+    histInfo.textContent = `${fmtTs(d.start)} → ${fmtTs(d.start + d.width * d.bins.length)} UTC · log scale · red marks = medium+ findings · click a bar to zoom`;
+  }
+  async function loadRows() {
+    const d = await api(`/api/cases/${cid}/timeline?${params()}&offset=${st.offset}&limit=200&order=${st.order}`);
+    tableBox.replaceChildren(
+      h("table", { class: "g tl" }, h("tr", {}, h("th", { onclick: () => { st.order = st.order === "asc" ? "desc" : "asc"; st.offset = 0; loadRows(); } }, "Time (UTC) ", h("span", { class: "arr" }, st.order === "asc" ? "▲" : "▼")),
+        ["", "Artifact", "Time type", "Summary"].map((x) => h("th", {}, x))),
+        d.rows.map((r) => {
+          const tr = h("tr", { onclick: () => { document.querySelectorAll("table.g tr.sel").forEach((x) => x.classList.remove("sel")); tr.classList.add("sel"); openRow(cid, r.node, r.row_id, r.label); } },
+            h("td", { class: "ts" }, (r.ts || "").slice(0, 23)), h("td", {}, r.flevel ? lvl(r.flevel) : ""),
+            h("td", { class: "muted", title: r.sub ? `${r.label} · ${r.sub}` : r.label }, r.sub ? r.sub.replace(/^Microsoft-Windows-/, "") : r.label),
+            h("td", { class: "muted small" }, r.desc), h("td", { class: "wrap" }, r.summary));
+          return tr;
+        })),
+      h("div", { class: "pager" }, h("span", { class: "muted" }, d.total ? `${fmt(st.offset + 1)}–${fmt(Math.min(st.offset + 200, d.total))} of ${fmt(d.total)}` : "0 events"),
+        h("button", { disabled: st.offset === 0, onclick: () => { st.offset = Math.max(0, st.offset - 200); loadRows(); } }, "‹ Prev"),
+        h("button", { disabled: st.offset + 200 >= d.total, onclick: () => { st.offset += 200; loadRows(); } }, "Next ›")));
+    if (st.focus) {  // highlight the first event at or after the jump target
+      const i = d.rows.findIndex((r) => (r.ts || "") >= st.focus);
+      const fr = i >= 0 ? tableBox.querySelectorAll("table.g tr")[i + 1] : null;
+      if (fr) { fr.classList.add("focus"); fr.scrollIntoView({ block: "center" }); }
+    }
+  }
+  drawCtl();
+  await Promise.all([loadHist(), loadRows()]);
+}
+
+
+/* ---------------- connections ---------------- */
+const cState = {};
+const SCOPE_CLS = { public: "bad", private: "info", name: "muted", loopback: "muted", "link-local": "muted", "multicast/broadcast": "muted" };
+const dirArrow = (d) => ({ in: "⇠ in", out: "⇢ out", local: "· local" }[d] || d || "");
+
+async function connectionsView(cid, sub) {
+  view = { name: "connections", cid };
+  const s = await api(`/api/cases/${cid}/connections/summary`);
+  if (!s.available) { main(h("div", { class: "page" }, h("div", { class: "banner warn" }, "No connection data yet: use Parser log → Re-run detections."))); return; }
+  const st = cState[cid] || (cState[cid] = { direction: "", scope: new Set(), service: "", q: "", noise: false, sort: "events", dir: "desc", offset: 0, open: null, lq: "" });
+  const body = h("div");
+  const seg = (k, l) => h("a", { class: `seg ${sub === k ? "on" : ""}`, href: `#/case/${cid}/connections/${k}` }, l);
+  main(h("div", { class: "page wide" },
+    h("div", { class: "kpis" },
+      kpi(fmt(s.endpoints), "Remote endpoints"), kpi(fmt(s.public), "Public addresses", s.public ? "var(--bad)" : null),
+      kpi(fmt(s.inbound_logon_sources), "Sources with inbound logons"), kpi(fmt(s.failed_logon_sources), "Sources with failed logons", s.failed_logon_sources ? "var(--warn)" : null),
+      kpi(fmt(s.public_processes), "Processes talking to public IPs")),
+    h("div", { class: "frow", style: "margin-bottom:10px" }, h("div", { class: "segs" }, seg("endpoints", "Endpoints"), seg("logons", "Logons & remote access"), seg("host", "Host network")),
+      h("span", { class: "muted" }, `${fmt(s.events)} connection events (${fmt(s.noise_events)} local noise) · ${(s.first || "").slice(0, 10)} → ${(s.last || "").slice(0, 10)}`)),
+    body));
+  if (sub === "logons") return connLogons(cid, st, body);
+  if (sub === "host") return connHost(cid, body);
+  return connEndpoints(cid, st, s, body);
+}
+
+async function connEndpoints(cid, st, s, body) {
+  const bar = h("div", { class: "fbar" });
+  const box = h("div", { class: "card", style: "padding:0" });
+  body.replaceChildren(bar, box);
+  let timer = null;
+  function drawBar() {
+    const chip = (on, label, fn) => h("span", { class: `chip ${on ? "on" : ""}`, onclick: fn }, label);
+    bar.replaceChildren(
+      h("div", { class: "frow" },
+        h("div", { class: "chips", style: "margin:0" }, chip(st.direction === "", "All", () => { st.direction = ""; reload(); }),
+          chip(st.direction === "in", "Inbound", () => { st.direction = "in"; reload(); }), chip(st.direction === "out", "Outbound", () => { st.direction = "out"; reload(); })),
+        h("div", { class: "chips", style: "margin:0" }, ["public", "private", "name"].map((x) => chip(st.scope.has(x), x === "name" ? "host names" : x,
+          () => { st.scope.has(x) ? st.scope.delete(x) : st.scope.add(x); reload(); }))),
+        h("select", { onchange: (e) => { st.service = e.target.value; reload(); } }, h("option", { value: "" }, "All services"),
+          s.services.map((x) => h("option", { value: x.name, selected: x.name === st.service }, `${x.name} (${fmt(x.count)})`))),
+        h("input", { type: "search", placeholder: "Address, account, process…", value: st.q, style: "width:240px",
+          oninput: (e) => { st.q = e.target.value; clearTimeout(timer); timer = setTimeout(() => { st.offset = 0; load(); }, 300); } }),
+        h("label", { class: "muted" }, h("input", { type: "checkbox", checked: st.noise, onchange: (e) => { st.noise = e.target.checked; reload(); } }), ` show local noise (${fmt(s.noise_endpoints)})`)));
+  }
+  const reload = () => { st.offset = 0; drawBar(); load(); };
+  async function load() {
+    const qs = new URLSearchParams({ direction: st.direction, scope: [...st.scope].join(","), service: st.service, q: st.q, noise: st.noise ? 1 : 0, sort: st.sort, dir: st.dir, offset: st.offset, limit: 200 });
+    const d = await api(`/api/cases/${cid}/connections/endpoints?${qs}`);
+    const th = (k, l) => h("th", { onclick: () => { st.dir = st.sort === k && st.dir === "desc" ? "asc" : "desc"; st.sort = k; load(); } }, l, st.sort === k ? h("span", { class: "arr" }, st.dir === "desc" ? "▼" : "▲") : null);
+    box.replaceChildren(
+      h("table", { class: "g fg" }, h("tr", {}, th("remote", "Remote"), th("scope", "Scope"), th("services", "Services"), th("inbound", "In"), th("outbound", "Out"),
+        th("logons_ok", "Logons ok"), th("logons_failed", "Failed"), th("accounts", "Accounts"), th("processes", "Processes"), th("First Seen", "First seen"), th("Last Seen", "Last seen"), th("sources", "Sources")),
+        d.rows.map((r) => {
+          const open = st.open === r.remote;
+          const tr = h("tr", { class: open ? "sel" : "", onclick: () => { st.open = open ? null : r.remote; load(); } },
+            h("td", {}, h("b", { class: "mono" }, r.remote), r.names ? h("div", { class: "muted small" }, r.names) : null),
+            h("td", {}, pill(r.scope || "?", SCOPE_CLS[r.scope] || "muted")), h("td", {}, r.services),
+            h("td", { class: "num" }, fmt(r.inbound)), h("td", { class: "num" }, fmt(r.outbound)),
+            h("td", { class: "num" }, r.logons_ok ? fmt(r.logons_ok) : ""), h("td", { class: "num", style: r.logons_failed ? "color:var(--warn)" : "" }, r.logons_failed ? fmt(r.logons_failed) : ""),
+            h("td", { class: "wrap small" }, r.accounts), h("td", { class: "wrap small" }, r.processes),
+            h("td", { class: "ts" }, (r["First Seen"] || "").slice(0, 19)), h("td", { class: "ts" }, (r["Last Seen"] || "").slice(0, 19)), h("td", { class: "muted small" }, r.sources));
+          if (!open) return tr;
+          const cell = h("td", { colspan: 12, class: "hits" });
+          connEventsTable(cid, { remote: r.remote, noise: 1 }, cell);
+          return [tr, h("tr", { class: "hitsrow" }, cell)];
+        })),
+      h("div", { class: "pager" }, h("span", { class: "muted" }, d.total ? `${fmt(st.offset + 1)}–${fmt(Math.min(st.offset + 200, d.total))} of ${fmt(d.total)} endpoints` : "No endpoints match."),
+        h("button", { disabled: st.offset === 0, onclick: () => { st.offset -= 200; load(); } }, "‹ Prev"),
+        h("button", { disabled: st.offset + 200 >= d.total, onclick: () => { st.offset += 200; load(); } }, "Next ›")));
+  }
+  drawBar();
+  await load();
+}
+
+async function connEventsTable(cid, filt, cell, offset = 0) {
+  const d = await api(`/api/cases/${cid}/connections/events?${new URLSearchParams({ ...filt, offset, limit: 50 })}`);
+  cell.replaceChildren(
+    h("table", { class: "g" }, h("tr", {}, ["Time (UTC)", "Dir", "Service", "Result", "Remote port", "Local", "Account", "Process", "Source", "Detail", ""].map((x) => h("th", {}, x))),
+      d.rows.map((r) => h("tr", { onclick: (e) => { e.stopPropagation(); openRow(cid, r.evidence_node, r.evidence_row, null); } },
+        h("td", { class: "ts" }, (r["Event Time"] || "").slice(0, 23)), h("td", {}, dirArrow(r.direction)), h("td", {}, r.service), h("td", {}, r.result),
+        h("td", { class: "mono" }, r.remote_port || ""), h("td", { class: "mono small" }, [r.local_ip, r.local_port].filter(Boolean).join(":")),
+        h("td", { class: "small" }, r.account || ""), h("td", { class: "small wrap" }, r.process || ""), h("td", { class: "muted small" }, r.source),
+        h("td", { class: "small wrap" }, r.detail || ""),
+        h("td", {}, r["Event Time"] ? h("a", { href: `#/case/${cid}/timeline/${encodeURIComponent(r["Event Time"])}`, onclick: (e) => e.stopPropagation() }, "timeline") : null)))),
+    d.total > 50 ? h("div", { class: "pager" }, h("span", { class: "muted" }, `${fmt(offset + 1)}–${fmt(Math.min(offset + 50, d.total))} of ${fmt(d.total)}`),
+      h("button", { disabled: offset === 0, onclick: (e) => { e.stopPropagation(); connEventsTable(cid, filt, cell, offset - 50); } }, "‹ Prev"),
+      h("button", { disabled: offset + 50 >= d.total, onclick: (e) => { e.stopPropagation(); connEventsTable(cid, filt, cell, offset + 50); } }, "Next ›")) : null);
+}
+
+async function connLogons(cid, st, body) {
+  const box = h("div", { class: "card", style: "padding:0" });
+  let timer = null;
+  body.replaceChildren(h("div", { class: "fbar" }, h("div", { class: "frow" }, h("input", { type: "search", placeholder: "Source, account, service…", value: st.lq, style: "width:280px",
+    oninput: (e) => { st.lq = e.target.value; clearTimeout(timer); timer = setTimeout(load, 300); } }),
+    h("span", { class: "muted" }, "From masstin (event logs, 37 event IDs), UAL and WMI. Logoffs are left out."))), box);
+  async function load() {
+    const d = await api(`/api/cases/${cid}/connections/logons?${new URLSearchParams({ q: st.lq })}`);
+    box.replaceChildren(h("table", { class: "g fg" }, h("tr", {}, ["Direction", "Source / destination", "Scope", "Service", "Account", "Result", "Events", "First", "Last", "Event IDs"].map((x) => h("th", {}, x))),
+      d.rows.map((r) => {
+        const key = `${r.remote}|${r.account}|${r.service}|${r.result}|${r.direction}`;
+        const open = st.lopen === key;
+        const tr = h("tr", { class: open ? "sel" : "", onclick: () => { st.lopen = open ? null : key; load(); } },
+          h("td", {}, dirArrow(r.direction)), h("td", { class: "mono" }, r.remote), h("td", {}, r.scope ? pill(r.scope, SCOPE_CLS[r.scope] || "muted") : ""),
+          h("td", {}, r.service), h("td", {}, r.account || ""), h("td", { style: r.result === "failed" ? "color:var(--warn)" : "" }, r.result),
+          h("td", { class: "num" }, fmt(r.count)), h("td", { class: "ts" }, (r.first || "").slice(0, 19)), h("td", { class: "ts" }, (r.last || "").slice(0, 19)), h("td", { class: "muted small" }, r.ids));
+        if (!open) return tr;
+        const cell = h("td", { colspan: 10, class: "hits" });
+        connEventsTable(cid, { remote: r.remote === "(local)" ? "" : r.remote, direction: r.direction, service: r.service, q: r.account || "", noise: 1 }, cell);
+        return [tr, h("tr", { class: "hitsrow" }, cell)];
+      })));
+  }
+  await load();
+}
+
+async function connHost(cid, body) {
+  const d = await api(`/api/cases/${cid}/connections/host`);
+  const groups = {};
+  d.rows.forEach((r) => (groups[r.kind] = groups[r.kind] || []).push(r));
+  const fwKinds = Object.keys(groups).filter((k) => k.startsWith("Firewall"));
+  const main_ = Object.keys(groups).filter((k) => !k.startsWith("Firewall"));
+  const table = (rows) => h("table", { class: "g" }, h("tr", {}, ["Item", "Detail", "Time (UTC)", "Source"].map((x) => h("th", {}, x))),
+    rows.map((r) => h("tr", { onclick: () => r.node ? openRow(cid, r.node, r.row_id, null) : null },
+      h("td", { class: "wrap" }, r.item), h("td", { class: "wrap small muted" }, (r.detail || "").slice(0, 400)), h("td", { class: "ts" }, (r.ts || "").slice(0, 19)),
+      h("td", { class: "muted small" }, r.source))));
+  body.replaceChildren(
+    h("div", { class: "grid2" }, main_.map((k) => h("div", { class: "card", style: "padding:0" }, h("div", { class: "lhead" }, h("b", {}, k), h("span", { class: "muted" }, ` · ${groups[k].length}`)), table(groups[k])))),
+    fwKinds.length ? h("div", { class: "card", style: "padding:0;margin-top:14px" }, h("div", { class: "lhead" }, h("b", {}, "Firewall changes"),
+      h("span", { class: "muted" }, " · " + fwKinds.map((k) => `${k.replace("Firewall ", "")} ${groups[k].length}`).join(", "))),
+      table(fwKinds.flatMap((k) => groups[k]).sort((a, b) => (a.ts || "").localeCompare(b.ts || "")))) : null,
+    main_.length ? null : h("div", { class: "muted" }, "No registry network data found."));
+}
+
+/* ---------------- boot ---------------- */
+function applyTheme() { document.documentElement.classList.toggle("light", localStorage.getItem("sungur-theme") === "light"); }
+$("#logoutBtn").onclick = async () => { await fetch("/api/logout", { method: "POST" }); location.replace("/login"); };
+api("/api/me").then((m) => { $("#who").textContent = m.user || ""; $("#defpw").hidden = !m.default_password; }).catch(() => {});
+$("#themeBtn").onclick = () => { localStorage.setItem("sungur-theme", localStorage.getItem("sungur-theme") === "light" ? "dark" : "light"); applyTheme(); };
+applyTheme();
+window.addEventListener("hashchange", route);
+route();

@@ -1,0 +1,13 @@
+# evidence, case data and local settings never go into git
+data/
+.env
+*.zip
+*.plaso
+*.duckdb
+*.duckdb.*
+__pycache__/
+*.pyc
+.DS_Store
+# design notes and prototype scripts stay local
+docs/
+spike/

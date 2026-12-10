@@ -1,0 +1,6 @@
+duckdb==2.0.1
+fastapi==0.166.0
+uvicorn==0.56.0
+mft==0.11.0
+pyyaml==6.0.3
+regipy==6.5.0

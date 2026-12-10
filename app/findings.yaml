@@ -1,0 +1,30 @@
+# Findings engine configuration (applied at detection time; re-run a case after changes).
+
+hayabusa:
+  min_level: informational     # everything is stored; the UI hides info by default
+  profile: super-verbose
+
+# Level corrections per source and rule title (tools rate some normal activity too high).
+level_overrides:
+  chainsaw:
+    User Authentication Succeeded: info      # RDP 1149, normal admin logons on servers
+    RDP Session Connected: info
+    RDP Session Disconnected: info
+    RDP Logon: info
+    RDS - Session logon succeeded: info
+
+# Suppressed by default (still stored; "show suppressed" in the UI brings them back).
+suppress:
+  - {source_prefix: hayabusa, title_regex: '\(Sysmon Alert\)$', reason: generic Sysmon alert family, ~86% of hits on the reference host}
+  - {source_prefix: velociraptor:hayabusa, title_regex: '\(Sysmon Alert\)$', reason: generic Sysmon alert family}
+  - {source_prefix: chainsaw, title: 'Suspicious Script or Executable Location - Non-Standard Folder Root of Drive', reason: matches every file in folders such as C:\Sysmon}
+
+lists:
+  signature_base_min_score: 50     # LOKI/THOR filename IOC score; >=80 high, 60-79 medium, 50-59 low
+  keyword_min_length: 6            # ignore very short ThreatHunting-Keywords patterns
+  keyword_skip_plain_greyware: true  # greyware entries that are one plain word (github, whoami) are too generic
+  keyword_ignore: [powershell, github, whoami, cmd.exe, net.exe, curl, wget, python]
+
+timeline:
+  hide_subs:                     # event channels hidden by default (toggle in the UI)
+    - Microsoft-Windows-SystemDataArchiver/Diagnostic

@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sungur</title>
+<link rel="icon" href="/static/sungur.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/app.css?v=12">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="#/"><img class="logo" src="/static/sungur.svg" alt="" width="30" height="30"> Sungur</a>
+  <nav class="crumbs" id="crumbs"></nav>
+  <div class="spacer"></div>
+  <span class="pill warn" id="defpw" hidden title="Set SUNGUR_ADMIN_PASSWORD in .env and restart the web container">default password in use</span>
+  <span class="muted" id="who"></span>
+  <button class="ghost" id="themeBtn" title="Toggle light/dark">◐</button>
+  <button class="ghost" id="logoutBtn" title="Sign out">Sign out</button>
+</header>
+<nav class="tabs" id="tabs" hidden></nav>
+<main id="main"></main>
+<aside class="drawer" id="drawer" hidden>
+  <div class="drawer-head">
+    <strong id="drawerTitle">Details</strong>
+    <div class="spacer"></div>
+    <button class="ghost" id="drawerCopy" title="Copy as JSON">Copy JSON</button>
+    <button class="ghost" id="drawerClose" title="Close">✕</button>
+  </div>
+  <div class="drawer-body" id="drawerBody"></div>
+</aside>
+<script src="/static/app.js?v=12"></script>
+</body>
+</html>

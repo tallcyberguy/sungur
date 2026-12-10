@@ -1,0 +1,51 @@
+# Third-party software and data
+
+Sungur's own source code is licensed under the GNU Affero General Public License v3.0 (see `LICENSE`).
+
+This repository contains no third-party code or rules. The `Dockerfile` downloads the tools and lists below
+when the image is built, so a built `sungur` image contains them, each under its own licence. If you
+distribute a built image, you must meet each licence's terms (for example, offering the source of the
+AGPL, GPL and RPL components and keeping the DRL attribution).
+
+## Tools in the image
+
+| Component | Use in Sungur | Licence | Source |
+|---|---|---|---|
+| Plaso (plaso-tools, GIFT PPA) | Timeline parsing (log2timeline / psort) | Apache-2.0 | https://github.com/log2timeline/plaso |
+| Hayabusa | Sigma and Hayabusa rules on EVTX | Reciprocal Public License 1.5 | https://github.com/Yamato-Security/hayabusa |
+| Hayabusa rules (bundled with the Hayabusa release) | Detection rules | Detection Rule License 1.1 | https://github.com/Yamato-Security/hayabusa-rules |
+| Chainsaw (binary and its `rules/`) | Sigma and Chainsaw rules on EVTX and $MFT | GPL-3.0 | https://github.com/WithSecureLabs/chainsaw |
+| masstin | Lateral movement and logon parsing (built from source) | AGPL-3.0 | https://github.com/jupyterj0nes/masstin |
+| 7-Zip (Ubuntu `7zip` package) | .7z and encrypted ZIP extraction | LGPL-2.1 with unRAR restriction | https://www.7-zip.org/ |
+
+Sigma rules shipped inside Hayabusa and Chainsaw come from the SigmaHQ project under the
+Detection Rule License 1.1: https://github.com/SigmaHQ/sigma
+
+## Reference lists in the image
+
+| List | Licence | Source |
+|---|---|---|
+| LOLRMM (`rmm_tools.json`) | Apache-2.0 | https://github.com/magicsword-io/LOLRMM |
+| LOLDrivers (`drivers.json`) | Apache-2.0 | https://github.com/magicsword-io/LOLDrivers |
+| signature-base `filename-iocs.txt` (Florian Roth, Nextron Systems) | Detection Rule License 1.1 | https://github.com/Neo23x0/signature-base |
+| ThreatHunting-Keywords (mthcht) | No licence published | https://github.com/mthcht/ThreatHunting-Keywords |
+
+ThreatHunting-Keywords has no published licence. Sungur only downloads it at build time for local use and does
+not redistribute it. If you distribute a built image, remove those two CSV files from the `Dockerfile` or get the
+author's permission first.
+
+### Detection Rule License 1.1 attribution
+
+The DRL 1.1 rule sets above (hayabusa-rules, SigmaHQ Sigma rules, signature-base) are used unmodified. Their
+authors are credited in each rule's `author` field and in the source repositories linked above.
+
+## Python packages (installed with pip)
+
+| Package | Licence |
+|---|---|
+| duckdb | MIT |
+| fastapi | MIT |
+| uvicorn | BSD-3-Clause |
+| mft | MIT |
+| pyyaml | MIT |
+| regipy | MIT |

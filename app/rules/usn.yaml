@@ -1,0 +1,43 @@
+# USN journal rules (node `usn`). One hit per change: the record written on close carries all reason flags.
+
+- id: tv-usn-evtx-deleted
+  title: Event log file deleted (USN journal)
+  level: high
+  node: usn
+  mitre: [T1070.001]
+  where: "closed AND action = 'delete' AND ext = 'evtx'"
+  summary: "full_path"
+  time: '"Update Time"'
+
+- id: tv-usn-prefetch-deleted
+  title: Prefetch file deleted (USN journal)
+  level: medium
+  node: usn
+  mitre: [T1070.004]
+  where: "closed AND action = 'delete' AND ext = 'pf' AND lower(path) LIKE '%\\windows\\prefetch'"
+  summary: "full_path"
+  time: '"Update Time"'
+
+- id: tv-usn-exec-created-userpath
+  title: Executable or script created in a user-writable folder (USN journal)
+  level: low
+  node: usn
+  mitre: [T1105, T1204.002]
+  where: >
+    closed AND action = 'create' AND ext IN ('exe', 'dll', 'scr', 'ps1', 'bat', 'cmd', 'vbs', 'js', 'hta', 'jse', 'wsf', 'msi', 'lnk')
+    AND regexp_matches(lower(path), '\\(users\\[^\\]+\\(downloads|desktop|documents|appdata\\roaming|appdata\\local\\temp)|users\\public|programdata|windows\\temp|perflogs)(\\|$)')
+    AND NOT regexp_matches(lower(path), '\\programdata\\microsoft\\windows defender\\|\\programdata\\package cache\\')
+  summary: "full_path"
+  time: '"Update Time"'
+
+- id: tv-usn-exec-deleted-userpath
+  title: Executable or script deleted from a user-writable folder (USN journal)
+  level: medium
+  node: usn
+  mitre: [T1070.004]
+  where: >
+    closed AND action = 'delete' AND ext IN ('exe', 'dll', 'scr', 'ps1', 'bat', 'cmd', 'vbs', 'js', 'hta', 'jse', 'wsf')
+    AND regexp_matches(lower(path), '\\(users\\[^\\]+\\(downloads|desktop|documents|appdata\\roaming)|users\\public|programdata|windows\\temp|perflogs)(\\|$)')
+    AND NOT regexp_matches(lower(path), '\\programdata\\microsoft\\windows defender\\|\\programdata\\package cache\\')
+  summary: "full_path"
+  time: '"Update Time"'

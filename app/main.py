@@ -1,0 +1,898 @@
+"""Web app: JSON API + static single-page UI. Binds to 127.0.0.1 via docker-compose."""
+import datetime as dt
+import decimal
+import json
+import os
+import re
+import shutil
+import uuid
+import zipfile
+from urllib.parse import unquote
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from . import auth, store
+
+STATIC = Path(__file__).parent / "static"
+app = FastAPI(title="Sungur", docs_url=None, redoc_url=None)
+app.middleware("http")(auth.middleware)  # every route needs a session except the login page
+app.mount("/static", StaticFiles(directory=STATIC), name="static")
+store.init()
+
+STATE_ORDER = ["not_uploaded", "missing_in_zip", "partial", "sparse", "empty", "complete"]
+
+
+def qi(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def jv(v):
+    if v is None or isinstance(v, (str, int, float, bool)):
+        return v
+    if isinstance(v, dt.datetime):
+        return v.isoformat(sep=" ")
+    if isinstance(v, (dt.date, dt.time, decimal.Decimal, uuid.UUID)):
+        return str(v)
+    if isinstance(v, (bytes, bytearray)):
+        return bytes(v).hex()
+    return json.dumps(v, default=str, ensure_ascii=False)
+
+
+def need_case(cid):
+    try:
+        c = store.get_case(cid)
+    except ValueError:
+        c = None
+    if not c:
+        raise HTTPException(404, "case not found")
+    return c
+
+
+def need_db(cid):
+    need_case(cid)
+    cur = store.case_db(cid)
+    if cur is None:
+        raise HTTPException(409, "case not processed yet")
+    return cur
+
+
+def info(cur):
+    return {k: json.loads(v) for k, v in cur.execute("SELECT key, value FROM case_info").fetchall()}
+
+
+# ---------------- pages ----------------
+
+# ---------------- login ----------------
+
+class LoginReq(BaseModel):
+    username: str
+    password: str
+
+
+@app.get("/login")
+def login_page(request: Request):
+    from fastapi.responses import RedirectResponse
+    if request.state.user:
+        return RedirectResponse("/", status_code=303)
+    return FileResponse(STATIC / "login.html", headers={"Cache-Control": "no-cache"})
+
+
+@app.post("/api/login")
+async def login(req: LoginReq):
+    if not await auth.throttle():
+        raise HTTPException(429, "Too many failed sign-ins, wait a few minutes")
+    if not auth.check_password(req.username, req.password):
+        await auth.failed()
+        raise HTTPException(401, "Wrong user or password")
+    r = JSONResponse({"user": req.username})
+    r.set_cookie(value=auth.make_token(req.username), **auth.cookie_args())
+    return r
+
+
+@app.post("/api/logout")
+def logout():
+    r = JSONResponse({"ok": True})
+    r.delete_cookie(auth.COOKIE, path="/")
+    return r
+
+
+@app.get("/api/me")
+def me(request: Request):
+    return {"user": request.state.user, "default_password": auth.default_password_in_use()}
+
+
+@app.get("/")
+def index():
+    return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
+
+
+# ---------------- cases ----------------
+
+@app.get("/api/cases")
+def cases():
+    return store.list_cases()
+
+
+@app.get("/api/cases/{cid}")
+def case(cid: str):
+    c = need_case(cid)
+    c["ready"] = (store.case_dir(cid) / "case.duckdb").exists()
+    inv = store.get_investigation(c.get("investigation") or "") if c.get("investigation") else None
+    c["investigation_name"] = inv["name"] if inv else None
+    c["statuses"] = store.CASE_STATUSES
+    return c
+
+
+@app.put("/api/upload")
+async def upload(request: Request, name: str):
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", Path(name).name)
+    if not safe.lower().endswith(store.EVIDENCE_SUFFIXES):
+        raise HTTPException(400, "only .zip, .7z or .evtx files")
+    # archive password in a header, URL-encoded: never in the URL, which the access log prints
+    password = unquote(request.headers.get("x-archive-password", "")) or None
+    iid = store.new_investigation(Path(safe).stem, safe)
+    dest = store.inv_dir(iid) / "original"
+    dest.mkdir(parents=True)
+    target = dest / safe
+    try:
+        with open(target, "wb") as f:
+            async for chunk in request.stream():
+                f.write(chunk)
+        cids = store.cases_for_evidence(iid, target, safe, password)
+    except (ValueError, zipfile.BadZipFile) as e:
+        store.delete_investigation(iid)
+        raise HTTPException(400, str(e))
+    except BaseException:
+        store.delete_investigation(iid)
+        raise
+    return {"investigation": iid, "cases": cids, "id": cids[0]}
+
+
+@app.get("/api/inbox")
+def inbox():
+    return [{"name": p.name, "size": p.stat().st_size}
+            for p in sorted(store.INBOX.iterdir()) if p.is_file() and p.suffix.lower() in store.EVIDENCE_SUFFIXES]
+
+
+class ImportReq(BaseModel):
+    name: str
+    password: str = ""
+
+
+@app.post("/api/import")
+def import_zip(req: ImportReq):
+    src = store.INBOX / Path(req.name).name
+    if not src.is_file() or src.suffix.lower() not in store.EVIDENCE_SUFFIXES:
+        raise HTTPException(404, "file not in inbox")
+    try:
+        store.evidence_kind(src, req.password or None)
+    except (ValueError, zipfile.BadZipFile) as e:
+        raise HTTPException(400, str(e))
+    iid = store.new_investigation(src.stem, src.name)
+    dest = store.inv_dir(iid) / "original"
+    dest.mkdir(parents=True)
+    os.replace(src, dest / src.name)
+    cids = store.cases_for_evidence(iid, dest / src.name, src.name, req.password or None)
+    return {"investigation": iid, "cases": cids, "id": cids[0]}
+
+
+@app.post("/api/cases/{cid}/rerun")
+def rerun(cid: str, scope: str = "full"):
+    c = need_case(cid)
+    if c["status"] in ("queued", "running"):
+        raise HTTPException(409, "case is already queued or running")
+    if scope not in ("full", "detect"):
+        raise HTTPException(400, "scope must be full or detect")
+    if scope == "detect" and not (store.case_dir(cid) / "case.duckdb").exists():
+        raise HTTPException(409, "no parsed data yet: run a full parse first")
+    store.queue_case(cid, scope)
+    return {"ok": True}
+
+
+@app.delete("/api/cases/{cid}")
+def delete(cid: str):
+    c = need_case(cid)
+    if c["status"] == "running":
+        raise HTTPException(409, "case is running")
+    store.close_case_db(cid)
+    shutil.rmtree(store.case_dir(cid), ignore_errors=True)
+    store.delete_case(cid)
+    if c.get("investigation") and store.investigation_case_count(c["investigation"]) == 0:
+        store.delete_investigation(c["investigation"])  # last host gone: drop the stored ZIP too
+    return {"ok": True}
+
+
+# ---------------- case management ----------------
+
+class CasePatch(BaseModel):
+    notes: str | None = None
+    case_status: str | None = None
+    name: str | None = None
+
+
+class InvPatch(BaseModel):
+    notes: str | None = None
+    status: str | None = None
+    name: str | None = None
+
+
+@app.get("/api/investigations")
+def investigations():
+    return store.list_investigations()
+
+
+@app.patch("/api/cases/{cid}")
+def patch_case(cid: str, req: CasePatch):
+    need_case(cid)
+    f = {k: v for k, v in req.model_dump().items() if v is not None}
+    if "case_status" in f and f["case_status"] not in store.CASE_STATUSES:
+        raise HTTPException(400, f"status must be one of {store.CASE_STATUSES}")
+    if f:
+        store.update_case(cid, **{k: v[:20000] for k, v in f.items()})
+    return {"ok": True}
+
+
+@app.patch("/api/investigations/{iid}")
+def patch_investigation(iid: str, req: InvPatch):
+    if not store.get_investigation(iid):
+        raise HTTPException(404, "investigation not found")
+    f = {k: v for k, v in req.model_dump().items() if v is not None}
+    if "status" in f and f["status"] not in store.CASE_STATUSES:
+        raise HTTPException(400, f"status must be one of {store.CASE_STATUSES}")
+    if f:
+        store.update_investigation(iid, **{k: v[:20000] for k, v in f.items()})
+    return {"ok": True}
+
+
+@app.delete("/api/investigations/{iid}")
+def delete_investigation(iid: str):
+    inv = next((i for i in store.list_investigations() if i["id"] == iid), None)
+    if not inv:
+        raise HTTPException(404, "investigation not found")
+    if any(c["status"] == "running" for c in inv["cases"]):
+        raise HTTPException(409, "a host in this investigation is running")
+    for c in inv["cases"]:
+        store.close_case_db(c["id"])
+        shutil.rmtree(store.case_dir(c["id"]), ignore_errors=True)
+        store.delete_case(c["id"])
+    store.delete_investigation(iid)
+    return {"ok": True}
+
+
+# ---------------- case data ----------------
+
+@app.get("/api/cases/{cid}/overview")
+def overview(cid: str):
+    cur = need_db(cid)
+    groups = cur.execute('SELECT "group", sum(count), count(*) FILTER (WHERE count > 0) '
+                         'FROM nodes WHERE parent IS NULL GROUP BY "group"').fetchall()
+    top = cur.execute('SELECT id, "group", label, count FROM nodes WHERE parent IS NULL AND count > 0 '
+                      'AND "group" <> \'Velociraptor results\' ORDER BY count DESC LIMIT 12').fetchall()
+    runs = cur.execute("SELECT stage, sum(seconds) FROM parser_runs GROUP BY stage").fetchall()
+    return {"info": info(cur),
+            "groups": [{"group": g, "rows": int(r or 0), "nodes": int(n)} for g, r, n in groups],
+            "top": [{"id": i, "group": g, "label": l, "count": c} for i, g, l, c in top],
+            "case": need_case(cid)}
+
+
+@app.get("/api/cases/{cid}/tree")
+def tree(cid: str):
+    cur = need_db(cid)
+    rows = cur.execute('SELECT id, "group", label, parent, status, note, count FROM nodes ORDER BY ord').fetchall()
+    import yaml  # noqa: local import keeps startup light
+    groups = yaml.safe_load((Path(__file__).parent / "nodes.yaml").read_text())["groups"]
+    return {"groups": groups,
+            "nodes": [dict(id=r[0], group=r[1], label=r[2], parent=r[3], status=r[4], note=r[5],
+                           count=r[6]) for r in rows]}
+
+
+def node_meta(cur, node):
+    row = cur.execute('SELECT "table", label, "group", hide, status, note, count FROM nodes WHERE id=?',
+                      (node,)).fetchone()
+    if not row:
+        raise HTTPException(404, "node not found")
+    return row
+
+
+@app.get("/api/cases/{cid}/nodes/{node}/rows")
+def rows(cid: str, node: str, offset: int = 0, limit: int = 100, sort: str = "", dir: str = "asc",
+         q: str = ""):
+    cur = need_db(cid)
+    table, label, group, hide, status, note, count = node_meta(cur, node)
+    if not table:
+        return {"label": label, "group": group, "status": status, "note": note, "columns": [],
+                "rows": [], "total": 0}
+    schema = cur.execute(f"DESCRIBE {qi(table)}").fetchall()
+    hidden = set(json.loads(hide or "[]"))
+    cols = [(c[0], c[1]) for c in schema if c[0] not in hidden]
+    names = [c for c, _ in cols]
+    where, params = "", []
+    if q:
+        where = ("WHERE concat_ws(' | ', " + ", ".join(f"CAST({qi(c)} AS VARCHAR)" for c in names)
+                 + ") ILIKE ?")
+        params.append(f"%{q}%")
+    order = "row_id" if "row_id" in names else "1"
+    if sort and sort in names:
+        order = f"{qi(sort)} {'DESC' if dir == 'desc' else 'ASC'} NULLS LAST, {order}"
+    limit = max(1, min(limit, 500))
+    total = count if not q else cur.execute(f"SELECT count(*) FROM {qi(table)} {where}", params).fetchone()[0]
+    data = cur.execute(f"SELECT {', '.join(qi(c) for c in names)} FROM {qi(table)} {where} "
+                       f"ORDER BY {order} LIMIT {limit} OFFSET {max(0, offset)}", params).fetchall()
+    return {"label": label, "group": group, "status": status, "note": note,
+            "columns": [{"name": n, "type": t} for n, t in cols],
+            "rows": [[jv(v) for v in r] for r in data], "total": total}
+
+
+@app.get("/api/cases/{cid}/nodes/{node}/rows/{row_id}")
+def row(cid: str, node: str, row_id: int):
+    cur = need_db(cid)
+    table, label = node_meta(cur, node)[:2]
+    if not table:
+        raise HTTPException(404, "no table")
+    res = cur.execute(f"SELECT * FROM {qi(table)} WHERE row_id = ? LIMIT 1", (row_id,))
+    names = [d[0] for d in res.description]
+    r = res.fetchone()
+    if not r:
+        raise HTTPException(404, "row not found")
+    found = []
+    if has_table(cur, "findings"):
+        cte, p0 = findings_cte(cid)
+        found = [dict(level=a, title=b, source=c, suppressed=d) for a, b, c, d in cur.execute(
+            cte + "SELECT level, rule_title, source, suppressed FROM fx WHERE node = ? AND row_id = ? "
+                  "ORDER BY suppressed, CASE level WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 "
+                  "WHEN 'low' THEN 3 ELSE 4 END", p0 + [node, row_id]).fetchall()]
+    return {"label": label, "fields": [[n, jv(v)] for n, v in zip(names, r)], "findings": found}
+
+
+@app.get("/api/cases/{cid}/health")
+def health(cid: str):
+    cur = need_db(cid)
+    files = cur.execute("SELECT path, accessor, file_size, uploaded_size, state FROM health_files").fetchall()
+    rank = {s: i for i, s in enumerate(STATE_ORDER)}
+    files.sort(key=lambda r: (rank.get(r[4], 9), r[0].lower()))
+    i = info(cur)
+    return {"collection": i.get("collection", {}), "health": i.get("health", {}),
+            "issues": i.get("collection_log_issues", []), "layout": i.get("layout", {}),
+            "extract": i.get("extract", {}), "warnings": i.get("pipeline_warnings", []),
+            "source": i.get("source"),
+            "files": [dict(path=p, accessor=a, file_size=fs, uploaded_size=us, state=s)
+                      for p, a, fs, us, s in files]}
+
+
+def tail(path: Path, n=80):
+    if not path.exists():
+        return ""
+    lines = path.read_text(errors="replace").splitlines()
+    return "\n".join(lines[-n:])
+
+
+@app.get("/api/cases/{cid}/runs")
+def runs(cid: str):
+    c = need_case(cid)
+    cur = store.case_db(cid)
+    runs = []
+    if cur is not None:
+        res = cur.execute("SELECT * FROM parser_runs ORDER BY started")
+        names = [d[0] for d in res.description]
+        runs = [dict(zip(names, r)) for r in res.fetchall()]
+    logs = store.case_dir(cid) / "logs"
+    return {"case": c, "runs": runs, "pipeline_log": tail(logs / "pipeline.log", 200),
+            "plaso_log": tail(logs / "plaso.log", 60)}
+
+
+# ---------------- findings ----------------
+# Analyst decisions live in <case>/analyst.json (the web side only reads DuckDB; a re-parse keeps them).
+
+import threading  # noqa: E402
+import time  # noqa: E402
+
+import yaml  # noqa: E402
+
+FCONF = yaml.safe_load((Path(__file__).parent / "findings.yaml").read_text())
+LEVELS = ["critical", "high", "medium", "low", "info"]
+_alock = threading.Lock()
+
+
+def analyst(cid):
+    p = store.case_dir(cid) / "analyst.json"
+    try:
+        return json.loads(p.read_text())
+    except (OSError, ValueError):
+        return {"suppress": {}, "promoted": []}
+
+
+def save_analyst(cid, data):
+    p = store.case_dir(cid) / "analyst.json"
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False))
+    os.replace(tmp, p)
+
+
+def has_table(cur, name):
+    return cur.execute("SELECT count(*) FROM information_schema.tables WHERE table_name = ?", (name,)).fetchone()[0] > 0
+
+
+def findings_cte(cid):
+    """SQL prefix that exposes `fx` = findings with the analyst's suppress overrides applied."""
+    over = analyst(cid).get("suppress", {})
+    params = []
+    if over:
+        vals = []
+        for key, sup in over.items():
+            src, _, title = key.partition("||")
+            vals.append("(?, ?, ?)")
+            params += [src, title, bool(sup)]
+        o = "o(osrc, otitle, osup) AS (VALUES " + ", ".join(vals) + ")"
+    else:
+        o = "o(osrc, otitle, osup) AS (SELECT NULL::VARCHAR, NULL::VARCHAR, NULL::BOOLEAN WHERE FALSE)"
+    sql = (f"WITH {o}, fx AS (SELECT f.* EXCLUDE (suppressed), coalesce(o.osup, f.suppressed) AS suppressed, "
+           f"f.suppressed AS default_suppressed FROM findings f "
+           f"LEFT JOIN o ON o.osrc = f.source AND o.otitle = f.rule_title) ")
+    return sql, params
+
+
+def csv_list(v):
+    return [x for x in (v or "").split(",") if x]
+
+
+def findings_where(levels, sources, q, show_suppressed):
+    conds, params = [], []
+    if not show_suppressed:
+        conds.append("NOT suppressed")
+    if levels:
+        conds.append("level IN (" + ",".join("?" * len(levels)) + ")")
+        params += levels
+    if sources:
+        conds.append("(" + " OR ".join("starts_with(source, ?)" for _ in sources) + ")")
+        params += sources
+    if q:
+        conds.append("concat_ws(' ', rule_title, summary, mitre, rule_id) ILIKE ?")
+        params.append(f"%{q}%")
+    return ("WHERE " + " AND ".join(conds)) if conds else "", params
+
+
+@app.get("/api/cases/{cid}/findings")
+def findings_groups(cid: str, levels: str = "", sources: str = "", q: str = "", suppressed: int = 0):
+    cur = need_db(cid)
+    if not has_table(cur, "findings"):
+        return {"available": False}
+    cte, p0 = findings_cte(cid)
+    where, p1 = findings_where(csv_list(levels), csv_list(sources), q, bool(suppressed))
+    rank = "CASE level " + " ".join(f"WHEN '{l}' THEN {i}" for i, l in enumerate(LEVELS)) + " END"
+    groups = cur.execute(
+        cte + f"SELECT source, rule_title, level, count(*), min(ts), max(ts), any_value(mitre), "
+              f"any_value(author), any_value(rule_id), bool_and(suppressed), any_value(summary), "
+              f"bool_and(default_suppressed), count(DISTINCT row_id) "
+              f"FROM fx {where} GROUP BY source, rule_title, level "
+              f"ORDER BY min({rank}), count(*) DESC LIMIT 2000", p0 + p1).fetchall()
+    # facets ignore their own filter so the chips always show what is available
+    w_lv, p_lv = findings_where([], csv_list(sources), q, bool(suppressed))
+    by_level = dict(cur.execute(cte + f"SELECT level, count(*) FROM fx {w_lv} GROUP BY 1", p0 + p_lv).fetchall())
+    w_src, p_src = findings_where(csv_list(levels), [], q, bool(suppressed))
+    by_source = dict(cur.execute(cte + f"SELECT split_part(source, ':', 1) || CASE WHEN source LIKE 'list:%' "
+                                       f"THEN ':' || split_part(source, ':', 2) ELSE '' END, count(*) "
+                                       f"FROM fx {w_src} GROUP BY 1", p0 + p_src).fetchall())
+    n_sup = cur.execute(cte + "SELECT count(*) FROM fx WHERE suppressed").fetchone()[0] if not suppressed else 0
+    a = analyst(cid)
+    return {"available": True, "levels": LEVELS, "by_level": by_level, "by_source": by_source,
+            "suppressed_hidden": n_sup, "promoted": a.get("promoted", []),
+            "groups": [dict(source=g[0], title=g[1], level=g[2], count=g[3], first=jv(g[4]), last=jv(g[5]),
+                            mitre=g[6], author=g[7], rule_id=g[8], suppressed=g[9], sample=g[10],
+                            default_suppressed=g[11], rows=g[12]) for g in groups]}
+
+
+@app.get("/api/cases/{cid}/findings/hits")
+def findings_hits(cid: str, source: str, title: str, level: str = "", q: str = "", offset: int = 0,
+                  limit: int = 100):
+    cur = need_db(cid)
+    cte, p0 = findings_cte(cid)
+    conds, params = ["source = ?", "rule_title = ?"], [source, title]
+    if level:
+        conds.append("level = ?")
+        params.append(level)
+    if q:
+        conds.append("concat_ws(' ', summary, details) ILIKE ?")
+        params.append(f"%{q}%")
+    where = "WHERE " + " AND ".join(conds)
+    total = cur.execute(cte + f"SELECT count(*) FROM fx {where}", p0 + params).fetchone()[0]
+    limit = max(1, min(limit, 500))
+    rows = cur.execute(cte + f"SELECT finding_id, ts, level, summary, node, row_id, details, mitre, author, rule_id "
+                             f"FROM fx {where} ORDER BY ts NULLS LAST, finding_id LIMIT {limit} OFFSET {max(0, offset)}",
+                       p0 + params).fetchall()
+    return {"total": total, "rows": [dict(id=r[0], ts=jv(r[1]), level=r[2], summary=r[3], node=r[4], row_id=r[5],
+                                          details=r[6], mitre=r[7], author=r[8], rule_id=r[9]) for r in rows]}
+
+
+class SuppressReq(BaseModel):
+    source: str
+    title: str
+    suppressed: bool
+
+
+@app.post("/api/cases/{cid}/findings/suppress")
+def findings_suppress(cid: str, req: SuppressReq):
+    need_case(cid)
+    with _alock:
+        a = analyst(cid)
+        a.setdefault("suppress", {})[f"{req.source}||{req.title}"] = req.suppressed
+        save_analyst(cid, a)
+    return {"ok": True}
+
+
+class PromoteReq(BaseModel):
+    node: str
+    row_id: int
+    title: str
+    level: str = "high"
+    note: str = ""
+
+
+@app.post("/api/cases/{cid}/findings/promote")
+def findings_promote(cid: str, req: PromoteReq):
+    cur = need_db(cid)
+    if req.level not in LEVELS:
+        raise HTTPException(400, "bad level")
+    table, label = node_meta(cur, req.node)[:2]
+    ts, summary = None, ""
+    if has_table(cur, "tl"):
+        r = cur.execute("SELECT min(ts), any_value(summary) FROM tl WHERE node = ? AND row_id = ?",
+                        (req.node, req.row_id)).fetchone()
+        ts, summary = jv(r[0]), r[1] or ""
+    with _alock:
+        a = analyst(cid)
+        item = dict(id=uuid.uuid4().hex[:8], node=req.node, node_label=label, row_id=req.row_id,
+                    title=req.title[:200], level=req.level, note=req.note[:2000], ts=ts, summary=summary[:500],
+                    created=time.time())
+        a.setdefault("promoted", []).append(item)
+        save_analyst(cid, a)
+    return item
+
+
+@app.delete("/api/cases/{cid}/findings/promote/{pid}")
+def findings_unpromote(cid: str, pid: str):
+    need_case(cid)
+    with _alock:
+        a = analyst(cid)
+        a["promoted"] = [p for p in a.get("promoted", []) if p.get("id") != pid]
+        save_analyst(cid, a)
+    return {"ok": True}
+
+
+# ---------------- timeline ----------------
+
+TL_HIDE_SUBS = FCONF.get("timeline", {}).get("hide_subs", [])
+
+
+SANE = "ts >= TIMESTAMP '1990-01-01' AND ts <= now()::TIMESTAMP + INTERVAL 2 DAY"
+
+
+def tl_where(start, end, q, groups, subs_off, mft, only_findings, min_level):
+    conds, params = [], []
+    if not start and not end:
+        conds.append(SANE)  # 1970 and far-future values are parser artifacts, not activity
+    if start:
+        conds.append("ts >= CAST(? AS TIMESTAMP)")
+        params.append(start)
+    if end:
+        conds.append("ts < CAST(? AS TIMESTAMP)")
+        params.append(end)
+    if q:
+        conds.append("summary ILIKE ?")
+        params.append(f"%{q}%")
+    if groups:
+        conds.append("grp IN (" + ",".join("?" * len(groups)) + ")")
+        params += groups
+    if subs_off:
+        conds.append("(sub IS NULL OR sub NOT IN (" + ",".join("?" * len(subs_off)) + "))")
+        params += subs_off
+    if not mft:
+        conds.append("node <> 'mft'")
+    if only_findings:
+        ranks = LEVELS[:LEVELS.index(min_level) + 1] if min_level in LEVELS else LEVELS
+        conds.append("flevel IN (" + ",".join("?" * len(ranks)) + ")")
+        params += ranks
+    return ("WHERE " + " AND ".join(conds)) if conds else "", params
+
+
+def tl_args(start, end, q, groups, subs_off, mft, only_findings, min_level):
+    subs = TL_HIDE_SUBS if subs_off == "default" else csv_list(subs_off)
+    return tl_where(start, end, q, csv_list(groups), subs, bool(mft), bool(only_findings), min_level)
+
+
+@app.get("/api/cases/{cid}/timeline/facets")
+def timeline_facets(cid: str):
+    cur = need_db(cid)
+    if not has_table(cur, "tl"):
+        return {"available": False}
+    groups = cur.execute("SELECT grp, count(*) FROM tl WHERE node <> 'mft' GROUP BY 1 ORDER BY 2 DESC").fetchall()
+    subs = cur.execute("SELECT sub, count(*) FROM tl WHERE sub IS NOT NULL AND node <> 'mft' GROUP BY 1 "
+                       "ORDER BY 2 DESC LIMIT 60").fetchall()
+    rng = cur.execute("SELECT min(ts), max(ts), count(*) FILTER (WHERE node = 'mft') FROM tl "
+                      "WHERE ts > TIMESTAMP '1990-01-01'").fetchone()
+    return {"available": True, "groups": [{"name": g, "count": c} for g, c in groups],
+            "subs": [{"name": s, "count": c, "hidden": s in TL_HIDE_SUBS} for s, c in subs],
+            "min": jv(rng[0]), "max": jv(rng[1]), "mft_rows": rng[2], "hide_subs": TL_HIDE_SUBS}
+
+
+@app.get("/api/cases/{cid}/timeline")
+def timeline(cid: str, start: str = "", end: str = "", q: str = "", groups: str = "", subs_off: str = "default",
+             mft: int = 0, only_findings: int = 0, min_level: str = "low", offset: int = 0, limit: int = 200,
+             order: str = "asc"):
+    cur = need_db(cid)
+    where, params = tl_args(start, end, q, groups, subs_off, mft, only_findings, min_level)
+    total = cur.execute(f"SELECT count(*) FROM tl {where}", params).fetchone()[0]
+    limit = max(1, min(limit, 500))
+    d = "DESC" if order == "desc" else "ASC"
+    rows = cur.execute(f"SELECT ts, descs, node, row_id, grp, sub, summary, fcount, flevel FROM tl {where} "
+                       f"ORDER BY ts {d}, node, row_id LIMIT {limit} OFFSET {max(0, offset)}", params).fetchall()
+    labels = dict(cur.execute("SELECT id, label FROM nodes").fetchall())
+    return {"total": total, "rows": [dict(ts=jv(r[0]), desc=r[1], node=r[2], label=labels.get(r[2], r[2]),
+                                          row_id=r[3], group=r[4], sub=r[5], summary=r[6], fcount=r[7],
+                                          flevel=r[8]) for r in rows]}
+
+
+def epoch_of(text):
+    return dt.datetime.fromisoformat(text.replace("T", " ")).replace(tzinfo=dt.timezone.utc).timestamp()
+
+
+@app.get("/api/cases/{cid}/timeline/hist")
+def timeline_hist(cid: str, start: str = "", end: str = "", q: str = "", groups: str = "",
+                  subs_off: str = "default", mft: int = 0, only_findings: int = 0, min_level: str = "low",
+                  bins: int = 120):
+    cur = need_db(cid)
+    where, params = tl_args(start, end, q, groups, subs_off, mft, only_findings, min_level)
+    where2 = (where + " AND " + SANE) if where else "WHERE " + SANE
+    if start or end:
+        lo, hi = cur.execute(f"SELECT epoch(min(ts)), epoch(max(ts)) FROM tl {where2}", params).fetchone()
+        lo = epoch_of(start) if start else lo
+        hi = epoch_of(end) if end else hi
+    else:  # all time: skip the sparse oldest 0.5% so the busy period is readable
+        lo, hi = cur.execute(f"SELECT epoch(quantile_disc(ts, 0.005)), epoch(max(ts)) FROM tl {where2}",
+                             params).fetchone()
+        if lo is not None:
+            where2 += f" AND ts >= make_timestamp({int(lo * 1_000_000)})"
+    if lo is None or hi is None:
+        return {"bins": [], "start": None, "width": 0}
+    bins = max(10, min(bins, 400))
+    width = max(1.0, (hi - lo) / bins)
+    rows = cur.execute(f"SELECT least(CAST(floor((epoch(ts) - ?) / ?) AS INTEGER), {bins - 1}) b, count(*), "
+                       f"count(*) FILTER (WHERE flevel IN ('critical','high','medium')) "
+                       f"FROM tl {where2} GROUP BY 1 ORDER BY 1", [lo, width] + params).fetchall()
+    out = [[0, 0] for _ in range(bins)]
+    for b, c, f in rows:
+        out[b] = [c, f]
+    return {"start": lo, "width": width, "bins": out}
+
+
+# ---------------- connections ----------------
+
+def conn_filters(direction, scope, service, q, noise, cols_text):
+    conds, params = [], []
+    if not noise:
+        conds.append("NOT noise")
+    if scope:
+        conds.append("scope IN (" + ",".join("?" * len(csv_list(scope))) + ")")
+        params += csv_list(scope)
+    if service:
+        conds.append("services ILIKE ?" if "services" in cols_text else "service = ?")
+        params.append(f"%{service}%" if "services" in cols_text else service)
+    if q:
+        conds.append(f"concat_ws(' ', {cols_text}) ILIKE ?")
+        params.append(f"%{q}%")
+    return conds, params
+
+
+@app.get("/api/cases/{cid}/connections/summary")
+def conn_summary(cid: str):
+    cur = need_db(cid)
+    if not has_table(cur, "conn_endpoints"):
+        return {"available": False}
+    k = cur.execute("""SELECT count(*) FILTER (WHERE NOT noise), count(*) FILTER (WHERE NOT noise AND scope = 'public'),
+                              count(*) FILTER (WHERE NOT noise AND scope = 'private'),
+                              count(*) FILTER (WHERE inbound > 0 AND logons_ok > 0),
+                              count(*) FILTER (WHERE logons_failed > 0),
+                              count(*) FILTER (WHERE outbound > 0 AND scope = 'public' AND NOT noise),
+                              count(*) FILTER (WHERE noise) FROM conn_endpoints""").fetchone()
+    procs = cur.execute("""SELECT count(DISTINCT lower(process)) FROM conn_events
+                           WHERE direction = 'out' AND scope = 'public' AND process IS NOT NULL""").fetchone()[0]
+    services = cur.execute("SELECT service, count(*) FROM conn_events WHERE NOT noise GROUP BY 1 ORDER BY 2 DESC").fetchall()
+    ev = cur.execute("SELECT count(*), count(*) FILTER (WHERE noise), min(\"Event Time\"), max(\"Event Time\") FROM conn_events").fetchone()
+    return {"available": True, "endpoints": k[0], "public": k[1], "private": k[2], "inbound_logon_sources": k[3],
+            "failed_logon_sources": k[4], "public_out": k[5], "noise_endpoints": k[6], "public_processes": procs,
+            "services": [{"name": s, "count": c} for s, c in services],
+            "events": ev[0], "noise_events": ev[1], "first": jv(ev[2]), "last": jv(ev[3])}
+
+
+@app.get("/api/cases/{cid}/connections/endpoints")
+def conn_endpoints(cid: str, direction: str = "", scope: str = "", service: str = "", q: str = "", noise: int = 0,
+                   sort: str = "events", dir: str = "desc", offset: int = 0, limit: int = 200):
+    cur = need_db(cid)
+    conds, params = conn_filters("", scope, service, q, bool(noise), "remote, names, accounts, processes, services")
+    if direction == "in":
+        conds.append("inbound > 0")
+    elif direction == "out":
+        conds.append("outbound > 0")
+    where = ("WHERE " + " AND ".join(conds)) if conds else ""
+    cols = ["remote", "scope", "First Seen", "Last Seen", "events", "inbound", "outbound", "logons_ok", "logons_failed",
+            "services", "accounts", "processes", "names", "sources", "noise", "row_id"]
+    order = qi(sort) if sort in cols else "events"
+    total = cur.execute(f"SELECT count(*) FROM conn_endpoints {where}", params).fetchone()[0]
+    rows = cur.execute(f"SELECT {', '.join(qi(c) for c in cols)} FROM conn_endpoints {where} "
+                       f"ORDER BY {order} {'ASC' if dir == 'asc' else 'DESC'} NULLS LAST, remote "
+                       f"LIMIT {max(1, min(limit, 500))} OFFSET {max(0, offset)}", params).fetchall()
+    return {"total": total, "rows": [dict(zip(cols, [jv(v) for v in r])) for r in rows]}
+
+
+@app.get("/api/cases/{cid}/connections/events")
+def conn_events(cid: str, remote: str = "", direction: str = "", service: str = "", q: str = "", noise: int = 1,
+                source: str = "", offset: int = 0, limit: int = 100):
+    cur = need_db(cid)
+    conds, params = conn_filters("", "", service, q, bool(noise),
+                                 "remote, remote_host, account, process, service, detail, source")
+    if remote:
+        conds.append("remote = ?")
+        params.append(remote)
+    if direction:
+        conds.append("direction = ?")
+        params.append(direction)
+    if source:
+        conds.append("starts_with(source, ?)")
+        params.append(source)
+    where = ("WHERE " + " AND ".join(conds)) if conds else ""
+    cols = ["Event Time", "direction", "service", "result", "remote", "remote_port", "remote_host", "local_ip",
+            "local_port", "account", "process", "scope", "source", "detail", "evidence_node", "evidence_row", "row_id"]
+    total = cur.execute(f"SELECT count(*) FROM conn_events {where}", params).fetchone()[0]
+    rows = cur.execute(f"SELECT {', '.join(qi(c) for c in cols)} FROM conn_events {where} "
+                       f"ORDER BY \"Event Time\", row_id LIMIT {max(1, min(limit, 500))} OFFSET {max(0, offset)}",
+                       params).fetchall()
+    return {"total": total, "rows": [dict(zip(cols, [jv(v) for v in r])) for r in rows]}
+
+
+@app.get("/api/cases/{cid}/connections/logons")
+def conn_logons(cid: str, q: str = ""):
+    cur = need_db(cid)
+    conds, params = ["(starts_with(source, 'masstin') OR source IN ('ual', 'wmi:5858'))", "result <> 'logoff'"], []
+    if q:
+        conds.append("concat_ws(' ', remote, account, service, detail) ILIKE ?")
+        params.append(f"%{q}%")
+    rows = cur.execute(f"""SELECT coalesce(remote, '(local)'), any_value(scope), direction, service, account, result,
+                                  count(*), min("Event Time"), max("Event Time"),
+                                  string_agg(DISTINCT split_part(source, ':', 2), ', ')
+                           FROM conn_events WHERE {' AND '.join(conds)}
+                           GROUP BY ALL ORDER BY direction, 7 DESC""", params).fetchall()
+    return {"rows": [dict(remote=r[0], scope=r[1], direction=r[2], service=r[3], account=r[4], result=r[5],
+                          count=r[6], first=jv(r[7]), last=jv(r[8]), ids=r[9]) for r in rows]}
+
+
+@app.get("/api/cases/{cid}/connections/host")
+def conn_host(cid: str):
+    cur = need_db(cid)
+    if not has_table(cur, "host_network"):
+        return {"rows": []}
+    rows = cur.execute("SELECT kind, item, detail, ts, source, evidence, node, evidence_row FROM host_network "
+                       "ORDER BY CASE WHEN starts_with(kind, 'Firewall') THEN 2 WHEN starts_with(kind, 'Network') "
+                       "THEN 1 ELSE 0 END, kind, ts").fetchall()
+    return {"rows": [dict(kind=r[0], item=r[1], detail=r[2], ts=jv(r[3]), source=r[4], evidence=r[5], node=r[6],
+                          row_id=r[7]) for r in rows]}
+
+
+# ---------------- export ----------------
+
+EXPORT_COLS = ["host", "level", "rule_title", "source", "rule_id", "mitre", "ts", "summary", "node", "row_id",
+               "suppressed", "details"]
+
+
+def export_rows(cid, host, levels, suppressed, details=True):
+    cur = need_db(cid)
+    if not has_table(cur, "findings"):
+        return []
+    cte, params = findings_cte(cid)
+    where, wp = findings_where(levels, [], "", suppressed)
+    order = "CASE level " + " ".join(f"WHEN '{l}' THEN {i}" for i, l in enumerate(LEVELS)) + " ELSE 9 END"
+    rows = cur.execute(f"{cte} SELECT level, rule_title, source, rule_id, mitre, ts, summary, node, row_id, suppressed, "
+                       f"details FROM fx {where} ORDER BY {order}, ts", params + wp).fetchall()
+    out = [dict(zip(EXPORT_COLS, [host] + [jv(v) for v in r])) for r in rows]
+    if not details:
+        for r in out:
+            r.pop("details", None)
+    return out
+
+
+def promoted_rows(cid, host):
+    return [dict(p, host=host) for p in analyst(cid).get("promoted", [])]
+
+
+def send(rows, fmt, filename, extra=None):
+    from fastapi.responses import Response
+    import csv
+    import io
+    if fmt == "json":
+        body = json.dumps({**(extra or {}), "findings": rows}, ensure_ascii=False, indent=1, default=str)
+        return Response(body, media_type="application/json",
+                        headers={"Content-Disposition": f'attachment; filename="{filename}.json"'})
+    buf = io.StringIO()
+    w = csv.DictWriter(buf, fieldnames=EXPORT_COLS, extrasaction="ignore")
+    w.writeheader()
+    for r in rows:  # spreadsheet formula injection: evidence text is attacker-influenced
+        w.writerow({k: ("'" + v if isinstance(v, str) and v and v[0] in "=+-@\t\r" else v) for k, v in r.items()})
+    return Response(buf.getvalue(), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{filename}.csv"'})
+
+
+def safe_name(s):
+    return re.sub(r"[^A-Za-z0-9._-]", "_", s or "case")[:80]
+
+
+@app.get("/api/cases/{cid}/export/findings")
+def export_case_findings(cid: str, format: str = "csv", levels: str = "", suppressed: int = 0):
+    c = need_case(cid)
+    host = c.get("host") or c["name"]
+    rows = export_rows(cid, host, csv_list(levels), bool(suppressed))
+    extra = {"host": host, "case_id": cid, "exported": dt.datetime.now(dt.timezone.utc).isoformat(),
+             "promoted": promoted_rows(cid, host)}
+    return send(rows, format, f"findings_{safe_name(host)}", extra)
+
+
+@app.get("/api/investigations/{iid}/export/findings")
+def export_inv_findings(iid: str, format: str = "csv", levels: str = "", suppressed: int = 0):
+    inv = next((i for i in store.list_investigations() if i["id"] == iid), None)
+    if not inv:
+        raise HTTPException(404, "investigation not found")
+    rows, promoted = [], []
+    for c in inv["cases"]:
+        if store.case_db(c["id"]) is None:
+            continue
+        host = c.get("host") or c["name"]
+        rows += export_rows(c["id"], host, csv_list(levels), bool(suppressed))
+        promoted += promoted_rows(c["id"], host)
+    extra = {"investigation": inv["name"], "investigation_id": iid,
+             "hosts": [c.get("host") for c in inv["cases"]],
+             "exported": dt.datetime.now(dt.timezone.utc).isoformat(), "promoted": promoted}
+    return send(rows, format, f"findings_{safe_name(inv['name'])}", extra)
+
+
+@app.get("/api/cases/{cid}/export/report")
+def export_report(cid: str):
+    """One JSON file for a case: collection facts, findings (not suppressed), analyst items, key network and registry data."""
+    from fastapi.responses import Response
+    c = need_case(cid)
+    cur = need_db(cid)
+    inf = info(cur)
+    host = c.get("host") or c["name"]
+
+    def q(sql, limit=1000):
+        try:
+            res = cur.execute(sql + f" LIMIT {limit}")
+            cols = [d[0] for d in res.description]
+            return [dict(zip(cols, [jv(v) for v in r])) for r in res.fetchall()]
+        except Exception:
+            return []
+
+    inv = store.get_investigation(c.get("investigation") or "") or {}
+    rep = {
+        "generated": dt.datetime.now(dt.timezone.utc).isoformat(),
+        "tool": "Sungur",
+        "investigation": {"name": inv.get("name"), "status": inv.get("status"), "notes": inv.get("notes")},
+        "case": {"id": cid, "host": host, "status": c.get("case_status"), "notes": c.get("notes")},
+        "evidence": {"zip": inf.get("zip"), "host": inf.get("host"), "collection": inf.get("collection"),
+                     "hunt": inf.get("hunt"), "health": inf.get("health"), "source": inf.get("source")},
+        "summary": c.get("summary"),
+        "promoted": promoted_rows(cid, host),
+        "findings_note": "critical to low, suppressed noise left out; raw event details are in the findings export",
+        "findings": export_rows(cid, host, LEVELS[:4], False, details=False),
+        "connections": {
+            "endpoints": q('SELECT * EXCLUDE (row_id) FROM conn_endpoints WHERE NOT noise ORDER BY events DESC', 500),
+            "host_network": q("SELECT kind, item, ts, source FROM host_network WHERE kind NOT LIKE 'Firewall%'", 200)},
+        "registry": {"flagged": q("SELECT artifact, name, value, flag, key_path, \"Key Last Write\" FROM reg_items "
+                                  "WHERE flag IS NOT NULL"),
+                     "regback_changes": q("SELECT * EXCLUDE (row_id) FROM reg_regback"),
+                     "usb": q("SELECT * EXCLUDE (row_id) FROM reg_usb")},
+        "parser_runs": q("SELECT stage, tool, version, status, \"rows\", warnings, message FROM parser_runs"),
+    }
+    body = json.dumps(rep, ensure_ascii=False, indent=1, default=str)
+    return Response(body, media_type="application/json",
+                    headers={"Content-Disposition": f'attachment; filename="report_{safe_name(host)}.json"'})

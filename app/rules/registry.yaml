@@ -1,0 +1,130 @@
+# Registry rules over the registry stage tables (reg_items views, reg_usb, reg_regback).
+# The stage sets `flag` only for clear-cut conditions (see app/pipeline/registry.py).
+
+- id: tv-reg-defender-off
+  title: Microsoft Defender protection disabled in the registry
+  level: high
+  node: reg_security
+  mitre: [T1562.001]
+  where: "artifact IN ('Defender', 'Defender policy') AND flag IS NOT NULL AND flag NOT LIKE '%exclusion%'"
+  summary: "flag || ' (' || key_path || ')'"
+  time: '"Key Last Write"'
+
+- id: tv-reg-defender-exclusion
+  title: Microsoft Defender exclusion configured
+  level: medium
+  node: reg_security
+  mitre: [T1562.001]
+  where: "artifact = 'Defender exclusion' OR (artifact = 'Defender policy' AND flag LIKE '%exclusion%')"
+  summary: "coalesce(name, '') || ' exclusion: ' || value"
+  time: '"Key Last Write"'
+
+- id: tv-reg-uac
+  title: UAC weakened (disabled, no prompt or remote token filtering off)
+  level: high
+  node: reg_security
+  mitre: [T1548.002]
+  where: "artifact = 'UAC policy' AND flag IS NOT NULL"
+  summary: "name || ' = ' || value || ': ' || flag"
+  time: '"Key Last Write"'
+
+- id: tv-reg-wdigest
+  title: WDigest clear-text credential caching enabled
+  level: high
+  node: reg_security
+  mitre: [T1112, T1003.001]
+  where: "artifact = 'WDigest' AND flag IS NOT NULL"
+  summary: "'UseLogonCredential = ' || value"
+  time: '"Key Last Write"'
+
+- id: tv-reg-lsa
+  title: Non-default LSA package or Restricted Admin enabled
+  level: high
+  node: reg_security
+  mitre: [T1547.002, T1547.005, T1556]
+  where: "artifact = 'LSA' AND flag IS NOT NULL"
+  summary: "name || ': ' || value || ' (' || flag || ')'"
+  time: '"Key Last Write"'
+
+- id: tv-reg-ps-policy
+  title: PowerShell execution policy Unrestricted or Bypass
+  level: low
+  node: reg_security
+  mitre: [T1059.001]
+  where: "artifact = 'PowerShell execution policy' AND flag IS NOT NULL"
+  summary: "value || ' for ' || coalesce(meaning, key_path)"
+  time: '"Key Last Write"'
+
+- id: tv-reg-rdp-port
+  title: RDP listens on a non-standard port
+  level: medium
+  node: reg_security
+  mitre: [T1021.001]
+  where: "artifact = 'RDP settings' AND flag IS NOT NULL"
+  summary: "name || ' = ' || value"
+  time: '"Key Last Write"'
+
+- id: tv-reg-autostart
+  title: Uncommon autostart key in use (AppInit, AppCert, IFEO, silent exit, Winsock, Policies Run)
+  level: high
+  node: reg_autostart
+  mitre: [T1546.010, T1546.009, T1546.012, T1547.001]
+  where: "flag IS NOT NULL AND artifact <> 'App Paths' AND artifact <> 'Drivers32'"
+  summary: "artifact || ': ' || name || ' = ' || value"
+  time: '"Key Last Write"'
+
+- id: tv-reg-autostart-low
+  title: App Paths or Drivers32 entry outside the usual locations
+  level: low
+  node: reg_autostart
+  mitre: [T1546]
+  where: "flag IS NOT NULL AND artifact IN ('App Paths', 'Drivers32')"
+  summary: "artifact || ': ' || name || ' = ' || value"
+  time: '"Key Last Write"'
+
+- id: tv-reg-proxy
+  title: Proxy or PAC file configured
+  level: low
+  node: reg_sysconfig
+  mitre: [T1090]
+  where: "artifact = 'Proxy settings' AND flag IS NOT NULL"
+  summary: "coalesce(user || ': ', 'machine: ') || name || ' = ' || value"
+  time: '"Key Last Write"'
+
+- id: tv-reg-prefetch-off
+  title: Prefetch disabled
+  level: info
+  node: reg_sysconfig
+  mitre: [T1070]
+  where: "artifact = 'Prefetch parameters' AND flag IS NOT NULL"
+  summary: "'EnablePrefetcher = ' || value || ': no Prefetch evidence of execution on this host'"
+  time: '"Key Last Write"'
+
+- id: tv-reg-sysinternals
+  title: Sysinternals tool used (EULA accepted)
+  level: low
+  node: reg_sysinternals
+  mitre: [T1569.002, T1003.001]
+  where: "true"
+  summary: "user || ': ' || name"
+  time: '"Key Last Write"'
+
+- id: tv-reg-usb
+  title: USB storage device connected
+  level: info
+  node: reg_usb
+  mitre: [T1052.001, T1091]
+  where: "true"
+  summary: "concat_ws(' ', vendor, product, serial) || coalesce(' as ' || drive_letters, '') || coalesce(' by ' || mounted_by_user, '')"
+  time: 'coalesce("Last Connected", "First Install", "Key Last Write")'
+
+- id: tv-reg-regback-change
+  title: Persistence or security key changed since the RegBack backup
+  level: medium
+  node: reg_regback
+  mitre: [T1547, T1543.003, T1112]
+  where: >
+    NOT (hive_name = 'SYSTEM' AND name = 'Start')
+    AND NOT (key_path ILIKE '%TaskCache\Tree\Microsoft\%')
+  summary: "status || ': ' || key_path || coalesce(' [' || nullif(name, '(key)') || ']', '') || coalesce(' = ' || live_value, '') || coalesce(' (was ' || regback_value || ')', '')"
+  time: '"Key Last Write"'

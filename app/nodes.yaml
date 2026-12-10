@@ -1,0 +1,149 @@
+# Evidence tree registry.
+# groups: display order of the top-level folders.
+# plaso: data_type -> node. Unknown data_types land in "Other" automatically.
+#   columns: preferred column order (time columns are named after Plaso's timestamp_desc).
+#   Columns not listed follow in their natural order; "hide" removes columns from the grid.
+# hidden_parsers: Plaso parser chains whose rows are dropped at load time.
+
+groups:
+  - Execution
+  - Persistence
+  - User activity
+  - File system
+  - Event logs
+  - Network
+  - Browsers
+  - Accounts
+  - System
+  - Velociraptor results
+  - Other
+
+hidden_parsers:
+  - winreg/winreg_default     # generic key dump, cannot be disabled in Plaso (phase 0, D3)
+
+plaso:
+  # ---- Execution
+  windows:registry:appcompatcache:
+    {group: Execution, label: AppCompatCache (Shimcache), columns: [File Last Modification Time, path, entry_index, control_set, Registry Last Written Time]}
+  windows:registry:amcache:
+    {group: Execution, label: Amcache, columns: [Link Time, full_path, file_name, product_name, company_name, file_version, file_size, file_identifier, program_identifier]}
+  windows:registry:bam:
+    {group: Execution, label: BAM / DAM, columns: [Last Time Executed, path, user_identifier]}
+  windows:prefetch:execution:
+    {group: Execution, label: Prefetch}
+  windows:registry:userassist:
+    {group: Execution, label: UserAssist, columns: [Last Time Executed, value_name, number_of_executions, application_focus_count, application_focus_duration, key_path]}
+
+  # ---- Persistence
+  windows:registry:service:
+    {group: Persistence, label: Services, columns: [Content Modification Time, name, image_path, service_dll, start_type, service_type, object_name, error_control, key_path]}
+  task_scheduler:task_cache:entry:
+    {group: Persistence, label: Task cache (registry), columns: [Last registered Time, Launch Time, task_name, task_identifier, Content Modification Time, key_path]}
+  windows:registry:run:
+    {group: Persistence, label: Run keys, columns: [Content Modification Time, key_path, entries]}
+  windows:registry:winlogon:
+    {group: Persistence, label: Winlogon, columns: [Content Modification Time, application, command, trigger, key_path]}
+  windows:registry:boot_execute:
+    {group: Persistence, label: Boot execute}
+  windows:tasks:job:
+    {group: Persistence, label: Legacy .job tasks}
+
+  # ---- User activity
+  windows:lnk:link:
+    {group: User activity, label: LNK files, columns: [Creation Time, Content Modification Time, Last Access Time, local_path, link_target, command_line_arguments, working_directory, file_size, drive_serial_number, volume_label, description], hide: [Not a time]}
+  olecf:dest_list:entry:
+    {group: User activity, label: Jump lists (DestList), columns: [Content Modification Time, path, hostname, entry_number, pin_status]}
+  windows:shell_item:file_entry:
+    {group: User activity, label: Shell items, columns: [Creation Time, Content Modification Time, Last Access Time, shell_item_path, long_name, name, origin, file_reference]}
+  windows:registry:bagmru:
+    {group: User activity, label: ShellBags, columns: [Content Modification Time, key_path, entries]}
+  windows:registry:mrulistex:
+    {group: User activity, label: MRU lists (MRUListEx)}
+  windows:registry:mrulist:
+    {group: User activity, label: MRU lists (MRUList)}
+  windows:registry:typedurls:
+    {group: User activity, label: Typed URLs / paths}
+  windows:registry:mount_points2:
+    {group: User activity, label: MountPoints2}
+  powershell:transcript_log:entry:
+    {group: User activity, label: PowerShell transcripts (Plaso), columns: [Start Time, username, runas_user, machine, host_application, commands, process_identifier]}
+  windows:distributed_link_tracking:creation:
+    {group: User activity, label: Link tracking (DLT)}
+  windows:timeline:generic:
+    {group: User activity, label: Windows Timeline}
+
+  # ---- File system
+  windows:metadata:deleted_item:
+    {group: File system, label: Recycle Bin, columns: [Content Deletion Time, original_filename, file_size]}
+
+  # ---- Event logs (sub-nodes per channel are added by the loader)
+  windows:evtx:record:
+    {group: Event logs, label: All event records, columns: [Creation Time, channel, event_identifier, source_name, computer_name, user_sid, event_data, strings, record_number, event_level], hide: [Content Modification Time]}
+
+  # ---- Network
+  windows:srum:application_usage:
+    {group: Network, label: SRUM app resource usage, columns: [Recorded Time, application, user_identifier, foreground_bytes_read, foreground_bytes_written, background_bytes_read, background_bytes_written, face_time]}
+  windows:srum:network_connectivity:
+    {group: Network, label: SRUM network connectivity}
+  windows:srum:network_usage:
+    {group: Network, label: SRUM network usage}
+  windows:user_access_logging:clients:
+    {group: Network, label: UAL clients, columns: [Last Access Time, First Access Time, authenticated_username, source_ip_address, role_name, total_accesses]}
+  windows:user_access_logging:role_access:
+    {group: Network, label: UAL role access}
+  windows:user_access_logging:system_identity:
+    {group: Network, label: UAL system identity}
+  windows:user_access_logging:dns:
+    {group: Network, label: UAL DNS}
+  windows:registry:network:
+    {group: Network, label: Network profiles}
+
+  # ---- Browsers
+  chrome:history:page_visited:
+    {group: Browsers, label: Chromium history, columns: [Last Visited Time, url, title, visit_count, typed_count, page_transition_type]}
+  chrome:history:file_downloaded:
+    {group: Browsers, label: Chromium downloads, columns: [Start Time, End Time, full_path, url, received_bytes, total_bytes, state, danger_type]}
+  chrome:cookie:entry:
+    {group: Browsers, label: Chromium cookies}
+  chrome:autofill:entry:
+    {group: Browsers, label: Chromium autofill}
+  msie:webcache:container:
+    {group: Browsers, label: WebCache entries, columns: [Last Access Time, url, cached_filename, access_count, Creation Time, Content Modification Time]}
+  msie:webcache:containers:
+    {group: Browsers, label: WebCache containers}
+  msie:webcache:cookie:
+    {group: Browsers, label: WebCache cookies}
+  msie:webcache:partitions:
+    {group: Browsers, label: WebCache partitions}
+  firefox:places:page_visited:
+    {group: Browsers, label: Firefox history}
+  firefox:downloads:download:
+    {group: Browsers, label: Firefox downloads}
+
+  # ---- Accounts
+  windows:registry:sam_users:
+    {group: Accounts, label: SAM users, columns: [Last Login Time, Last Password Set Time, username, fullname, account_rid, login_count, comments]}
+
+  # ---- System
+  windows:registry:installation:
+    {group: System, label: OS installation}
+  windows:registry:timezone:
+    {group: System, label: Time zone}
+  windows:registry:shutdown:
+    {group: System, label: Last shutdown}
+  windows:registry:usb:
+    {group: System, label: USB devices}
+  setupapi:log:line:
+    {group: System, label: SetupAPI device installs}
+  windows:registry:msie_zone_settings:
+    {group: System, label: IE zone settings}
+  windows:registry:key_value:
+    {group: System, label: Registry values (misc plugins)}
+  windows:defender:history:
+    {group: System, label: Defender detection history}
+
+  # ---- Other
+  vsftpd:log:
+    {group: Other, label: vsftpd log (text parser match)}
+  olecf:item:
+    {group: Other, label: OLECF items}

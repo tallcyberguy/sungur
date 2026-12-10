@@ -1,0 +1,86 @@
+# Connection rules over conn_events / conn_endpoints (built by the connections stage).
+
+- id: tv-conn-public-inbound-logon
+  title: Successful inbound remote logon from a public IP
+  level: high
+  node: conn_events
+  mitre: [T1133, T1021]
+  where: >
+    direction = 'in' AND scope = 'public' AND result = 'success'
+    AND service IN ('RDP', 'SMB', 'WinRM', 'SSH', 'WMI', 'Network logon')
+  summary: "service || ' from ' || remote || coalesce(' as ' || account, '')"
+  time: '"Event Time"'
+
+- id: tv-conn-public-inbound-allowed
+  title: Firewall allowed inbound remote-admin traffic from a public IP
+  level: medium
+  node: conn_events
+  mitre: [T1133]
+  where: >
+    direction = 'in' AND scope = 'public' AND result = 'allowed'
+    AND service IN ('RDP', 'SMB', 'WinRM', 'SSH', 'RPC', 'VNC')
+  summary: "service || ' from ' || remote || ':' || coalesce(remote_port, '?') || ' to ' || coalesce(process, '?')"
+  time: '"Event Time"'
+
+- id: tv-conn-userpath-public
+  title: Program in a user-writable folder connected to a public IP
+  level: high
+  node: conn_events
+  mitre: [T1071, T1204.002]
+  where: >
+    direction = 'out' AND scope = 'public' AND NOT noise
+    AND regexp_matches(lower(coalesce(process, '')),
+      '\\(users\\[^\\]+\\(downloads|desktop|documents|appdata)|programdata|windows\\temp|\\temp\\|perflogs|users\\public)\\')
+  summary: "process || ' → ' || remote || ':' || coalesce(remote_port, '?')"
+  time: '"Event Time"'
+
+- id: tv-conn-scripthost-public
+  title: Script host or LOLBin connected to a public IP
+  level: high
+  node: conn_events
+  mitre: [T1059, T1105]
+  where: >
+    direction = 'out' AND scope = 'public'
+    AND regexp_matches(lower(coalesce(process, '')),
+      '\\(powershell|pwsh|cmd|wscript|cscript|mshta|rundll32|regsvr32|certutil|bitsadmin|curl|wget|msbuild|installutil)\.exe$')
+  summary: "process || ' → ' || remote || ':' || coalesce(remote_port, '?')"
+  time: '"Event Time"'
+
+- id: tv-conn-outbound-remote-admin
+  title: Outbound remote administration connection (RDP, SSH, WinRM, VNC)
+  level: medium
+  node: conn_events
+  mitre: [T1021]
+  where: >
+    direction = 'out' AND service IN ('RDP', 'SSH', 'WinRM', 'VNC') AND NOT noise AND scope IN ('public', 'private', 'name')
+  summary: "service || ' to ' || remote || coalesce(' by ' || process, '') || coalesce(' as ' || account, '')"
+  time: '"Event Time"'
+
+- id: tv-conn-failed-burst
+  title: Many failed logons from one source
+  level: medium
+  node: conn_endpoints
+  mitre: [T1110]
+  where: "logons_failed >= 10"
+  summary: "remote || ': ' || logons_failed || ' failed, ' || logons_ok || ' successful (' || coalesce(services, '') || ')'"
+  time: '"First Seen"'
+
+- id: tv-conn-fail-then-success
+  title: Failed logons followed by success from the same source
+  level: high
+  node: conn_endpoints
+  mitre: [T1110]
+  where: "logons_failed >= 5 AND logons_ok >= 1"
+  summary: "remote || ': ' || logons_failed || ' failed, ' || logons_ok || ' successful, accounts ' || coalesce(accounts, '?')"
+  time: '"First Seen"'
+
+- id: tv-conn-bits-unusual
+  title: BITS download from a non-Microsoft host or raw IP
+  level: medium
+  node: conn_events
+  mitre: [T1197]
+  where: >
+    service = 'BITS' AND NOT regexp_matches(lower(coalesce(remote_host, '')),
+      '(microsoft\.com|windowsupdate\.com|windows\.com|msedge\.net|office\.com|office\.net|live\.com|bing\.com|azureedge\.net)$')
+  summary: "detail"
+  time: '"Event Time"'

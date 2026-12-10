@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Sungur">
+  <title>Sungur</title>
+  <defs>
+    <linearGradient id="sg-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#3b82c4"/>
+      <stop offset="1" stop-color="#173a6a"/>
+    </linearGradient>
+    <clipPath id="sg-clip"><circle cx="32" cy="32" r="31"/></clipPath>
+  </defs>
+  <circle cx="32" cy="32" r="31" fill="url(#sg-bg)"/>
+  <g clip-path="url(#sg-clip)">
+    <!-- head and neck, facing right -->
+    <path fill="#eef3f8" d="M16 66 C12 48 12 30 20 20 C25 12 34 8 43 10 C48 11 52 14 54 18 L57 19
+      C61 20 63 24 61 29 C60 31 58 32 57 30 C57 28 56 26 53 27 L50 28 C47 33 45 38 44 44 C43 52 44 58 46 66 Z"/>
+    <!-- dark hood, nape and the falcon's cheek stripe -->
+    <path fill="#22324a" d="M16 66 C12 48 12 30 20 20 C25 12 34 8 43 10 C48 11 52 14 54 18 L50 20.5 C46 18 40 18 37 21
+      C34 24 34 30 35 36 C36 42 34 46 31 49 C29 54 28 60 28 66 Z"/>
+    <!-- breast spots -->
+    <g fill="#9fb3c8"><ellipse cx="38" cy="54" rx=".9" ry="1.8"/><ellipse cx="42" cy="59" rx=".9" ry="1.8"/>
+      <ellipse cx="35.5" cy="60.5" rx=".9" ry="1.8"/></g>
+    <!-- cere and beak -->
+    <path fill="#f2c14e" d="M52.5 17.2 L57 18.8 L55.6 22.2 L51.6 21 Z"/>
+    <path fill="#2b3a4d" d="M55.6 18.6 C61 20 63 24 61 29 C60 31 58 32 57 30 C57 28 56 26 53 27 L55.6 22.2 Z"/>
+    <!-- eye with yellow ring -->
+    <circle cx="44.5" cy="22.5" r="3.6" fill="#f2c14e"/>
+    <circle cx="44.5" cy="22.5" r="2.5" fill="#111820"/>
+    <circle cx="45.4" cy="21.6" r=".8" fill="#ffffff"/>
+  </g>
+  <circle cx="32" cy="32" r="31" fill="none" stroke="#9cc3ea" stroke-opacity=".35" stroke-width="1.5"/>
+</svg>

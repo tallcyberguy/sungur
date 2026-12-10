@@ -1,0 +1,66 @@
+# Sungur: one image for web + worker.
+# Plaso comes from the GIFT PPA so the image builds natively on amd64 (server) and arm64 (Mac).
+
+# masstin (AGPL-3.0, lateral movement / logons): built from source, headless (no viewer), because the
+# release binaries need glibc 2.43 and Ubuntu 24.04 has 2.39. Pinned to the v1.5.1 commit.
+FROM rust:1-bookworm AS masstin
+ARG MASSTIN_COMMIT=e33cba812cb3aafd68eb2b7c04ec71c1ce86361d
+WORKDIR /src
+RUN set -eux; \
+    curl -fsSL -o m.tgz "https://github.com/jupyterj0nes/masstin/archive/${MASSTIN_COMMIT}.tar.gz"; \
+    tar xzf m.tgz --strip-components=1; \
+    cargo build --release --locked --no-default-features; \
+    install -D target/release/masstin /out/masstin; cp LICENSE* /out/ 2>/dev/null || true
+
+FROM ubuntu:24.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update -qq \
+ && apt-get install -y -qq --no-install-recommends software-properties-common gpg-agent curl unzip ca-certificates \
+ && add-apt-repository -y ppa:gift/stable \
+ && apt-get update -qq \
+ && apt-get install -y -qq --no-install-recommends plaso-tools python3-venv python3-pip \
+ && apt-get purge -y -qq software-properties-common \
+ && apt-get autoremove -y -qq && rm -rf /var/lib/apt/lists/*
+
+# Detection tools, pinned. The worker runs without network, so binaries and rules live in the image.
+ARG HAYABUSA_VERSION=4.5.2
+ARG CHAINSAW_VERSION=2.18.1
+RUN set -eux; arch="$(dpkg --print-architecture)"; \
+    case "$arch" in \
+      amd64) H=lin-x64-gnu; C=x86_64-unknown-linux-gnu ;; \
+      arm64) H=lin-aarch64-gnu; C=aarch64-unknown-linux-gnu ;; \
+      *) echo "unsupported arch $arch"; exit 1 ;; \
+    esac; \
+    mkdir -p /opt/hayabusa /opt/chainsaw; cd /tmp; \
+    curl -fsSL -o h.zip "https://github.com/Yamato-Security/hayabusa/releases/download/v${HAYABUSA_VERSION}/hayabusa-${HAYABUSA_VERSION}-${H}.zip"; \
+    unzip -q h.zip -d /opt/hayabusa; mv "/opt/hayabusa/hayabusa-${HAYABUSA_VERSION}-${H}" /opt/hayabusa/hayabusa; \
+    curl -fsSL -o c.tgz "https://github.com/WithSecureLabs/chainsaw/releases/download/v${CHAINSAW_VERSION}/chainsaw_${C}.tar.gz"; \
+    tar xzf c.tgz; mv chainsaw/chainsaw /opt/chainsaw/chainsaw; \
+    curl -fsSL -o src.tgz "https://github.com/WithSecureLabs/chainsaw/archive/refs/tags/v${CHAINSAW_VERSION}.tar.gz"; \
+    tar xzf src.tgz; mv "chainsaw-${CHAINSAW_VERSION}/rules" /opt/chainsaw/rules; cp "chainsaw-${CHAINSAW_VERSION}/LICENCE" /opt/chainsaw/; \
+    chmod -R a+rX /opt/hayabusa /opt/chainsaw; rm -rf /tmp/*; \
+    printf 'hayabusa %s\nchainsaw %s\nmasstin 1.5.1\n' "$HAYABUSA_VERSION" "$CHAINSAW_VERSION" > /opt/TOOL_VERSIONS
+
+# Reference lists (refreshed on every rebuild; LISTS_DATE busts the cache).
+ARG LISTS_DATE=2026-12-09
+RUN set -eux; mkdir -p /opt/lists; cd /opt/lists; \
+    curl -fsSL -o lolrmm.json https://lolrmm.io/api/rmm_tools.json; \
+    curl -fsSL -o loldrivers.json https://www.loldrivers.io/api/drivers.json; \
+    curl -fsSL -o filename-iocs.txt https://raw.githubusercontent.com/Neo23x0/signature-base/master/iocs/filename-iocs.txt; \
+    curl -fsSL -o offensive_tool_keyword.csv https://raw.githubusercontent.com/mthcht/ThreatHunting-Keywords/main/offensive_tool_keyword_endpoint_detection.csv; \
+    curl -fsSL -o greyware_tool_keyword.csv https://raw.githubusercontent.com/mthcht/ThreatHunting-Keywords/main/greyware_tool_keyword_endpoint_detection.csv; \
+    echo "$LISTS_DATE" > VERSION; chmod -R a+rX /opt/lists
+
+COPY --from=masstin /out/ /opt/masstin/
+
+# 7-Zip: event logs often arrive as .7z (separate layer so the heavy layers above stay cached)
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends 7zip && rm -rf /var/lib/apt/lists/*
+
+COPY requirements.txt /tmp/requirements.txt
+# --system-site-packages: the venv sees the PPA's plaso Python package
+RUN python3 -m venv --system-site-packages /opt/venv \
+ && /opt/venv/bin/pip install -q --no-cache-dir -r /tmp/requirements.txt
+ENV PATH=/opt/venv/bin:$PATH PYTHONUNBUFFERED=1 SUNGUR_DATA=/data
+COPY app /srv/app
+WORKDIR /srv
+USER 1000:1000
