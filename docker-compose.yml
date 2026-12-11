@@ -12,12 +12,28 @@ services:
       - SUNGUR_ADMIN_USER=${SUNGUR_ADMIN_USER:-admin}
       - SUNGUR_ADMIN_PASSWORD=${SUNGUR_ADMIN_PASSWORD:-admin}
       - SUNGUR_USERS=${SUNGUR_USERS:-}
+      - SUNGUR_ROLES=${SUNGUR_ROLES:-}
+      - SUNGUR_HX_KEY=${SUNGUR_HX_KEY:-}
+      - SUNGUR_HX_FOUR_EYES=${SUNGUR_HX_FOUR_EYES:-1}
       - SUNGUR_SECRET=${SUNGUR_SECRET:-}
       - SUNGUR_SESSION_HOURS=${SUNGUR_SESSION_HOURS:-12}
       - SUNGUR_COOKIE_SECURE=${SUNGUR_COOKIE_SECURE:-0}
     volumes:
       - ./data:/data
       - ./app:/srv/app:ro        # dev: code changes without rebuild
+    restart: unless-stopped
+  hxsync:
+    # Trellix HX connector: polls each tenant's controller (alerts, hosts, jobs, sweeps, containment).
+    # Needs egress to the controllers on 3000/tcp only; restrict that on the host firewall.
+    build: .
+    image: sungur:dev
+    command: python -m app.hxsync
+    user: "${SUNGUR_UID:-1000}:${SUNGUR_GID:-1000}"
+    environment:
+      - SUNGUR_HX_KEY=${SUNGUR_HX_KEY:-}
+    volumes:
+      - ./data:/data
+      - ./app:/srv/app:ro
     restart: unless-stopped
   worker:
     build: .

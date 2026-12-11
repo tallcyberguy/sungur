@@ -211,3 +211,33 @@ textarea.notes { width: 100%; box-sizing: border-box; margin: 6px 0 8px; backgro
 a.btn { display: inline-block; padding: 4px 10px; border-radius: 6px; border: 1px solid var(--line); color: var(--text); text-decoration: none; }
 a.btn:hover { background: var(--sel); }
 .lvls { white-space: nowrap; }
+
+/* platform shell: sidebar + content (HX) */
+.shell { flex: 1; display: flex; min-height: 0; }
+.content { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.sidenav { width: 196px; flex: none; background: var(--panel); border-right: 1px solid var(--line); overflow: auto; padding: 10px 0 20px; }
+body.navhidden .sidenav { display: none; }
+.navtoggle { padding: 4px 8px; font-size: 15px; }
+.navsec { margin-bottom: 10px; }
+.navhead { padding: 6px 16px 4px; color: var(--muted); font-size: 10.5px; font-weight: 650; text-transform: uppercase; letter-spacing: .7px; }
+.sidenav a { display: flex; align-items: center; gap: 6px; padding: 6px 16px; color: var(--text); border-left: 2px solid transparent; }
+.sidenav a:hover { background: var(--rowhover); }
+.sidenav a.active { background: var(--sel); border-left-color: var(--accent); font-weight: 600; }
+.navlbl { flex: 1; }
+.badge { min-width: 18px; padding: 0 6px; border-radius: 99px; font-size: 11px; font-weight: 700; text-align: center; background: var(--panel2); color: var(--muted); border: 1px solid var(--line); }
+.badge.bad { background: var(--bad); color: #fff; border-color: var(--bad); }
+.badge.warn { background: var(--warn); color: #1d1300; border-color: var(--warn); }
+.tenantsel { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+.tgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+.tcard .tchead { display: flex; align-items: center; gap: 8px; margin-bottom: 2px; font-size: 14px; }
+.tstats { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin-top: 10px; }
+.tstats > div { display: flex; flex-direction: column; }
+.tstats .v { font-size: 18px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.tstats .l { color: var(--muted); font-size: 10.5px; text-transform: uppercase; letter-spacing: .4px; }
+.hosthead { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; flex-wrap: wrap; }
+.hosthead h2 { margin: 0; font-size: 19px; }
+h4.dsub { margin: 14px 0 4px; font-size: 11.5px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); }
+.formrow { margin-bottom: 8px; }
+.flabel { width: 150px; color: var(--muted); }
+table.t tr.anew td:first-child { box-shadow: inset 3px 0 0 var(--bad); }
+.frow input[type=checkbox] { margin: 0 3px 0 0; }

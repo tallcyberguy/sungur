@@ -15,13 +15,14 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import auth, store
+from . import auth, hxapi, store
 
 STATIC = Path(__file__).parent / "static"
 app = FastAPI(title="Sungur", docs_url=None, redoc_url=None)
 app.middleware("http")(auth.middleware)  # every route needs a session except the login page
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 store.init()
+app.include_router(hxapi.router)
 
 STATE_ORDER = ["not_uploaded", "missing_in_zip", "partial", "sparse", "empty", "complete"]
 
@@ -102,7 +103,8 @@ def logout():
 
 @app.get("/api/me")
 def me(request: Request):
-    return {"user": request.state.user, "default_password": auth.default_password_in_use()}
+    return {"user": request.state.user, "role": auth.role(request.state.user),
+            "default_password": auth.default_password_in_use()}
 
 
 @app.get("/")

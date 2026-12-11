@@ -3,6 +3,8 @@
 Accounts:
   SUNGUR_ADMIN_USER / SUNGUR_ADMIN_PASSWORD   default admin / admin (the UI warns while the default is in use)
   SUNGUR_USERS                                 optional extra accounts: "alice:pass1,bob:pass2"
+  SUNGUR_ROLES                                 roles: "alice:admin,bob:viewer" (admin, analyst, viewer);
+                                               the admin account is always admin, others default to analyst
 Session:
   SUNGUR_SECRET          signing key; if empty, a random key is kept in /data/.sungur_secret
   SUNGUR_SESSION_HOURS   cookie lifetime (default 12)
@@ -37,6 +39,28 @@ def accounts():
         if sep and user and pw:
             acc[user] = pw
     return acc
+
+
+ROLES = ("viewer", "analyst", "admin")
+
+
+def role(user):
+    """viewer: read only. analyst: + HX triage/file acquisition, sweeps, containment requests.
+    admin: + tenant settings, containment approval and release."""
+    if not user:
+        return None
+    if user == (os.environ.get("SUNGUR_ADMIN_USER") or "admin"):
+        return "admin"
+    for pair in (os.environ.get("SUNGUR_ROLES") or "").split(","):
+        u, sep, r = pair.strip().partition(":")
+        if sep and u == user and r.strip() in ROLES:
+            return r.strip()
+    return "analyst"
+
+
+def has_role(user, need):
+    r = role(user)
+    return r is not None and ROLES.index(r) >= ROLES.index(need)
 
 
 def default_password_in_use():
@@ -119,6 +143,9 @@ async def middleware(request: Request, call_next):
     path = request.url.path
     user = read_token(request.cookies.get(COOKIE, ""))
     request.state.user = user
+    if user and request.method not in ("GET", "HEAD") and path.startswith("/api/") \
+            and path not in ("/api/login", "/api/logout") and not has_role(user, "analyst"):
+        return JSONResponse({"detail": "read-only account (viewer role)"}, status_code=403)
     if user or path in PUBLIC:
         return await call_next(request)
     if path.startswith("/api/"):

@@ -5,20 +5,27 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sungur</title>
 <link rel="icon" href="/static/sungur.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/static/app.css?v=12">
+<link rel="stylesheet" href="/static/app.css?v=14">
 </head>
 <body>
 <header class="topbar">
+  <button class="ghost navtoggle" id="navToggle" title="Show or hide the menu">☰</button>
   <a class="brand" href="#/"><img class="logo" src="/static/sungur.svg" alt="" width="30" height="30"> Sungur</a>
   <nav class="crumbs" id="crumbs"></nav>
   <div class="spacer"></div>
+  <label class="tenantsel" id="tenantSel" hidden>Tenant <select id="tenantPick"></select></label>
   <span class="pill warn" id="defpw" hidden title="Set SUNGUR_ADMIN_PASSWORD in .env and restart the web container">default password in use</span>
   <span class="muted" id="who"></span>
   <button class="ghost" id="themeBtn" title="Toggle light/dark">◐</button>
   <button class="ghost" id="logoutBtn" title="Sign out">Sign out</button>
 </header>
+<div class="shell">
+<nav class="sidenav" id="sidenav"></nav>
+<div class="content">
 <nav class="tabs" id="tabs" hidden></nav>
 <main id="main"></main>
+</div>
+</div>
 <aside class="drawer" id="drawer" hidden>
   <div class="drawer-head">
     <strong id="drawerTitle">Details</strong>
@@ -28,6 +35,7 @@
   </div>
   <div class="drawer-body" id="drawerBody"></div>
 </aside>
-<script src="/static/app.js?v=12"></script>
+<script src="/static/hx.js?v=14"></script>
+<script src="/static/app.js?v=14"></script>
 </body>
 </html>

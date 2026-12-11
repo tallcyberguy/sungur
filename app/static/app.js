@@ -24,6 +24,7 @@ async function api(path, opts) {
   if (!r.ok) {
     let m = r.statusText;
     try { m = (await r.json()).detail || m; } catch (e) { /* not json */ }
+    if (typeof m !== "string") m = Array.isArray(m) ? m.map((x) => `${(x.loc || []).slice(-1)[0] || ""}: ${x.msg || JSON.stringify(x)}`).join("; ") : JSON.stringify(m);
     throw new Error(m);
   }
   return r.json();
@@ -73,17 +74,22 @@ async function route() {
         return;
       }
       await caseView(cid, tab, node);
+    } else if (parts[0] === "hx") {
+      await hxRoute(parts.slice(1));
     } else {
       await home();
     }
   } catch (e) {
     main(h("div", { class: "page" }, h("div", { class: "banner bad" }, "Error: ", e.message)));
+  } finally {
+    navMark();
   }
 }
 
 /* ---------------- home ---------------- */
 async function home() {
   view = { name: "home" };
+  $("#tenantSel").hidden = true;
   setPoll(null);
   tabs(null, null, false);
   crumbs();
@@ -208,6 +214,7 @@ async function home() {
 
 /* ---------------- case shell ---------------- */
 async function caseView(cid, tab, node) {
+  $("#tenantSel").hidden = true;
   setPoll(null);
   const c = await api(`/api/cases/${cid}`);
   crumbs(h("span", {}, "›"), c.investigation_name ? h("a", { href: "#/", class: "muted" }, c.investigation_name) : null,
@@ -904,7 +911,7 @@ async function connHost(cid, body) {
 /* ---------------- boot ---------------- */
 function applyTheme() { document.documentElement.classList.toggle("light", localStorage.getItem("sungur-theme") === "light"); }
 $("#logoutBtn").onclick = async () => { await fetch("/api/logout", { method: "POST" }); location.replace("/login"); };
-api("/api/me").then((m) => { $("#who").textContent = m.user || ""; $("#defpw").hidden = !m.default_password; }).catch(() => {});
+api("/api/me").then((m) => { ME = m; $("#who").textContent = m.user ? `${m.user} · ${m.role}` : ""; $("#defpw").hidden = !m.default_password; navBuild(); }).catch(() => {});
 $("#themeBtn").onclick = () => { localStorage.setItem("sungur-theme", localStorage.getItem("sungur-theme") === "light" ? "dark" : "light"); applyTheme(); };
 applyTheme();
 window.addEventListener("hashchange", route);
