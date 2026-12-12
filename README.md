@@ -87,6 +87,41 @@ Splunk SOAR connector (Apache-2.0). It has been tested against a mock controller
 controllers (for example the file acquisition path, which differs between versions: Sungur tries both and remembers
 the one that works).
 
+## Network map
+
+Connections → **Map** draws the case host in the middle and every address it talked to around it: private
+addresses nearest, host names next, public addresses outside, the busiest of each nearest the host. Built from the
+same connection events as the Endpoints table (masstin, Sysmon 3/22, WFP 5156, BITS, WMI, UAL).
+
+- Node size is the number of events; a red ring means failed logons or connections; a glow means some of its
+  events sit on rows with medium or higher findings.
+- One link per direction and service, coloured by kind: remote access and logons, authentication, web, name
+  resolution, other. Red is failed, dashed is partly failed, dotted is local.
+- Filters: direction, scope, services, result, accounts, processes, free text, time range, local noise, how many
+  addresses to draw (the busiest first). **Rings** or **Force** layout, **Fit**, and **PNG** to save the map for a report.
+- Click an address or a link: who, how and when, with its services, accounts and processes (click one to filter on
+  it), **Show events** for the raw events and a jump to the Timeline.
+
+## Analyst review: verdicts, findings, tags and notes
+
+Every evidence row can carry one analyst decision. Open a row (from Findings, the Timeline or an artifact) and the
+drawer starts with **Not reviewed / Benign / Suspicious / Confirmed**, plus tags (`+ tag`, Enter to add) and a note
+(`✎ note`). It saves as you go.
+
+- **Suspicious** and **Confirmed** make the row an analyst finding. Its title is the strongest rule on the row, or the
+  start of the row's summary, and its level is medium (Suspicious) or high (Confirmed). Both can be edited.
+- **Benign** marks a false positive: the tool findings on that row only are hidden (shown again with "show
+  suppressed"). The rule stays on for every other row; use **Suppress** on the rule to hide all of its hits.
+- Findings shows one **Analyst findings** card (confirmed first, then suspicious, then rows cleared as benign) with
+  chips by verdict and tag. Each rule says how many of its rows were marked, and hit rows show their verdict and tags.
+- The Timeline shows them beside the level, and filters on them: `verdict:confirmed`, `-verdict:benign`, `tag:c2`, or
+  the **Verdict…** menu. Click a badge or a tag to filter on it.
+- The case Overview counts them. The findings export (CSV and JSON) has `verdict`, `note` and `tags` columns, and the
+  JSON export and report list the analyst findings with title, level, verdict, tags and note.
+- Marks live in `<case>/analyst.json` with a hash of the row's content, so a re-parse that renumbers rows finds them
+  again; a row that no longer exists is shown as lost instead of moving the mark to another row. Analyst findings
+  made with the older "Mark as finding" button are turned into Suspicious marks the first time the case is opened.
+
 ## Timeline search and filters
 
 The Timeline tab filters the way Kibana Discover does:
@@ -103,6 +138,7 @@ The Timeline tab filters the way Kibana Discover does:
 | `powershell` or `"invoke webrequest"` | summary contains the word or phrase |
 | `-svchost` | summary does not contain it |
 | `channel:Security`, `type:"Link Time"`, `level:high`, `artifact:Amcache` | the built-in fields |
+| `verdict:confirmed`, `verdict:*`, `tag:lateral-movement` | rows the analyst marked |
 | `eid:4624` or `event_identifier:4624` | any artifact column with that name |
 | `TargetUserName:adm*` | a key inside `event_data`; `*` is a wildcard |
 | `-eid:5156` | excludes that value |
@@ -217,7 +253,7 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/` and click **Import**.
 | `app/rules/` | Own SQL detection rules (YAML) |
 | `app/findings.yaml` | Level overrides, suppressions, list settings, hidden timeline channels |
 | `app/nodes.yaml` | Evidence tree: Plaso data_type to group/label/columns |
-| `app/static/` | UI (no external assets); `dash.js` is the dashboard, its SVG charts and TV mode |
+| `app/static/` | UI, no external assets or CDN; `dash.js` is the dashboard, its SVG charts and TV mode; `netmap.js` the network map; `vendor/` holds Cytoscape.js (see `THIRD_PARTY.md`) |
 
 ## Licence
 

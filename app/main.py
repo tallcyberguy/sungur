@@ -279,7 +279,7 @@ def overview(cid: str):
     return {"info": info(cur),
             "groups": [{"group": g, "rows": int(r or 0), "nodes": int(n)} for g, r, n in groups],
             "top": [{"id": i, "group": g, "label": l, "count": c} for i, g, l, c in top],
-            "case": need_case(cid)}
+            "case": need_case(cid), "marks": marks_summary(case_marks(cid, cur))}
 
 
 @app.get("/api/cases/{cid}/tree")
@@ -348,7 +348,8 @@ def row(cid: str, node: str, row_id: int):
             cte + "SELECT level, rule_title, source, suppressed FROM fx WHERE node = ? AND row_id = ? "
                   "ORDER BY suppressed, CASE level WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 "
                   "WHEN 'low' THEN 3 ELSE 4 END", p0 + [node, row_id]).fetchall()]
-    return {"label": label, "fields": [[n, jv(v)] for n, v in zip(names, r)], "findings": found}
+    mark = case_marks(cid, cur).get(f"{node}:{row_id}")
+    return {"label": label, "fields": [[n, jv(v)] for n, v in zip(names, r)], "findings": found, "mark": mark}
 
 
 @app.get("/api/cases/{cid}/health")
@@ -432,9 +433,19 @@ def findings_cte(cid):
         o = "o(osrc, otitle, osup) AS (VALUES " + ", ".join(vals) + ")"
     else:
         o = "o(osrc, otitle, osup) AS (SELECT NULL::VARCHAR, NULL::VARCHAR, NULL::BOOLEAN WHERE FALSE)"
-    sql = (f"WITH {o}, fx AS (SELECT f.* EXCLUDE (suppressed), coalesce(o.osup, f.suppressed) AS suppressed, "
-           f"f.suppressed AS default_suppressed FROM findings f "
-           f"LEFT JOIN o ON o.osrc = f.source AND o.otitle = f.rule_title) ")
+    benign = [(m["node"], m["row_id"]) for m in analyst(cid).get("marks", {}).values()
+              if m.get("verdict") == "benign" and not m.get("lost")]
+    if benign:
+        b = "b(bnode, brow) AS (VALUES " + ", ".join(["(?, ?::BIGINT)"] * len(benign)) + ")"
+        params += [x for pair in benign for x in pair]
+    else:
+        b = "b(bnode, brow) AS (SELECT NULL::VARCHAR, NULL::BIGINT WHERE FALSE)"
+    # a row the analyst cleared as benign hides its own hits (the rule stays on for every other row)
+    sql = (f"WITH {o}, {b}, fx AS (SELECT f.* EXCLUDE (suppressed), "
+           f"(coalesce(o.osup, f.suppressed) OR b.bnode IS NOT NULL) AS suppressed, "
+           f"f.suppressed AS default_suppressed, b.bnode IS NOT NULL AS benign FROM findings f "
+           f"LEFT JOIN o ON o.osrc = f.source AND o.otitle = f.rule_title "
+           f"LEFT JOIN b ON b.bnode = f.node AND b.brow = f.row_id) ")
     return sql, params
 
 
@@ -479,13 +490,25 @@ def findings_groups(cid: str, levels: str = "", sources: str = "", q: str = "", 
     by_source = dict(cur.execute(cte + f"SELECT split_part(source, ':', 1) || CASE WHEN source LIKE 'list:%' "
                                        f"THEN ':' || split_part(source, ':', 2) ELSE '' END, count(*) "
                                        f"FROM fx {w_src} GROUP BY 1", p0 + p_src).fetchall())
-    n_sup = cur.execute(cte + "SELECT count(*) FROM fx WHERE suppressed").fetchone()[0] if not suppressed else 0
+    n_sup = cur.execute(cte + "SELECT count(*) FROM fx WHERE suppressed", p0).fetchone()[0] if not suppressed else 0
     a = analyst(cid)
+    marks = case_marks(cid, cur)
+    gv = {}
+    pairs = marked_pairs(marks, verdict="*")
+    if pairs:
+        pc, pp = pairs_cond(pairs)
+        vmap = {f"{m['node']}:{m['row_id']}": m.get("verdict") for m in marks.values()}
+        for src, title, lv, node, rid in cur.execute(cte + f"SELECT DISTINCT source, rule_title, level, node, row_id FROM fx "
+                                                      f"WHERE {pc}", p0 + pp).fetchall():
+            d = gv.setdefault(f"{src}||{title}||{lv}", {})
+            v = vmap.get(f"{node}:{rid}")
+            d[v] = d.get(v, 0) + 1
     return {"available": True, "levels": LEVELS, "by_level": by_level, "by_source": by_source,
-            "suppressed_hidden": n_sup, "promoted": a.get("promoted", []),
+            "suppressed_hidden": n_sup,
             "groups": [dict(source=g[0], title=g[1], level=g[2], count=g[3], first=jv(g[4]), last=jv(g[5]),
                             mitre=g[6], author=g[7], rule_id=g[8], suppressed=g[9], sample=g[10],
-                            default_suppressed=g[11], rows=g[12]) for g in groups]}
+                            default_suppressed=g[11], rows=g[12],
+                            verdicts=gv.get(f"{g[0]}||{g[1]}||{g[2]}", {})) for g in groups]}
 
 
 @app.get("/api/cases/{cid}/findings/hits")
@@ -506,8 +529,12 @@ def findings_hits(cid: str, source: str, title: str, level: str = "", q: str = "
     rows = cur.execute(cte + f"SELECT finding_id, ts, level, summary, node, row_id, details, mitre, author, rule_id "
                              f"FROM fx {where} ORDER BY ts NULLS LAST, finding_id LIMIT {limit} OFFSET {max(0, offset)}",
                        p0 + params).fetchall()
+    marks = case_marks(cid, cur)
     return {"total": total, "rows": [dict(id=r[0], ts=jv(r[1]), level=r[2], summary=r[3], node=r[4], row_id=r[5],
-                                          details=r[6], mitre=r[7], author=r[8], rule_id=r[9]) for r in rows]}
+                                          details=r[6], mitre=r[7], author=r[8], rule_id=r[9],
+                                          verdict=(marks.get(f"{r[4]}:{r[5]}") or {}).get("verdict") or "",
+                                          tags=(marks.get(f"{r[4]}:{r[5]}") or {}).get("tags") or [])
+                                     for r in rows]}
 
 
 class SuppressReq(BaseModel):
@@ -526,43 +553,187 @@ def findings_suppress(cid: str, req: SuppressReq):
     return {"ok": True}
 
 
-class PromoteReq(BaseModel):
+# ---------------- analyst verdicts, notes and tags ----------------
+# One mark per evidence row: verdict (suspicious|confirmed|benign), free-text note, tags. Kept in analyst.json
+# under "node:row_id" with a hash of the row's content, so a re-parse that renumbers rows finds them again.
+
+VERDICTS = ("suspicious", "confirmed", "benign")
+TAG_RE = re.compile(r"[^a-z0-9_.:\-]+")
+
+
+def hash_expr(cur, table):
+    """Content hash of a row: every column but row_id, so a renumbered row keeps its hash."""
+    cols = [c[0] for c in cur.execute(f"DESCRIBE {qi(table)}").fetchall() if c[0] != "row_id"]
+    if not cols:
+        return "NULL"
+    return "md5(CAST(row(" + ", ".join(qi(c) for c in cols) + (", NULL" if len(cols) == 1 else "") + ") AS VARCHAR))"
+
+
+def row_hash(cur, table, row_id):
+    r = cur.execute(f"SELECT {hash_expr(cur, table)} FROM {qi(table)} WHERE row_id = ?", (row_id,)).fetchone()
+    return r[0] if r else None
+
+
+def db_stamp(cid):
+    p = store.case_dir(cid) / "case.duckdb"
+    return p.stat().st_mtime if p.exists() else 0
+
+
+def case_marks(cid, cur=None):
+    """The case's marks as {"node:row_id": mark}; re-checked against the rows when the database was rebuilt."""
+    with _alock:
+        a = analyst(cid)
+        marks = a.get("marks", {})
+        if a.get("promoted") and cur is not None:  # "Mark as finding" items from before: now suspicious marks
+            for p in a["promoted"]:
+                key = f"{p['node']}:{p['row_id']}"
+                row = cur.execute('SELECT "table", label FROM nodes WHERE id = ?', (p["node"],)).fetchone()
+                if key in marks or not row or not row[0]:
+                    continue
+                marks[key] = dict(node=p["node"], row_id=p["row_id"], label=row[1], verdict="suspicious",
+                                  title=p.get("title", "")[:200], level=p.get("level") or "high",
+                                  note=p.get("note", ""), tags=[], hash=row_hash(cur, row[0], p["row_id"]),
+                                  db=db_stamp(cid), ts=p.get("ts"), summary=p.get("summary", ""), by="migrated",
+                                  at=p.get("created") or time.time(), created=p.get("created") or time.time(),
+                                  lost=False)
+            a["marks"], a["promoted"] = marks, []
+            save_analyst(cid, a)
+        stamp = db_stamp(cid)
+        stale = [k for k, m in marks.items() if m.get("db") != stamp]
+        if not stale or cur is None:
+            return marks
+        fixed = {k: m for k, m in marks.items() if k not in stale}
+        for k in stale:
+            m = dict(marks[k])
+            row = cur.execute('SELECT "table" FROM nodes WHERE id = ?', (m["node"],)).fetchone()
+            table = row[0] if row else None
+            if table and m.get("hash"):
+                if row_hash(cur, table, m["row_id"]) != m["hash"]:  # renumbered: look for the same content
+                    hit = cur.execute(f"SELECT row_id FROM {qi(table)} WHERE {hash_expr(cur, table)} = ? LIMIT 1",
+                                      (m["hash"],)).fetchone()
+                    if hit:
+                        m["row_id"], m["lost"] = hit[0], False
+                    else:
+                        m["lost"] = True
+                else:
+                    m["lost"] = False
+            m["db"] = stamp
+            fixed[f"{m['node']}:{m['row_id']}"] = m
+        a["marks"] = fixed
+        save_analyst(cid, a)
+        return fixed
+
+
+def marked_pairs(marks, verdict=None, tag=None):
+    out = []
+    for m in marks.values():
+        if m.get("lost"):
+            continue
+        if verdict and verdict != "*" and m.get("verdict") != verdict:
+            continue
+        if verdict == "*" and not m.get("verdict"):
+            continue
+        if tag and tag.lower() not in (m.get("tags") or []):
+            continue
+        out.append((m["node"], m["row_id"]))
+    return out
+
+
+def pairs_cond(pairs):
+    if not pairs:
+        return "FALSE", []
+    return "(node, row_id) IN (" + ",".join(["(?, ?)"] * len(pairs)) + ")", [x for p in pairs for x in p]
+
+
+class MarkReq(BaseModel):
     node: str
     row_id: int
-    title: str
-    level: str = "high"
+    verdict: str = ""
     note: str = ""
+    tags: list[str] = []
+    title: str = ""
+    level: str = ""
 
 
-@app.post("/api/cases/{cid}/findings/promote")
-def findings_promote(cid: str, req: PromoteReq):
+DEFAULT_LEVEL = {"suspicious": "medium", "confirmed": "high"}
+
+
+def default_title(cur, cid, node, row_id, summary):
+    """The strongest tool finding on the row, else the start of the row's summary."""
+    if has_table(cur, "findings"):
+        rank = "CASE level " + " ".join(f"WHEN '{l}' THEN {i}" for i, l in enumerate(LEVELS)) + " ELSE 9 END"
+        r = cur.execute(f"SELECT rule_title FROM findings WHERE node = ? AND row_id = ? ORDER BY suppressed, {rank} "
+                        f"LIMIT 1", (node, row_id)).fetchone()
+        if r and r[0]:
+            return r[0][:200]
+    return (summary or f"{node} row {row_id}")[:120]
+
+
+@app.put("/api/cases/{cid}/marks")
+def put_mark(cid: str, req: MarkReq, request: Request):
     cur = need_db(cid)
-    if req.level not in LEVELS:
-        raise HTTPException(400, "bad level")
+    if req.verdict and req.verdict not in VERDICTS:
+        raise HTTPException(400, "verdict must be suspicious, confirmed, benign or empty")
     table, label = node_meta(cur, req.node)[:2]
-    ts, summary = None, ""
-    if has_table(cur, "tl"):
-        r = cur.execute("SELECT min(ts), any_value(summary) FROM tl WHERE node = ? AND row_id = ?",
-                        (req.node, req.row_id)).fetchone()
-        ts, summary = jv(r[0]), r[1] or ""
+    if not table:
+        raise HTTPException(404, "no table")
+    tags = []
+    for t in req.tags[:20]:
+        t = TAG_RE.sub("-", str(t).strip().lower().lstrip("#")).strip("-")[:40]
+        if t and t not in tags:
+            tags.append(t)
+    key = f"{req.node}:{req.row_id}"
+    case_marks(cid, cur)  # bring stored keys up to date first
     with _alock:
         a = analyst(cid)
-        item = dict(id=uuid.uuid4().hex[:8], node=req.node, node_label=label, row_id=req.row_id,
-                    title=req.title[:200], level=req.level, note=req.note[:2000], ts=ts, summary=summary[:500],
-                    created=time.time())
-        a.setdefault("promoted", []).append(item)
+        marks = a.setdefault("marks", {})
+        if not req.verdict and not req.note.strip() and not tags:
+            marks.pop(key, None)
+            save_analyst(cid, a)
+            return {"ok": True, "mark": None}
+        h = row_hash(cur, table, req.row_id)
+        if h is None:
+            raise HTTPException(404, "row not found")
+        ts, summary = None, ""
+        if has_table(cur, "tl"):
+            r = cur.execute("SELECT min(ts), any_value(summary) FROM tl WHERE node = ? AND row_id = ?",
+                            (req.node, req.row_id)).fetchone()
+            ts, summary = jv(r[0]), r[1] or ""
+        old = marks.get(key, {})
+        title = level = ""
+        if req.verdict in DEFAULT_LEVEL:
+            title = req.title.strip()[:200] or old.get("title") or default_title(cur, cid, req.node, req.row_id, summary)
+            level = req.level if req.level in LEVELS else (old.get("level") if old.get("verdict") == req.verdict
+                                                            else DEFAULT_LEVEL[req.verdict])
+        m = dict(node=req.node, row_id=req.row_id, label=label, verdict=req.verdict, title=title, level=level,
+                 note=req.note.strip()[:4000],
+                 tags=tags, hash=h, db=db_stamp(cid), ts=ts or old.get("ts"), summary=(summary or old.get("summary") or "")[:500],
+                 by=request.state.user, at=time.time(), created=old.get("created") or time.time(), lost=False)
+        marks[key] = m
         save_analyst(cid, a)
-    return item
+    return {"ok": True, "mark": m}
 
 
-@app.delete("/api/cases/{cid}/findings/promote/{pid}")
-def findings_unpromote(cid: str, pid: str):
-    need_case(cid)
-    with _alock:
-        a = analyst(cid)
-        a["promoted"] = [p for p in a.get("promoted", []) if p.get("id") != pid]
-        save_analyst(cid, a)
-    return {"ok": True}
+def marks_summary(marks):
+    counts = {v: sum(1 for m in marks.values() if m.get("verdict") == v) for v in VERDICTS}
+    counts["note_only"] = sum(1 for m in marks.values() if not m.get("verdict"))
+    tags = {}
+    for m in marks.values():
+        for t in m.get("tags") or []:
+            tags[t] = tags.get(t, 0) + 1
+    return {"counts": counts, "total": len(marks), "tags": sorted(tags.items(), key=lambda x: (-x[1], x[0]))}
+
+
+@app.get("/api/cases/{cid}/marks")
+def list_marks(cid: str, verdict: str = "", tag: str = ""):
+    cur = need_db(cid)
+    marks = case_marks(cid, cur)
+    items = sorted(marks.values(), key=lambda m: (m.get("ts") or "", m["node"], m["row_id"]))
+    if verdict:
+        items = [m for m in items if (m.get("verdict") or "") == (verdict if verdict != "none" else "")]
+    if tag:
+        items = [m for m in items if tag.lower() in (m.get("tags") or [])]
+    return {**marks_summary(marks), "marks": items}
 
 
 # ---------------- timeline ----------------
@@ -633,8 +804,8 @@ def _field_cond(cur, flt, cache):
     return ("(" + " OR ".join(ors) + ")") if ors else "FALSE", params
 
 
-def filter_conds(cur, filters):
-    conds, params, cache = [], [], {}
+def filter_conds(cur, filters, cid=None):
+    conds, params, cache = [], [], {"cid": cid}
     for flt in filters:
         f, v = flt.get("f"), flt.get("v", "")
         if v is None or v == "":
@@ -648,6 +819,12 @@ def filter_conds(cur, filters):
                 cond, p = "(node ILIKE ? OR node IN (SELECT id FROM nodes WHERE label ILIKE ?))", [pat, pat]
         elif f in TL_FIELDS:
             cond, p = _match(TL_FIELDS[f], v)
+        elif f in ("verdict", "tag"):
+            if "marks" not in cache:
+                cache["marks"] = case_marks(cache["cid"], cur) if cache.get("cid") else {}
+            pairs = marked_pairs(cache["marks"], verdict=str(v).lower() if f == "verdict" else None,
+                                 tag=str(v).lower().lstrip("#") if f == "tag" else None)
+            cond, p = pairs_cond(pairs)
         elif f == "field" and flt.get("col"):
             cond, p = _field_cond(cur, flt, cache)
         else:
@@ -669,7 +846,7 @@ def parse_filters(text):
     return [x for x in data if isinstance(x, dict)][:50]
 
 
-def tl_where(start, end, q, groups, subs_off, mft, only_findings, min_level, cur=None, filters=()):
+def tl_where(start, end, q, groups, subs_off, mft, only_findings, min_level, cur=None, filters=(), cid=None):
     conds, params = [], []
     if not start and not end:
         conds.append(SANE)  # 1970 and far-future values are parser artifacts, not activity
@@ -695,16 +872,16 @@ def tl_where(start, end, q, groups, subs_off, mft, only_findings, min_level, cur
         conds.append("flevel IN (" + ",".join("?" * len(ranks)) + ")")
         params += ranks
     if filters:
-        fc, fp = filter_conds(cur, filters)
+        fc, fp = filter_conds(cur, filters, cid)
         conds += fc
         params += fp
     return ("WHERE " + " AND ".join(conds)) if conds else "", params
 
 
-def tl_args(start, end, q, groups, subs_off, mft, only_findings, min_level, cur=None, filters=""):
+def tl_args(start, end, q, groups, subs_off, mft, only_findings, min_level, cur=None, filters="", cid=None):
     subs = TL_HIDE_SUBS if subs_off == "default" else csv_list(subs_off)
     return tl_where(start, end, q, csv_list(groups), subs, bool(mft), bool(only_findings), min_level,
-                    cur, parse_filters(filters))
+                    cur, parse_filters(filters), cid)
 
 
 @app.get("/api/cases/{cid}/timeline/facets")
@@ -727,16 +904,21 @@ def timeline(cid: str, start: str = "", end: str = "", q: str = "", groups: str 
              mft: int = 0, only_findings: int = 0, min_level: str = "low", offset: int = 0, limit: int = 200,
              order: str = "asc", filters: str = ""):
     cur = need_db(cid)
-    where, params = tl_args(start, end, q, groups, subs_off, mft, only_findings, min_level, cur, filters)
+    where, params = tl_args(start, end, q, groups, subs_off, mft, only_findings, min_level, cur, filters, cid)
     total = cur.execute(f"SELECT count(*) FROM tl {where}", params).fetchone()[0]
     limit = max(1, min(limit, 500))
     d = "DESC" if order == "desc" else "ASC"
     rows = cur.execute(f"SELECT ts, descs, node, row_id, grp, sub, summary, fcount, flevel FROM tl {where} "
                        f"ORDER BY ts {d}, node, row_id LIMIT {limit} OFFSET {max(0, offset)}", params).fetchall()
     labels = dict(cur.execute("SELECT id, label FROM nodes").fetchall())
+    marks = case_marks(cid, cur)
+
+    def mk(node, rid):
+        m = marks.get(f"{node}:{rid}") or {}
+        return dict(verdict=m.get("verdict") or "", tags=m.get("tags") or [], note=bool(m.get("note")))
     return {"total": total, "rows": [dict(ts=jv(r[0]), desc=r[1], node=r[2], label=labels.get(r[2], r[2]),
                                           row_id=r[3], group=r[4], sub=r[5], summary=r[6], fcount=r[7],
-                                          flevel=r[8]) for r in rows]}
+                                          flevel=r[8], **mk(r[2], r[3])) for r in rows]}
 
 
 def epoch_of(text):
@@ -748,7 +930,7 @@ def timeline_hist(cid: str, start: str = "", end: str = "", q: str = "", groups:
                   subs_off: str = "default", mft: int = 0, only_findings: int = 0, min_level: str = "low",
                   bins: int = 120, filters: str = ""):
     cur = need_db(cid)
-    where, params = tl_args(start, end, q, groups, subs_off, mft, only_findings, min_level, cur, filters)
+    where, params = tl_args(start, end, q, groups, subs_off, mft, only_findings, min_level, cur, filters, cid)
     where2 = (where + " AND " + SANE) if where else "WHERE " + SANE
     if start or end:
         lo, hi = cur.execute(f"SELECT epoch(min(ts)), epoch(max(ts)) FROM tl {where2}", params).fetchone()
@@ -856,6 +1038,100 @@ def conn_events(cid: str, remote: str = "", direction: str = "", service: str = 
     return {"total": total, "rows": [dict(zip(cols, [jv(v) for v in r])) for r in rows]}
 
 
+# Network map: the case host in the middle, every remote it talked to around it, one edge per direction and
+# service. Filters narrow the events first; nodes and edges are aggregated from what is left.
+GRAPH_FILTERS = {"services": "service", "directions": "direction", "results": "result", "scopes": "scope",
+                 "accounts": "account", "processes": "process"}
+
+
+def graph_where(start, end, q, noise, multi):
+    conds, params = [], []
+    if not noise:
+        conds.append("NOT noise")
+    if start:
+        conds.append('"Event Time" >= CAST(? AS TIMESTAMP)')
+        params.append(start)
+    if end:
+        conds.append('"Event Time" < CAST(? AS TIMESTAMP)')
+        params.append(end)
+    if q:
+        conds.append("concat_ws(' ', remote, remote_host, account, process, service, detail) ILIKE ?")
+        params.append(f"%{q}%")
+    for key, col in GRAPH_FILTERS.items():
+        vals = multi.get(key) or []
+        if vals:
+            conds.append(f"coalesce({col}, '') IN (" + ",".join("?" * len(vals)) + ")")
+            params += vals
+    return conds, params
+
+
+@app.get("/api/cases/{cid}/connections/graph")
+def conn_graph(cid: str, start: str = "", end: str = "", q: str = "", noise: int = 0, services: str = "",
+               directions: str = "", results: str = "", scopes: str = "", accounts: str = "", processes: str = "",
+               max_nodes: int = 150):
+    cur = need_db(cid)
+    if not has_table(cur, "conn_events"):
+        return {"available": False}
+    multi = {"services": csv_list(services), "directions": csv_list(directions), "results": csv_list(results),
+             "scopes": csv_list(scopes), "accounts": csv_list(accounts), "processes": csv_list(processes)}
+    conds, params = graph_where(start, end, q, bool(noise), multi)
+    where = ("WHERE " + " AND ".join(conds)) if conds else ""
+    gparams = list(params)
+    flag_join, flag_col = "", "0"
+    if has_table(cur, "findings"):
+        cte, p0 = findings_cte(cid)
+        flag_join = ("LEFT JOIN (" + cte + "SELECT DISTINCT node, row_id FROM fx WHERE NOT suppressed AND level IN "
+                     "('critical','high','medium')) fl ON fl.node = e.evidence_node AND fl.row_id = e.evidence_row")
+        flag_col = "count(fl.row_id)"
+        params = p0 + params
+    fail = "result IN ('failed', 'denied', 'blocked')"
+    max_nodes = max(10, min(max_nodes, 500))
+    nodes = cur.execute(f"""
+        SELECT remote, any_value(scope), count(*) AS n,
+               count(*) FILTER (WHERE direction = 'in'), count(*) FILTER (WHERE direction = 'out'),
+               count(*) FILTER (WHERE {fail}), {flag_col},
+               string_agg(DISTINCT remote_host, ', ') FILTER (WHERE remote_host IS NOT NULL AND remote_host <> remote),
+               list(DISTINCT service) FILTER (WHERE service IS NOT NULL),
+               list(DISTINCT account) FILTER (WHERE account IS NOT NULL),
+               list(DISTINCT process) FILTER (WHERE process IS NOT NULL),
+               list(DISTINCT remote_port) FILTER (WHERE remote_port IS NOT NULL),
+               min("Event Time"), max("Event Time")
+        FROM conn_events e {flag_join} {where} GROUP BY remote ORDER BY n DESC""", params).fetchall()
+    total_nodes = len(nodes)
+    nodes = nodes[:max_nodes]
+    keep = {r[0] for r in nodes}
+    edges = cur.execute(f"""
+        SELECT remote, direction, coalesce(service, '?'), count(*), count(*) FILTER (WHERE {fail}), {flag_col},
+               list(DISTINCT account) FILTER (WHERE account IS NOT NULL), min("Event Time"), max("Event Time")
+        FROM conn_events e {flag_join} {where} GROUP BY 1, 2, 3""", params).fetchall()
+    host = (info(cur).get("host") or {})
+    local_ips = [r[0] for r in cur.execute(f"SELECT local_ip FROM conn_events {where} {'AND' if where else 'WHERE'} "
+                                           f"local_ip IS NOT NULL AND local_ip NOT IN ('127.0.0.1', '::1', '0.0.0.0') "
+                                           f"GROUP BY 1 ORDER BY count(*) DESC LIMIT 6", gparams).fetchall()]
+
+    def cap(xs, n=25):
+        xs = [x for x in (xs or []) if x not in (None, "")]
+        return sorted(map(str, xs))[:n]
+    # facets over the whole case (noise setting kept) so every option stays visible
+    fconds, fparams = graph_where("", "", "", bool(noise), {})
+    fwhere = ("WHERE " + " AND ".join(fconds)) if fconds else ""
+    facets = {}
+    for key, col in GRAPH_FILTERS.items():
+        lim = 60 if key in ("accounts", "processes") else 40
+        facets[key] = [{"name": v, "count": c} for v, c in cur.execute(
+            f"SELECT coalesce({col}, ''), count(*) FROM conn_events {fwhere} GROUP BY 1 ORDER BY 2 DESC LIMIT {lim}",
+            fparams).fetchall()]
+    rng = cur.execute(f'SELECT min("Event Time"), max("Event Time") FROM conn_events {fwhere}', fparams).fetchone()
+    return {"available": True, "host": host.get("hostname") or "this host", "local_ips": local_ips,
+            "total_nodes": total_nodes, "events": sum(r[2] for r in nodes),
+            "nodes": [dict(id=r[0], scope=r[1], events=r[2], inbound=r[3], outbound=r[4], failed=r[5], flagged=r[6],
+                           names=r[7], services=cap(r[8]), accounts=cap(r[9]), processes=cap(r[10]),
+                           ports=cap(r[11], 15), first=jv(r[12]), last=jv(r[13])) for r in nodes],
+            "edges": [dict(remote=r[0], direction=r[1], service=r[2], events=r[3], failed=r[4], flagged=r[5],
+                           accounts=cap(r[6], 10), first=jv(r[7]), last=jv(r[8])) for r in edges if r[0] in keep],
+            "facets": facets, "first": jv(rng[0]), "last": jv(rng[1])}
+
+
 @app.get("/api/cases/{cid}/connections/logons")
 def conn_logons(cid: str, q: str = ""):
     cur = need_db(cid)
@@ -887,7 +1163,7 @@ def conn_host(cid: str):
 # ---------------- export ----------------
 
 EXPORT_COLS = ["host", "level", "rule_title", "source", "rule_id", "mitre", "ts", "summary", "node", "row_id",
-               "suppressed", "details"]
+               "suppressed", "details", "verdict", "note", "tags"]
 
 
 def export_rows(cid, host, levels, suppressed, details=True):
@@ -900,6 +1176,10 @@ def export_rows(cid, host, levels, suppressed, details=True):
     rows = cur.execute(f"{cte} SELECT level, rule_title, source, rule_id, mitre, ts, summary, node, row_id, suppressed, "
                        f"details FROM fx {where} ORDER BY {order}, ts", params + wp).fetchall()
     out = [dict(zip(EXPORT_COLS, [host] + [jv(v) for v in r])) for r in rows]
+    marks = case_marks(cid, cur)
+    for r in out:
+        m = marks.get(f"{r['node']}:{r['row_id']}") or {}
+        r.update(verdict=m.get("verdict") or "", note=m.get("note") or "", tags=" ".join(m.get("tags") or []))
     if not details:
         for r in out:
             r.pop("details", None)
@@ -907,7 +1187,14 @@ def export_rows(cid, host, levels, suppressed, details=True):
 
 
 def promoted_rows(cid, host):
-    return [dict(p, host=host) for p in analyst(cid).get("promoted", [])]
+    """Analyst findings: rows marked suspicious or confirmed, with their title, level, tags and note."""
+    cur = store.case_db(cid)
+    marks = case_marks(cid, cur).values() if cur is not None else analyst(cid).get("marks", {}).values()
+    return [dict(host=host, verdict=m.get("verdict"), title=m.get("title") or "", level=m.get("level") or "",
+                 tags=m.get("tags") or [], note=m.get("note") or "", ts=m.get("ts"), node=m["node"],
+                 node_label=m.get("label"), row_id=m["row_id"], summary=m.get("summary") or "", by=m.get("by"))
+            for m in sorted(marks, key=lambda m: m.get("ts") or "")
+            if m.get("verdict") in ("suspicious", "confirmed") and not m.get("lost")]
 
 
 def send(rows, fmt, filename, extra=None):
@@ -986,6 +1273,8 @@ def export_report(cid: str):
                      "hunt": inf.get("hunt"), "health": inf.get("health"), "source": inf.get("source")},
         "summary": c.get("summary"),
         "promoted": promoted_rows(cid, host),
+        "verdicts": [{k: m.get(k) for k in ("verdict", "tags", "note", "ts", "label", "node", "row_id", "summary", "by")}
+                     for m in sorted(case_marks(cid, cur).values(), key=lambda m: m.get("ts") or "") if not m.get("lost")],
         "findings_note": "critical to low, suppressed noise left out; raw event details are in the findings export",
         "findings": export_rows(cid, host, LEVELS[:4], False, details=False),
         "connections": {
