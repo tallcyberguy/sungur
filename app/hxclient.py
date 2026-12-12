@@ -384,3 +384,93 @@ def stop_search(s, sid):
 
 def delete_search(s, sid):
     return s.request("DELETE", f"searches/{sid}")
+
+
+# ---------------- enterprise searches (all searches on the controller) ----------------
+
+def list_searches(s, limit=200):
+    try:
+        return s.entries("searches", limit=limit, sort="_id+desc")[0]
+    except HXError as e:  # older controllers refuse the sort term on this endpoint
+        if e.status != 400:
+            raise
+        return s.entries("searches", limit=limit)[0]
+
+
+def search_hosts_state(s, sid, limit=500):
+    return s.entries(f"searches/{sid}/hosts", errors="true", limit=limit)[0]
+
+
+# ---------------- indicators (real-time detection rules) ----------------
+# Same calls as HXTool's rule editor: an indicator in a category, then one POST per condition; each condition is a
+# list of tests (AND), conditions of one indicator are OR'ed. Class "execution" alerts on process start,
+# "presence" on any matching event.
+
+CONDITION_CLASSES = ("presence", "execution")
+# event type -> fields as (name, HX test type). Field names as in the agent's event buffer.
+RULE_FIELDS = {
+    "processEvent": [("process", "text"), ("processPath", "text"), ("processCmdLine", "text"),
+                     ("parentProcess", "text"), ("parentProcessPath", "text"), ("username", "text"),
+                     ("md5", "md5"), ("pid", "integer"), ("parentPid", "integer"), ("eventType", "text")],
+    "fileWriteEvent": [("fullPath", "text"), ("filePath", "text"), ("fileName", "text"), ("fileExtension", "text"),
+                       ("drive", "text"), ("md5", "md5"), ("size", "integer"), ("textAtLowestOffset", "text"),
+                       ("process", "text"), ("processPath", "text"), ("username", "text"), ("pid", "integer")],
+    "imageLoadEvent": [("fullPath", "text"), ("filePath", "text"), ("fileName", "text"), ("fileExtension", "text"),
+                       ("drive", "text"), ("process", "text"), ("processPath", "text"), ("username", "text"),
+                       ("pid", "integer")],
+    "regKeyEvent": [("keyPath", "text"), ("path", "text"), ("valueName", "text"), ("valueType", "text"),
+                    ("text", "text"), ("hive", "text"), ("eventType", "text"), ("process", "text"),
+                    ("processPath", "text"), ("username", "text"), ("pid", "integer")],
+    "dnsLookupEvent": [("hostname", "text"), ("process", "text"), ("processPath", "text"), ("username", "text"),
+                       ("pid", "integer")],
+    "ipv4NetworkEvent": [("remoteIP", "ipv4"), ("remotePort", "integer"), ("localIP", "ipv4"),
+                         ("localPort", "integer"), ("protocol", "text"), ("process", "text"),
+                         ("processPath", "text"), ("username", "text"), ("pid", "integer")],
+    "urlMonitorEvent": [("requestUrl", "text"), ("hostname", "text"), ("urlMethod", "text"), ("userAgent", "text"),
+                        ("httpHeader", "text"), ("remoteIpAddress", "ipv4"), ("remotePort", "integer"),
+                        ("process", "text"), ("processPath", "text"), ("username", "text"), ("pid", "integer")],
+    "addressNotificationEvent": [("address", "ipv4")],
+}
+RULE_OPERATORS = {"text": ["equal", "contains", "starts-with", "ends-with", "matches"],
+                  "md5": ["equal"], "ipv4": ["equal"], "integer": ["equal", "less-than", "greater-than"]}
+RULE_PLATFORMS = ("win", "osx", "linux")
+
+
+def indicator_categories(s, limit=500):
+    return s.entries("indicator_categories", limit=limit)[0]
+
+
+def list_indicators(s, category=None, search=None, limit=500):
+    params = {"limit": limit}
+    if search:
+        params["search"] = search
+    if category:
+        params["category.uri_name"] = category
+    return s.entries("indicators", **params)
+
+
+def indicator_conditions(s, category, ioc, limit=1000):
+    out = {}
+    for cls in CONDITION_CLASSES:
+        try:
+            out[cls] = s.entries(f"indicators/{category}/{ioc}/conditions/{cls}", limit=limit)[0]
+        except HXError as e:
+            if e.status != 404:
+                raise
+            out[cls] = []
+    return out
+
+
+def create_indicator(s, category, name, description="", platforms=("win",), create_text="Sungur"):
+    body = {"display_name": name, "create_text": create_text, "platforms": list(platforms)}
+    if description:
+        body["description"] = description
+    return s.request("POST", f"indicators/{category}", body=body)[1].get("data") or {}
+
+
+def add_condition(s, category, ioc, cls, tests):
+    return s.request("POST", f"indicators/{category}/{ioc}/conditions/{cls}", body={"tests": tests})[1]
+
+
+def delete_indicator(s, category, ioc):
+    return s.request("DELETE", f"indicators/{category}/{ioc}")

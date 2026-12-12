@@ -5,6 +5,7 @@ Tables
   conn_events    one row per connection-relevant event from all sources, linked to evidence rows
   conn_endpoints one row per remote address / host
   host_network   the host's own network context (interfaces, networks, shares, saved clients, firewall changes)
+Trellix HX packages (.mans) add the agent's DNS, IPv4 and URL events and its open-ports snapshot.
 Field codes for firewall events follow EvtxHussar's parameter maps (MIT, yarox24/EvtxHussar).
 """
 import csv
@@ -69,6 +70,8 @@ def scope_sql(ip):
 def masstin(ctx, host):
     if not MASSTIN.exists():
         return None, "masstin not in image"
+    if not any(p.is_dir() for p in ctx.fs.glob("*/Windows/System32/winevt/Logs")):
+        return None, "no event logs for masstin"
     t0 = time.time()
     out = ctx.parsed / "masstin.csv"
     cmd = [str(MASSTIN), "-a", "parse", "-d", str(ctx.fs), "-o", str(out), "--overwrite"]
@@ -309,6 +312,45 @@ def build_host_network(ctx, evtx):
     return msg
 
 
+# ---------------- Trellix HX (.mans) ----------------
+
+def hx_events(tabs):
+    """The HX agent's event buffer: ipv4NetworkEvent has no direction field, so a connection from a
+    well-known local port to a high remote port counts as inbound, everything else as outbound."""
+    out = []
+
+    def direction(lp, rp):
+        return (f"CASE WHEN try_cast({lp} AS INTEGER) < 49152 AND try_cast({rp} AS INTEGER) >= 49152 "
+                f"AND try_cast({lp} AS INTEGER) <> 0 THEN 'in' ELSE 'out' END")
+    t = tabs.get("hx_sai_ipv4networkevent")
+    if t:
+        d = direction("localPort", "remotePort")
+        out.append(f"""SELECT CAST(timestamp AS VARCHAR), {d},
+                  CASE {d} WHEN 'in' THEN {service_sql('localPort', 'protocol')} ELSE {service_sql('remotePort', 'protocol')} END,
+                  NULL, localIP, localPort, remoteIP, remotePort, NULL, username, coalesce(processPath, process),
+                  'hx:ipv4', protocol, 'hx_sai_ipv4networkevent', CAST(row_id AS VARCHAR) FROM {qi(t)}""")
+    t = tabs.get("hx_sai_dnslookupevent")
+    if t:
+        out.append(f"""SELECT CAST(timestamp AS VARCHAR), 'out', 'DNS', NULL, NULL, NULL, NULL, NULL, hostname,
+                  username, coalesce(processPath, process), 'hx:dns', 'lookup', 'hx_sai_dnslookupevent',
+                  CAST(row_id AS VARCHAR) FROM {qi(t)}""")
+    t = tabs.get("hx_sai_urlmonitorevent")
+    if t:
+        out.append(f"""SELECT CAST(timestamp AS VARCHAR), 'out', {service_sql('remotePort')}, NULL, NULL, localPort,
+                  remoteIpAddress, remotePort, hostname, username, coalesce(processPath, process), 'hx:url',
+                  concat_ws(' ', urlMethod, requestUrl), 'hx_sai_urlmonitorevent', CAST(row_id AS VARCHAR) FROM {qi(t)}""")
+    t = tabs.get("hx_ports_portitem")
+    if t:
+        d = direction("localPort", "remotePort")
+        out.append(f"""SELECT NULL, CASE WHEN upper(state) = 'LISTEN' THEN 'listen' ELSE {d} END,
+                  CASE WHEN upper(state) = 'LISTEN' OR {d} = 'in' THEN {service_sql('localPort', 'protocol')}
+                       ELSE {service_sql('remotePort', 'protocol')} END,
+                  lower(state), localIP, localPort, nullif(nullif(remoteIP, '0.0.0.0'), '::'), nullif(remotePort, '0'),
+                  NULL, NULL, coalesce(path, process), 'hx:ports', concat_ws(' ', protocol, state, 'pid ' || pid),
+                  'hx_ports_portitem', CAST(row_id AS VARCHAR) FROM {qi(t)}""")
+    return out
+
+
 # ---------------- assemble ----------------
 
 def run(ctx):
@@ -331,6 +373,7 @@ def run(ctx):
     if evtx:
         parts += evtx_events(evtx)
     parts += ual_events(tabs)
+    parts += hx_events(tabs)
     t0 = time.time()
     con.execute("DROP TABLE IF EXISTS conn_events")
     if not parts:

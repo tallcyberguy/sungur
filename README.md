@@ -24,6 +24,23 @@ They run through the same pipeline (Plaso, Hayabusa, Chainsaw, connections); the
 Such a case has no registry, file system or collection health, so its findings cover event logs only.
 A ZIP that holds `collection_context.json` is always treated as a Velociraptor export.
 
+Trellix (FireEye) HX triage packages (`.mans`) are accepted as uploads, from `data/inbox/`, or with **Open as case**
+on the HX Acquisitions page. Every payload in the package is loaded, not only the timeline-friendly ones:
+
+- each audit (generator) becomes one table per item type (processes, services, tasks, persistence, ports, DNS / ARP /
+  route caches, user accounts, URL and download history, registry, files, event logs when collected ...), with nested
+  elements kept as JSON text;
+- the agent's event buffer (`stateagentinspector`) becomes one table per event type (process, image load, file write,
+  registry, DNS, IPv4, URL ...);
+- `hits.json` becomes findings (source "Trellix HX alerts"), each linked to its event in the buffer;
+  `threats.json`, `conditions.json`, the agent's collection issues, the triage script and the audit list are kept as tables;
+- time columns are found by value and go to the timeline with the audit's clock skew applied; DNS, IPv4 and URL events
+  and the open-ports snapshot feed Connections, so the connection rules and keyword lists run on them.
+
+The XML is streamed from the ZIP, so large event buffers are fine. A triage holds no raw hives, `.evtx` or `$MFT` unless
+the triage script collected them, so Plaso, Hayabusa, Chainsaw and the registry parsers have little to work on. Tested
+on one real package (agent 36.x, 17 generators); other generators load through the same generic path.
+
 ## Trellix HX (multi-tenant)
 
 Sungur can also work with Trellix (FireEye) HX controllers, one **tenant** per customer controller. The menus are
@@ -36,6 +53,8 @@ in the sidebar under **Trellix HX**:
 | Hosts | Live host search on every controller at once; a host page with summary, system info, alerts, acquisitions and containment history |
 | Acquisitions | Triage (standard or around a UTC time) and single-file acquisitions (raw NTFS read by default). **Fetch** downloads a finished package to `data/hx/<tenant>/`, **Download** saves it to your computer |
 | IOC sweeps | One enterprise search on several tenants at once. Paste IOCs (hashes, IPs, domains, paths, file names) and Sungur picks the HX field for each; matches per host, CSV export |
+| Enterprise searches | Every enterprise search on the controllers, including ones started in the HX console: state, host set, matches, who started it. **Stop**, **Delete**, **Run again** (same query and host set; simple-field searches only) and a detail page with matches and per-host state. New searches start from IOC sweeps |
+| Rules | HX indicators (real-time detection rules). An editor like HXTool's: name, description, category, platforms, and presence or execution conditions whose tests are AND'ed (conditions are OR'ed). Push a rule to one tenant, several, or **All**; push it to more tenants later, or remove it from some or all. If a controller refuses a condition, the half-made indicator is deleted again. The live list shows the indicators on the controllers (vendor categories hidden unless asked), their conditions and alerted hosts, and **Copy to…** copies any indicator to other tenants. Vendor categories cannot be written or deleted; deleting an indicator Sungur did not create needs the admin role |
 | Containment | Request with a reason on a host page; another admin approves (four-eyes, `SUNGUR_HX_FOUR_EYES=1`). Sungur then calls the controller: the request with the tenant's API account, the approval or release with its `api_admin` account |
 | Tenants | Add a controller: address, port 3000, **Fetch certificate** and pin its SHA-256, API accounts, the host set used for sweeps, poll interval. **Test connection** signs in and reads the version |
 | Audit log | Every tenant change and every call that changes something on a controller, with user, tenant, target and the controller's answer |
@@ -60,12 +79,65 @@ Security notes:
   manages tenants and approves containment and release. The admin account from `.env` is always admin.
 - `hxsync` and `web` need to reach the controllers on 3000/tcp; allow only those addresses on the host firewall.
   The parsing worker still has no network.
-- Parsing HX triage packages (`.mans`) into a case is the next step; for now they are downloaded and kept.
+- A fetched triage package opens as a case with **Open as case** on the Acquisitions page (the package is copied into
+  the new investigation, so removing the job later does not touch the case).
 
-The connector follows the HX REST API v3 as used by HXTool (Apache-2.0), the XSOAR FireEyeHXv2 integration (MIT) and the
+The connector follows the HX REST API v3 as used by HXTool (HXTool Software License 2.0; API usage only, no code), the XSOAR FireEyeHXv2 integration (MIT) and the
 Splunk SOAR connector (Apache-2.0). It has been tested against a mock controller; please report differences on real
 controllers (for example the file acquisition path, which differs between versions: Sungur tries both and remembers
 the one that works).
+
+## SOC dashboard and TV mode
+
+**Operations → Dashboard** (`#/dashboard`) sums up every tenant on one page. Pick the period (7, 14, 30 or 90 days)
+and one tenant or all. It reads only Sungur's own database (synced alerts, jobs, sweeps, containment, rules, the
+audit log and case summaries) and never calls a controller. It refreshes every 2 minutes.
+
+- **Tiles:**
+  - open alerts, and how many are new and unassigned;
+  - new alerts in 24 h and alerts in the period, each against the period before;
+  - contained hosts and containments waiting for approval;
+  - running acquisitions and sweeps;
+  - active detection rules;
+  - tenant sync health;
+  - open forensic cases.
+
+  Each tile links to its page.
+- **Charts:**
+  - alerts per day stacked by tenant;
+  - triage status;
+  - alerts by detection source;
+  - top detections;
+  - most alerted hosts;
+  - a weekday by hour heatmap (UTC);
+  - response actions per day from the audit log;
+  - a card per tenant with a trend line;
+  - findings in open cases by level;
+  - response work requested in the period.
+- **Hover and tables:** every chart shows details on hover, and **Table** shows the same numbers as a table.
+- **Colours:**
+  - A tenant keeps its colour (fixed by the order tenants were added). Tenants past the eighth fold into "Other".
+  - Severity uses the status colours with a text label.
+  - The chart colours were checked for colour-blind separation in both themes.
+
+**TV mode** is for SOC wall screens. Open it with **📺 TV mode** on the dashboard, which also gives a link to open on
+the TV's browser (sign in there once, ideally with a viewer account).
+- Full screen with no menus, larger type, and a clock in local time and UTC.
+- Refreshes every minute and keeps the screen awake where the browser allows it.
+- Two pages that each fit one screen: operations (tiles, alerts over time, triage status, top detections and hosts,
+  tenants) and activity (heatmap, response activity, forensic cases, response work).
+- Options, also as URL parameters:
+
+  | Option | URL parameter | Values |
+  |---|---|---|
+  | Period | `days=` | 7, 14, 30 or 90 |
+  | Tenant | `tenant=` | a tenant ID |
+  | Rotate through all tenants and the combined view | `rotate=` | seconds |
+  | Alternate the two pages | `pages=` | seconds |
+  | Force a theme | `theme=` | `dark` or `light` |
+
+  Example: `#/dashboard?tv=1&days=7&rotate=60&pages=30&theme=dark`.
+- **Esc** leaves TV mode.
 
 ## Run locally
 
@@ -80,7 +152,7 @@ open http://127.0.0.1:8080
   Every page and API call needs a session; the header shows a warning while admin / admin is in use.
   Sessions are signed cookies (HttpOnly, SameSite=Strict, 12 h); changing a password and restarting `web` ends that user's sessions.
 
-- Upload a Velociraptor ZIP, a KAPE ZIP / `.7z`, or EVTX (`.evtx`, ZIP, `.7z`) in the browser, or copy large files into `data/inbox/` and click **Import**.
+- Upload a Velociraptor ZIP, a KAPE ZIP / `.7z`, a Trellix HX triage (`.mans`), or EVTX (`.evtx`, ZIP, `.7z`) in the browser, or copy large files into `data/inbox/` and click **Import**.
 - Each ZIP is an investigation (`data/investigations/<id>/original/`); each host in it is a case in
   `data/cases/<id>/` (`extracted/`, `logs/`, `case.duckdb`). Hosts are processed one after the other.
 - Export: Findings tab or Case card (CSV / JSON, report JSON per host), home page (all hosts of an investigation).
@@ -117,11 +189,12 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/` and click **Import**.
 | `app/hxstore.py` | HX tenants, encrypted credentials, cached hosts and alerts, jobs, sweeps, containment requests, audit log |
 | `app/hxapi.py` | `/api/hx` routes and role checks |
 | `app/hxsync.py` | HX poller (`hxsync` service) |
-| `app/pipeline/` | intake, extract, plaso_stage, mft_stage, usn_stage, gaps, velo_results, registry, connections, detect |
+| `app/dashboard.py` | `/api/dashboard`: the dashboard and TV mode summary (read-only, from app.db) |
+| `app/pipeline/` | intake, extract, plaso_stage, mft_stage, usn_stage, gaps, velo_results, registry, connections, detect; `kape_source`, `evtx_source`, `mans_source` adapt the other input formats |
 | `app/rules/` | Own SQL detection rules (YAML) |
 | `app/findings.yaml` | Level overrides, suppressions, list settings, hidden timeline channels |
 | `app/nodes.yaml` | Evidence tree: Plaso data_type to group/label/columns |
-| `app/static/` | UI (no external assets) |
+| `app/static/` | UI (no external assets); `dash.js` is the dashboard, its SVG charts and TV mode |
 
 ## Licence
 

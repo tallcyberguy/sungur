@@ -36,7 +36,7 @@ function bytes(n) {
   while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
   return `${n.toFixed(i ? 1 : 0)} ${u[i]}`;
 }
-const when = (t) => (t ? new Date(t * 1000).toLocaleString("en-GB") : "");
+const when = (t) => (t ? new Date(typeof t === "number" ? t * 1000 : t).toLocaleString("en-GB") : ""); // epoch seconds or ISO text
 const dur = (a, b) => (a && b ? `${Math.max(0, Math.round(b - a))} s` : "");
 const STATUS_PILL = { done: "ok", running: "info", queued: "muted", failed: "bad", uploading: "muted" };
 const pill = (text, cls) => h("span", { class: `pill ${cls}` }, text);
@@ -65,6 +65,7 @@ function closeDrawer() { $("#drawer").hidden = true; document.querySelectorAll("
 async function route() {
   const parts = location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
   closeDrawer();
+  if (!parts[0].startsWith("dashboard")) dashStop();
   $("#main").style.overflow = parts[0] === "case" && parts[2] === "evidence" ? "hidden" : "";
   try {
     if (parts[0] === "case" && parts[1]) {
@@ -74,6 +75,8 @@ async function route() {
         return;
       }
       await caseView(cid, tab, node);
+    } else if (parts[0].startsWith("dashboard")) {
+      await dashRoute();
     } else if (parts[0] === "hx") {
       await hxRoute(parts.slice(1));
     } else {
@@ -101,8 +104,8 @@ async function home() {
     title: "For a password-protected .7z or ZIP of .evtx files. Also used by Import below.", style: "width:220px" });
   const input = h("input", { type: "file", accept: ".zip,.evtx,.7z", hidden: true, onchange: () => input.files[0] && upload(input.files[0]) });
   const drop = h("div", { class: "drop" },
-    h("div", { style: "font-size:15px;color:var(--text);margin-bottom:6px" }, "Drop a Velociraptor or KAPE collection, or Windows event logs here"),
-    h("div", {}, "Velociraptor hunt export or offline collection (Windows.Triage.Targets uploads), KAPE target output such as KapeTriage or SANS_Triage (ZIP or .7z), one .evtx file, or a ZIP or .7z of .evtx files."),
+    h("div", { style: "font-size:15px;color:var(--text);margin-bottom:6px" }, "Drop a Velociraptor, KAPE or Trellix HX collection, or Windows event logs here"),
+    h("div", {}, "Velociraptor hunt export or offline collection (Windows.Triage.Targets uploads), KAPE target output such as KapeTriage or SANS_Triage (ZIP or .7z), a Trellix HX triage package (.mans), one .evtx file, or a ZIP or .7z of .evtx files."),
     h("div", { style: "margin-top:12px;display:flex;gap:8px;justify-content:center;align-items:center" },
       h("button", { class: "primary", onclick: () => input.click() }, "Choose file…"), pw),
     input, bar, status);
@@ -300,7 +303,7 @@ async function overviewView(cid) {
   const order = ["Execution", "Persistence", "User activity", "File system", "Event logs", "Network", "Browsers", "Accounts", "System", "Velociraptor results", "Other"];
   const groups = [...o.groups].sort((a, b) => order.indexOf(a.group) - order.indexOf(b.group));
   const status = col.status || "";
-  const src = i.source || null, isEvtx = src && src.format === "evtx";
+  const src = i.source || null, isEvtx = src && src.format === "evtx", isMans = src && src.format === "mans";
   const srcFiles = isEvtx ? (src.files || []).filter((f) => f.state === "complete") : [];
   main(h("div", { class: "page" },
     h("div", { class: `banner ${/finished|complete/i.test(status) ? "ok" : /cancel|error/i.test(status) ? "bad" : "warn"}` },
@@ -309,9 +312,14 @@ async function overviewView(cid) {
       h("div", { class: "spacer" }), h("span", { class: "muted" }, "Collection "), collPill(status)),
     h("div", { class: "kpis" },
       kpi(fmt(evidenceRows), "Parsed rows"), kpi(fmt(nodesWithData), "Artifacts with data"),
-      isEvtx ? kpi(fmt(srcFiles.length), "EVTX files") : kpi(`${bytes(col.uploaded_bytes)} / ${bytes(col.expected_bytes)}`, "Uploaded / expected"),
-      isEvtx ? kpi(bytes(col.uploaded_bytes), "EVTX size") : kpi(fmt(notUp), "Matched, not uploaded", notUp ? "var(--bad)" : null),
+      isMans ? kpi(fmt((src.audits || []).filter((a) => a.state === "parsed").length), "HX payloads parsed")
+        : isEvtx ? kpi(fmt(srcFiles.length), "EVTX files") : kpi(`${bytes(col.uploaded_bytes)} / ${bytes(col.expected_bytes)}`, "Uploaded / expected"),
+      isMans ? kpi(fmt(src.hits || 0), "HX alerts in package", src.hits ? "var(--bad)" : null)
+        : isEvtx ? kpi(bytes(col.uploaded_bytes), "EVTX size") : kpi(fmt(notUp), "Matched, not uploaded", notUp ? "var(--bad)" : null),
       kpi(`${Math.round(procSecs / 60)} min`, "Processing time")),
+    isMans ? h("div", { class: "banner warn", style: "margin-bottom:14px" }, h("div", {},
+      h("b", {}, "Trellix HX triage"),
+      h("div", { class: "muted" }, `The agent's own audits and event buffer${src.hits ? `, with ${fmt(src.hits)} HX alerts as findings` : ""}. There are no raw registry hives, event log files or $MFT unless the triage script collected them, so Hayabusa, Chainsaw and registry parsers have little or nothing to work on.`))) : null,
     isEvtx ? h("div", { class: "banner warn", style: "margin-bottom:14px" }, h("div", {},
       h("b", {}, "Event logs only"),
       h("div", { class: "muted" }, "This case has no registry, file system or Velociraptor results. Findings come from Hayabusa, Chainsaw and event-log rules only, so few findings does not mean a clean host."))) : null,
@@ -337,7 +345,19 @@ async function overviewView(cid) {
       h("div", { class: "card" }, h("h3", {}, "Host"), kv([
         ["Hostname", host.hostname], ["Hostname from", host.hostname_source], ["FQDN", host.fqdn], ["OS", host.release], ["Architecture", host.architecture],
         ["Last client IP", host.ip_address], ["MAC", (host.mac_addresses || []).join(", ")],
-        ["Client ID", host.client_id], ["Velociraptor", host.client_version]])),
+        [isMans ? "Agent ID" : "Client ID", host.client_id], [isMans ? "Agent" : "Velociraptor", host.client_version],
+        ["Time zone", host.timezone], ["Logged-on user", host.logged_on_user]])),
+      isMans ? h("div", { class: "card" }, h("h3", {}, "HX triage"),
+        kv([["Triage ID", src.triage_id], ["Requested by", src.requested_by], ["Requested", src.requested_at], ["Created", src.created],
+          ["Triggering alert", src.trigger ? [src.trigger.threat, src.trigger.source, src.trigger.event_at && `event ${src.trigger.event_at}`].filter(Boolean).join(" · ") : null],
+          ["Comment", src.comment], ["Package", (i.zip || {}).name], ["SHA-256", h("span", { class: "mono" }, (i.zip || {}).sha256 || "")],
+          ["Collection issues", src.issues ? `${fmt(src.issues)} warnings from the agent (HX collection issues)` : null]]),
+        h("table", { class: "t", style: "margin-top:8px" },
+          h("tr", {}, ["Generator", "Rows", "State", "Finished"].map((x) => h("th", {}, x))),
+          (src.audits || []).filter((a) => !/issues/.test(a.type || "")).map((a) => h("tr", {},
+            h("td", { class: "mono" }, a.generator), h("td", { class: "num" }, fmt(a.rows)),
+            h("td", {}, a.state === "parsed" ? pill("parsed", "ok") : pill(a.state || "?", "bad")),
+            h("td", { class: "small muted" }, a.finished || ""))))) :
       isEvtx ? h("div", { class: "card" }, h("h3", {}, "Evidence"),
         kv([["Source", { zip: "ZIP of .evtx files", "7z": ".7z of .evtx files" }[src.container] || "Single .evtx file"],
           ["Upload", (i.zip || {}).name], ["Password protected", src.encrypted ? "yes (password kept with the evidence, not in case data)" : null], ["SHA-256", h("span", { class: "mono" }, (i.zip || {}).sha256 || "")],
@@ -550,6 +570,22 @@ async function healthView(cid) {
   search.addEventListener("input", renderTable);
   const st = col.status || "";
   const bad = /cancel|error|fail/i.test(st);
+  if (d.source && d.source.format === "mans") {
+    const a = d.source.audits || [];
+    main(h("div", { class: "page" },
+      h("div", { class: `banner ${a.every((x) => x.state === "parsed") ? "ok" : "warn"}` }, h("div", {}, h("div", { style: "font-weight:650;font-size:15px" }, "Trellix HX triage ", collPill(st)),
+        h("div", { class: "muted" }, d.source.note || ""))),
+      d.warnings.length ? h("div", { class: "card", style: "margin-bottom:14px" }, h("h3", {}, "Pipeline warnings"), d.warnings.map((w) => h("div", {}, w))) : null,
+      h("div", { class: "card" }, h("h3", {}, "Payloads in the package"), h("table", { class: "t" },
+        h("tr", {}, ["Generator", "Type", "Payload", "Rows", "State", "Started", "Finished", "Clock skew"].map((x) => h("th", {}, x))),
+        a.map((x) => h("tr", {},
+          h("td", { class: "mono" }, x.generator), h("td", { class: "muted small" }, /issues/.test(x.type || "") ? "issues" : "items"),
+          h("td", { class: "mono small" }, x.payload), h("td", { class: "num" }, fmt(x.rows)),
+          h("td", {}, x.state === "parsed" ? pill("parsed", "ok") : pill(x.state || "?", "bad")),
+          h("td", { class: "small muted" }, x.started || ""), h("td", { class: "small muted" }, x.finished || ""),
+          h("td", { class: "small muted" }, x.skew || "")))))));
+    return;
+  }
   if (d.source && d.source.format === "evtx") {
     main(h("div", { class: "page" },
       h("div", { class: "banner ok" }, h("div", {}, h("div", { style: "font-weight:650;font-size:15px" }, "EVTX upload ", collPill(st)),
@@ -610,7 +646,7 @@ async function logView(cid) {
 const LEVELS = ["critical", "high", "medium", "low", "info"];
 const lvl = (l) => h("span", { class: `lv lv-${l}` }, l === "medium" ? "med" : l === "critical" ? "crit" : l);
 const SRC_LABEL = { hayabusa: "Hayabusa", "velociraptor": "Velociraptor (live Hayabusa)", chainsaw: "Chainsaw", "tv-rule": "Sungur rules",
-  "list:lolrmm": "LOLRMM", "list:loldrivers": "LOLDrivers", "list:signature-base": "signature-base IOCs", "list:keywords": "ThreatHunting-Keywords" };
+  "list:lolrmm": "LOLRMM", "list:loldrivers": "LOLDrivers", "list:signature-base": "signature-base IOCs", "list:keywords": "ThreatHunting-Keywords", hx: "Trellix HX alerts" };
 const fState = {};
 
 async function findingsView(cid) {

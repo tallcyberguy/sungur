@@ -31,6 +31,12 @@ CREATE TABLE IF NOT EXISTS hx_jobs(
   id TEXT PRIMARY KEY, tenant_id TEXT, agent_id TEXT, hostname TEXT, kind TEXT, hx_id INTEGER,
   params TEXT, state TEXT, message TEXT, requested_by TEXT, created REAL, updated REAL,
   fetch INTEGER DEFAULT 0, local_path TEXT, size INTEGER);
+CREATE TABLE IF NOT EXISTS hx_rules(
+  id TEXT PRIMARY KEY, name TEXT, description TEXT, category TEXT, platforms TEXT, conditions TEXT,
+  created_by TEXT, created REAL, updated REAL, source TEXT);
+CREATE TABLE IF NOT EXISTS hx_rule_tenants(
+  rule_id TEXT, tenant_id TEXT, state TEXT, ioc_id TEXT, category TEXT, message TEXT, updated REAL,
+  PRIMARY KEY(rule_id, tenant_id));
 CREATE TABLE IF NOT EXISTS hx_sweeps(
   id TEXT PRIMARY KEY, name TEXT, terms TEXT, created_by TEXT, created REAL, status TEXT DEFAULT 'running');
 CREATE TABLE IF NOT EXISTS hx_sweep_runs(
@@ -56,6 +62,9 @@ def init():
     HX_DIR.mkdir(parents=True, exist_ok=True)
     with store.db() as c:
         c.executescript(SCHEMA)
+        have = {r[1] for r in c.execute("PRAGMA table_info(hx_jobs)")}
+        if "case_id" not in have:  # added with the .mans parser
+            c.execute("ALTER TABLE hx_jobs ADD COLUMN case_id TEXT")
 
 
 def new_id():
@@ -182,7 +191,7 @@ def update_tenant_state(tid, **f):
 
 def delete_tenant(tid):
     with store.db() as c:
-        for t in ("hx_hosts", "hx_alerts", "hx_jobs", "hx_sweep_runs", "hx_contain"):
+        for t in ("hx_hosts", "hx_alerts", "hx_jobs", "hx_sweep_runs", "hx_contain", "hx_rule_tenants"):
             c.execute(f"DELETE FROM {t} WHERE tenant_id=?", (tid,))
         c.execute("DELETE FROM hx_tenants WHERE id=?", (tid,))
 
@@ -514,3 +523,65 @@ def pending_contain(tid=None, aid=None):
 
 def b64(s: str) -> str:
     return base64.b64encode(s.encode()).decode()
+
+
+# ---------------- rules (HX indicators pushed from Sungur) ----------------
+
+def new_rule(name, description, category, platforms, conditions, user, source=""):
+    rid = new_id()
+    now = time.time()
+    with store.db() as c:
+        c.execute("INSERT INTO hx_rules VALUES(?,?,?,?,?,?,?,?,?,?)",
+                  (rid, name, description, category, json.dumps(platforms), json.dumps(conditions), user, now, now,
+                   source))
+    return rid
+
+
+def set_rule_tenant(rid, tid, state, ioc_id=None, category=None, message=""):
+    with store.db() as c:
+        c.execute("INSERT OR REPLACE INTO hx_rule_tenants VALUES(?,?,?,?,?,?,?)",
+                  (rid, tid, state, ioc_id, category, message, time.time()))
+
+
+def drop_rule_tenant(rid, tid):
+    with store.db() as c:
+        c.execute("DELETE FROM hx_rule_tenants WHERE rule_id=? AND tenant_id=?", (rid, tid))
+
+
+def _rule(r, c):
+    r = dict(r)
+    r["platforms"] = json.loads(r["platforms"] or "[]")
+    r["conditions"] = json.loads(r["conditions"] or "[]")
+    r["tenants"] = [dict(x) for x in c.execute("SELECT * FROM hx_rule_tenants WHERE rule_id=? ORDER BY tenant_id",
+                                               (r["id"],))]
+    return r
+
+
+def get_rule(rid):
+    with store.db() as c:
+        r = c.execute("SELECT * FROM hx_rules WHERE id=?", (rid,)).fetchone()
+        return _rule(r, c) if r else None
+
+
+def list_rules():
+    with store.db() as c:
+        return [_rule(r, c) for r in c.execute("SELECT * FROM hx_rules ORDER BY created DESC")]
+
+
+def rule_by_ioc(tid, ioc_id):
+    with store.db() as c:
+        r = c.execute("SELECT rule_id FROM hx_rule_tenants WHERE tenant_id=? AND ioc_id=?", (tid, str(ioc_id))).fetchone()
+        return r[0] if r else None
+
+
+def delete_rule(rid):
+    with store.db() as c:
+        c.execute("DELETE FROM hx_rule_tenants WHERE rule_id=?", (rid,))
+        c.execute("DELETE FROM hx_rules WHERE id=?", (rid,))
+
+
+def sweep_search_ids():
+    """(tenant_id, search_id) -> sweep id, to mark controller searches Sungur started."""
+    with store.db() as c:
+        return {(r[0], int(r[1])): r[2] for r in c.execute(
+            "SELECT tenant_id, search_id, sweep_id FROM hx_sweep_runs WHERE search_id IS NOT NULL")}

@@ -39,6 +39,16 @@ author's permission first.
 The DRL 1.1 rule sets above (hayabusa-rules, SigmaHQ Sigma rules, signature-base) are used unmodified. Their
 authors are credited in each rule's `author` field and in the source repositories linked above.
 
+## Projects Sungur's code is adapted from
+
+| Project | What was adapted | Licence | Source |
+|---|---|---|---|
+| mans_to_es (LDO-CERT) | `.mans` generator to item map, event buffer layout, hits.json to event linking, clock skew handling (rewritten without its dependencies in `app/pipeline/mans_source.py`) | Apache-2.0 | https://github.com/LDO-CERT/mans_to_es |
+| mansparse (lewpaw) | `.mans` package layout (reference) | Apache-2.0 | https://github.com/lewpaw/mansparse |
+| HXTool (FireEye / Trellix) | HX REST API v3 usage (reference only for `app/hxclient.py`, no code) | HXTool Software License 2.0 | https://github.com/fireeye/HXTool |
+
+No code from these projects is copied verbatim.
+
 ## Python packages (installed with pip)
 
 | Package | Licence |

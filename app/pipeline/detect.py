@@ -6,6 +6,7 @@ Sources:
   chainsaw            Chainsaw's own EVTX rules and $MFT rules (no Sigma, avoids double hits)
   tv-rule             our SQL rules (app/rules/*.yaml)
   list:<name>         LOLRMM, LOLDrivers, signature-base filename IOCs, ThreatHunting-Keywords
+  hx                  alerts the Trellix HX agent raised, from a .mans package (hits.json)
 Each hit is linked back to an evidence row (node, row_id) where possible.
 """
 import csv
@@ -258,6 +259,40 @@ def own_rules(ctx, col):
     return f"rules {n:,}"
 
 
+# ---------------- Trellix HX alerts (.mans) ----------------
+
+HX_LEVEL = {"EXD": "critical", "MAL": "high", "IOC": "high"}
+
+
+def hx_alerts(ctx, col):
+    """hits.json from a .mans: one finding per alert, linked to its event in the agent's event buffer."""
+    tabs = tables(ctx)
+    if not tabs.get("hx_hits"):
+        return ""
+    t0 = time.time()
+    con = ctx.con
+    links = {}
+    for node, in con.execute("SELECT DISTINCT evidence_node FROM hx_hits WHERE evidence_node IS NOT NULL").fetchall():
+        t = tabs.get(node)
+        if not t or "uid" not in {c[0] for c in con.execute(f"DESCRIBE {qi(t)}").fetchall()}:
+            continue
+        for hid, rid in con.execute(f"SELECT h.row_id, min(x.row_id) FROM hx_hits h JOIN {qi(t)} x "
+                                    f"ON x.uid = h.event_id WHERE h.evidence_node = ? GROUP BY 1", [node]).fetchall():
+            links[hid] = (node, rid)
+    n = 0
+    for rid, ts, threat, cat, source, res, etype, summary, desc in con.execute(
+            "SELECT row_id, event_at, threat, category, source, resolution, event_type, summary, description "
+            "FROM hx_hits ORDER BY row_id").fetchall():
+        node, row = links.get(rid, ("hx_hits", rid))
+        n += 1
+        col.add("hx", threat or f"HX {source or 'alert'}", HX_LEVEL.get((source or "").upper(), "high"), ts=ts,
+                summary=summary or etype or "", rule_id=source or "", node=node, row_id=row,
+                details={"category": cat, "resolution": res, "event_type": etype, "description": (desc or "")[:500],
+                         "hx_hits_row": rid}, author=f"Trellix HX ({cat})" if cat else "Trellix HX", group=source or "")
+    ctx.add_run("HX alerts", "tv 0.1", "hits.json", t0, "ok", rows=n, message=f"{len(links)} linked to agent events")
+    return f"HX alerts {n}"
+
+
 # ---------------- reference lists ----------------
 
 def list_version():
@@ -468,6 +503,19 @@ def keywords(ctx, col):
     if tabs.get("windows_registry_run"):
         texts.append(f"SELECT 'windows_registry_run', row_id, entries, \"Content Modification Time\" "
                      f"FROM {qi(tabs['windows_registry_run'])}")
+    if tabs.get("hx_sai_processevent"):  # Trellix HX event buffer and persistence audit (.mans)
+        texts.append(f"SELECT 'hx_sai_processevent', row_id, processCmdLine, timestamp "
+                     f"FROM {qi(tabs['hx_sai_processevent'])} WHERE processCmdLine IS NOT NULL")
+    if tabs.get("hx_persistence_persistenceitem"):
+        pcols = {c[0] for c in con.execute(f"DESCRIBE {qi(tabs['hx_persistence_persistenceitem'])}").fetchall()}
+        parts = [c for c in ("FilePath", "RegText", "arguments", "ServicePath", "serviceDLL") if c in pcols]
+        if parts:
+            texts.append(f"SELECT 'hx_persistence_persistenceitem', row_id, concat_ws(' ', {', '.join(qi(c) for c in parts)}), "
+                         f"NULL::TIMESTAMP FROM {qi(tabs['hx_persistence_persistenceitem'])}")
+    if tabs.get("hx_tasks_taskitem") and {"Name", "ActionList"} <= {
+            c[0] for c in con.execute(f"DESCRIBE {qi(tabs['hx_tasks_taskitem'])}").fetchall()}:
+        texts.append(f"SELECT 'hx_tasks_taskitem', row_id, concat_ws(' ', Name, ActionList), NULL::TIMESTAMP "
+                     f"FROM {qi(tabs['hx_tasks_taskitem'])}")
     if not texts:
         return ""
     con.execute("CREATE OR REPLACE TEMP TABLE kw_text AS " + " UNION ALL ".join(texts))
@@ -571,7 +619,7 @@ def suppressed_sql():
 def run(ctx):
     col = Collector(ctx)
     msgs = []
-    for fn in (hayabusa, velo_hayabusa, chainsaw, own_rules, lolrmm, loldrivers, signature_base, keywords):
+    for fn in (hx_alerts, hayabusa, velo_hayabusa, chainsaw, own_rules, lolrmm, loldrivers, signature_base, keywords):
         try:
             m = fn(ctx, col)
             if m:

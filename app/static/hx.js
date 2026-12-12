@@ -29,9 +29,11 @@ function err(box, e) { flash(box, "Error: " + e.message, "bad"); }
 
 /* ---------------- sidebar ---------------- */
 const NAV = [
+  ["Operations", [["#/dashboard", "Dashboard", "dash"]]],
   ["Forensics", [["#/", "Cases", "cases"]]],
   ["Trellix HX", [["#/hx", "Overview", "hx"], ["#/hx/alerts", "Alerts", "alerts"], ["#/hx/hosts", "Hosts", "hosts"],
-    ["#/hx/acquisitions", "Acquisitions", "acq"], ["#/hx/sweeps", "IOC sweeps", "sweeps"], ["#/hx/containment", "Containment", "cont"]]],
+    ["#/hx/acquisitions", "Acquisitions", "acq"], ["#/hx/sweeps", "IOC sweeps", "sweeps"],
+    ["#/hx/searches", "Enterprise searches", "searches"], ["#/hx/rules", "Rules", "rules"], ["#/hx/containment", "Containment", "cont"]]],
   ["Administration", [["#/hx/tenants", "Tenants", "tenants"], ["#/hx/audit", "Audit log", "audit"]]],
 ];
 function navBuild() {
@@ -43,8 +45,8 @@ function navBuild() {
 }
 function navMark() {
   const hsh = location.hash || "#/";
-  const key = hsh.startsWith("#/case") || hsh === "#/" || hsh === "#" ? "cases"
-    : { "": "hx", alerts: "alerts", hosts: "hosts", host: "hosts", acquisitions: "acq", sweeps: "sweeps", sweep: "sweeps", containment: "cont", tenants: "tenants", audit: "audit" }[(hsh.split("/")[2] || "")];
+  const key = hsh.startsWith("#/dashboard") ? "dash" : hsh.startsWith("#/case") || hsh === "#/" || hsh === "#" ? "cases"
+    : { "": "hx", alerts: "alerts", hosts: "hosts", host: "hosts", acquisitions: "acq", sweeps: "sweeps", sweep: "sweeps", searches: "searches", search: "searches", rules: "rules", containment: "cont", tenants: "tenants", audit: "audit" }[(hsh.split("/")[2] || "")];
   document.querySelectorAll("#sidenav a").forEach((a) => a.classList.toggle("active", a.dataset.key === key));
 }
 async function navBadges() {
@@ -85,9 +87,10 @@ async function hxRoute(p) {
   tabs(null, null, false);
   $("#tenantSel").hidden = true;
   const page = p[0] || "";
-  const pages = { "": hxOverview, alerts: hxAlerts, hosts: hxHosts, acquisitions: hxAcq, sweeps: hxSweeps, containment: hxContain, tenants: hxTenants, audit: hxAudit };
+  const pages = { "": hxOverview, alerts: hxAlerts, hosts: hxHosts, acquisitions: hxAcq, sweeps: hxSweeps, searches: hxSearches, rules: hxRules, containment: hxContain, tenants: hxTenants, audit: hxAudit };
   if (page === "host") return hxHost(p[1], p[2]);
   if (page === "sweep") return hxSweep(p[1]);
+  if (page === "search") return hxSearch(p[1], p[2]);
   return (pages[page] || hxOverview)();
 }
 function hxCrumbs(label, ...more) { crumbs(h("span", {}, "Trellix HX"), h("span", {}, "›"), h("b", {}, label), ...more); }
@@ -308,7 +311,7 @@ async function hxHost(tid, aid) {
 async function hxAcq() {
   hxCrumbs("Acquisitions");
   const box = h("div");
-  main(h("div", { class: "page wide" }, h("p", { class: "muted" }, "Triage and file acquisitions requested from Sungur. When one is complete, Fetch downloads it from the controller to Sungur; then Download saves it to your computer. Triage packages (.mans) can be parsed once the HX triage parser is added."), h("div", { class: "card", style: "padding:0" }, box)));
+  main(h("div", { class: "page wide" }, h("p", { class: "muted" }, "Triage and file acquisitions requested from Sungur. When one is complete, Fetch downloads it from the controller to Sungur; then Download saves it to your computer. Open as case parses a triage package (.mans) in Sungur's forensic pipeline."), h("div", { class: "card", style: "padding:0" }, box)));
   async function refresh() {
     const rows = await api(`/api/hx/jobs?tenant=${hxTenant()}`);
     const names = Object.fromEntries(((HXSUM && HXSUM.tenants) || []).map((t) => [t.id, t.name]));
@@ -320,7 +323,10 @@ async function hxAcq() {
         h("td", {}, j.kind), h("td", { class: "mono small ellip", style: "max-width:300px" }, j.kind === "file" ? `${j.params.path}${j.params.raw ? " (raw)" : ""}` : j.params.req_timestamp ? `around ${j.params.req_timestamp}` : "standard triage"),
         h("td", {}, pill(j.state, STATE_CLS(j.state)), j.message ? h("div", { class: "muted small" }, j.message) : null),
         h("td", { class: "muted" }, j.requested_by),
-        h("td", {}, j.local_path ? h("a", { class: "btn", href: `/api/hx/jobs/${j.id}/download` }, `Download ${bytes(j.size)}`)
+        h("td", {}, j.local_path ? h("span", {}, h("a", { class: "btn", href: `/api/hx/jobs/${j.id}/download` }, `Download ${bytes(j.size)}`),
+            j.kind === "triage" ? (j.case_id ? h("a", { class: "btn", style: "margin-left:6px", href: `#/case/${j.case_id}` }, "Open case")
+              : can("analyst") ? h("button", { style: "margin-left:6px", onclick: async () => {
+                const r = await jsend(`/api/hx/jobs/${j.id}/case`); if (r && r.case) location.hash = `#/case/${r.case}`; } }, "Open as case") : null) : null)
           : j.fetch ? h("span", { class: "muted" }, h("span", { class: "spin" }), " fetching")
           : j.state === "COMPLETE" && can("analyst") ? h("button", { onclick: async () => { await jsend(`/api/hx/jobs/${j.id}/fetch`); refresh(); } }, "Fetch") : ""),
         h("td", { class: "num" }, can("analyst") ? h("button", { class: "ghost danger", onclick: async () => {
@@ -583,4 +589,235 @@ async function hxAudit() {
       h("button", { disabled: st.offset + 200 >= d.total, onclick: () => { st.offset += 200; refresh(); } }, "Older ›"));
   }
   await refresh();
+}
+
+
+/* ---------------- tenant chooser (one, several or all) ---------------- */
+function tenantChooser(tenants, preset) {
+  const all = h("input", { type: "checkbox" });
+  const boxes = tenants.map((t) => ({ t, cb: h("input", { type: "checkbox", checked: preset ? preset(t) : t.enabled && (!hxTenant() || hxTenant() === t.id) }) }));
+  all.onchange = () => boxes.forEach((b) => { b.cb.checked = all.checked && b.t.enabled; b.cb.disabled = all.checked; });
+  const el = h("div", { class: "frow", style: "flex-wrap:wrap;gap:10px" }, h("span", { class: "muted" }, "Tenants:"),
+    h("label", { title: "Every tenant that is enabled now" }, all, h("b", {}, "All")),
+    boxes.map(({ t, cb }) => h("label", { title: t.enabled ? "" : "tenant disabled" }, cb, t.name)));
+  return { el, value: () => (all.checked ? ["*"] : boxes.filter((b) => b.cb.checked).map((b) => b.t.id)) };
+}
+function resultList(results) {
+  return h("div", {}, results.map((r) => h("div", { class: "small" }, pill(r.state || (r.ok ? "removed" : "failed"), (r.state === "active" || r.ok) ? "ok" : "bad"), " ", h("b", {}, r.tenant || r.tenant_id), r.message ? h("span", { class: "muted" }, ` ${r.message}`) : null)));
+}
+
+/* ---------------- rules (HX indicators) ---------------- */
+async function hxRules() {
+  hxCrumbs("Rules");
+  const [meta, sum] = await Promise.all([api("/api/hx/rules/meta"), api("/api/hx/summary")]);
+  HXSUM = sum;
+  if (!sum.tenants.length) { main(h("div", { class: "page" }, emptyTenants())); return; }
+  const msg = h("div"), mine = h("div"), live = h("div");
+  const events = Object.keys(meta.fields);
+  const label = (e) => e.replace(/Event$/, "").replace(/([A-Z])/g, " $1").replace(/^./, (c) => c.toUpperCase()).trim();
+
+  // ---- editor (same model as HXTool: conditions OR'ed, tests inside one condition AND'ed)
+  const name = h("input", { type: "text", placeholder: "Rule name", style: "width:100%" });
+  const desc = h("textarea", { class: "notes", rows: 3, placeholder: "Rule description (what it detects, case or ticket)" });
+  const cat = h("select", {}, h("option", { value: "Custom" }, "Custom"));
+  api("/api/hx/rules/categories").then((d) => {
+    cat.replaceChildren(...d.categories.filter((c) => !c.system).map((c) => h("option", { value: c.uri_name, selected: c.uri_name === "Custom", title: `on ${c.tenants.length} tenant(s)` }, c.name)));
+    if (!cat.children.length) cat.append(h("option", { value: "Custom" }, "Custom"));
+  }).catch(() => {});
+  const plats = meta.platforms.map((p) => ({ p, cb: h("input", { type: "checkbox", checked: p === "win" }) }));
+  const conds = h("div");
+  function testRow(box, event) {
+    const fields = meta.fields[event];
+    const f = h("select", {}, fields.map((x) => h("option", { value: x.name }, x.name)));
+    const o = h("select");
+    const setOps = () => { const ty = fields.find((x) => x.name === f.value).type; o.replaceChildren(...meta.operators[ty].map((x) => h("option", { value: x }, x))); v.placeholder = ty === "text" ? "value" : ty; };
+    const v = h("input", { type: "text", style: "width:360px" });
+    const neg = h("input", { type: "checkbox" }), pc = h("input", { type: "checkbox" });
+    f.onchange = setOps; setOps();
+    const row = h("tr", {}, h("td", {}, f), h("td", {}, o), h("td", { class: "num" }, neg), h("td", { class: "num" }, pc), h("td", {}, v),
+      h("td", { class: "num" }, h("button", { class: "ghost danger", onclick: () => row.remove() }, "Remove")));
+    row.get = () => ({ event, field: f.value, operator: o.value, value: v.value, negate: neg.checked, preservecase: pc.checked });
+    box.append(row);
+  }
+  function condBlock(cls = "execution", event = "processEvent") {
+    const c = h("select", {}, meta.classes.map((x) => h("option", { value: x, selected: x === cls }, x === "execution" ? "Execution condition" : "Presence condition")));
+    const ev = h("select", {}, events.map((x) => h("option", { value: x, selected: x === event }, label(x))));
+    const body = h("tbody");
+    ev.onchange = () => { body.replaceChildren(); testRow(body, ev.value); };
+    const block = h("div", { class: "card", style: "margin:8px 0;padding:10px" },
+      h("div", { class: "frow", style: "margin-bottom:6px" }, c, ev, h("span", { class: "muted small" }, "all tests below must match (AND)"), h("div", { class: "spacer" }),
+        h("button", { class: "ghost danger", onclick: () => block.remove() }, "Remove condition")),
+      h("table", { class: "t" }, h("thead", {}, h("tr", {}, ["Field", "Operator", "Negate", "Preserve case", "Matching value", ""].map((x) => h("th", {}, x)))), body),
+      h("button", { class: "ghost", style: "margin-top:6px", onclick: () => testRow(body, ev.value) }, "+ Test"));
+    testRow(body, event);
+    block.get = () => ({ cls: c.value, tests: [...body.children].map((r) => r.get()) });
+    conds.append(block);
+  }
+  condBlock();
+  const chooser = tenantChooser(sum.tenants);
+  const editor = can("analyst") ? h("div", { class: "card", style: "margin-bottom:14px" }, h("h3", {}, "New rule (HX indicator)"),
+    h("div", { class: "grid2" },
+      h("div", {}, h("div", { class: "muted small" }, "Rule name"), name, h("div", { class: "muted small", style: "margin-top:8px" }, "Rule description"), desc),
+      h("div", {}, h("div", { class: "muted small" }, "Rule category"), cat,
+        h("div", { class: "muted small", style: "margin-top:8px" }, "Platform"), h("div", { class: "frow" }, plats.map(({ p, cb }) => h("label", {}, cb, { win: "Microsoft Windows", osx: "macOS", linux: "Linux" }[p] || p))),
+        h("div", { class: "muted small", style: "margin-top:8px" }, "Conditions are OR'ed: any one condition that matches raises an alert. Execution conditions alert when a process starts; presence conditions on any matching event."))),
+    conds,
+    h("div", { class: "frow", style: "margin:6px 0 10px" }, h("button", { onclick: () => condBlock("presence") }, "+ Presence condition"), h("button", { onclick: () => condBlock("execution") }, "+ Execution condition")),
+    chooser.el,
+    h("div", { class: "frow", style: "margin-top:10px" }, h("div", { class: "spacer" }),
+      h("button", { class: "primary", onclick: async () => {
+        const body = { name: name.value, description: desc.value, category: cat.value, platforms: plats.filter((x) => x.cb.checked).map((x) => x.p),
+          conditions: [...conds.children].map((b) => b.get()), tenants: chooser.value() };
+        if (!body.tenants.length) { flash(msg, "Pick at least one tenant", "bad"); return; }
+        if (!confirm(`Create "${body.name}" on ${body.tenants[0] === "*" ? "every enabled tenant" : body.tenants.length + " tenant(s)"}? HX starts alerting on it right away.`)) return;
+        try { const r = await jsend("/api/hx/rules", body); msg.replaceChildren(h("div", { class: "banner ok" }, h("div", {}, h("b", {}, "Rule pushed"), resultList(r.results)))); refreshMine(); refreshLive(); }
+        catch (e) { err(msg, e); }
+      } }, "Submit")), msg) : null;
+
+  // ---- rules created from Sungur
+  async function refreshMine() {
+    const rows = await api("/api/hx/rules");
+    mine.replaceChildren(rows.length ? h("table", { class: "t" }, h("tr", {}, ["Created", "Rule", "Category", "Conditions", "Tenants", "By", ""].map((x) => h("th", {}, x))),
+      rows.map((r) => {
+        const out = h("div");
+        const act = (verb) => {
+          const ch = tenantChooser(sum.tenants, (t) => verb === "push" ? !r.tenants.some((x) => x.tenant_id === t.id && x.state === "active") && t.enabled : r.tenants.some((x) => x.tenant_id === t.id));
+          out.replaceChildren(h("div", { class: "card", style: "padding:8px;margin-top:6px" }, ch.el, h("div", { class: "frow", style: "margin-top:6px" },
+            h("button", { class: verb === "push" ? "primary" : "danger", onclick: async () => {
+              try { const res = await jsend(`/api/hx/rules/${r.id}/${verb === "push" ? "push" : "remove"}`, { tenants: ch.value() }); out.replaceChildren(resultList(res.results)); refreshMine(); refreshLive(); } catch (e) { err(out, e); }
+            } }, verb === "push" ? "Push" : "Remove from controllers"), h("button", { class: "ghost", onclick: () => out.replaceChildren() }, "Cancel"))));
+        };
+        return h("tr", {},
+          h("td", { class: "small" }, when(r.created)),
+          h("td", {}, h("b", {}, r.name), r.description ? h("div", { class: "muted small" }, r.description) : null, r.source && r.source !== "editor" ? h("div", { class: "muted small" }, r.source) : null, out),
+          h("td", {}, r.category),
+          h("td", { class: "mono small" }, r.conditions.map((c) => h("div", {}, `${c.cls}: `, c.tests.map((t) => `${t.token} ${t.negate ? "not " : ""}${t.operator} ${t.value}`).join(" AND ")))),
+          h("td", {}, r.tenants.length ? r.tenants.map((x) => h("div", { class: "small", title: x.message || "" }, pill(x.state, x.state === "active" ? "ok" : "bad"), " ", x.tenant || x.tenant_id)) : h("span", { class: "muted" }, "none")),
+          h("td", { class: "muted" }, r.created_by),
+          h("td", { class: "num" }, can("analyst") ? h("div", { class: "frow", style: "justify-content:flex-end" },
+            h("button", { onclick: () => act("push") }, "Push to…"),
+            r.tenants.length ? h("button", { class: "ghost danger", onclick: () => act("remove") }, "Remove…") : null,
+            !r.tenants.some((x) => x.state === "active") ? h("button", { class: "ghost danger", onclick: async () => { if (!confirm("Forget this rule in Sungur?")) return; await api(`/api/hx/rules/${r.id}`, { method: "DELETE" }); refreshMine(); } }, "Forget") : null) : null));
+      })) : h("div", { class: "empty" }, "No rules created from Sungur yet."));
+  }
+
+  // ---- indicators on the controllers
+  const q = h("input", { type: "search", placeholder: "Search indicator names…", style: "width:260px" });
+  const vendor = h("input", { type: "checkbox" });
+  let timer;
+  q.oninput = () => { clearTimeout(timer); timer = setTimeout(refreshLive, 400); };
+  vendor.onchange = refreshLive;
+  async function refreshLive() {
+    live.replaceChildren(h("div", { class: "empty" }, h("span", { class: "spin" }), " loading indicators from the controllers…"));
+    const d = await api(`/api/hx/indicators?${new URLSearchParams({ tenant: hxTenant(), q: q.value, system: vendor.checked ? 1 : 0 })}`);
+    live.replaceChildren(
+      d.errors.length ? h("div", { class: "banner warn" }, d.errors.map((e) => h("div", {}, e))) : "",
+      d.indicators.length ? h("table", { class: "t" }, h("tr", {}, ["Tenant", "Category", "Indicator", "Platforms", "Conditions", "Alerted hosts", "Created by", ""].map((x) => h("th", {}, x))),
+        d.indicators.slice(0, 1000).map((i) => {
+          const more = h("div");
+          const showConds = async () => {
+            if (more.children.length) { more.replaceChildren(); return; }
+            try {
+              const c = await api(`/api/hx/indicators/${i.tenant_id}/${encodeURIComponent(i.category)}/${encodeURIComponent(i.uri_name)}`);
+              more.replaceChildren(h("div", { class: "mono small", style: "margin-top:6px" }, Object.entries(c.conditions).flatMap(([cls, rows]) => rows.map((x) => h("div", {}, `${cls}: `, (x.tests || []).map((t) => `${t.token} ${t.negate ? "not " : ""}${t.operator} ${t.value}`).join(" AND ")))) ));
+              if (!more.textContent) more.append(h("span", { class: "muted" }, "no conditions"));
+            } catch (e) { err(more, e); }
+          };
+          const copy = () => {
+            const ch = tenantChooser(sum.tenants, (t) => t.enabled && t.id !== i.tenant_id);
+            more.replaceChildren(h("div", { class: "card", style: "padding:8px;margin-top:6px" }, h("div", { class: "muted small" }, "Copy this indicator's conditions to other tenants (category Custom):"), ch.el,
+              h("div", { class: "frow", style: "margin-top:6px" }, h("button", { class: "primary", onclick: async () => {
+                try { const r = await jsend(`/api/hx/indicators/${i.tenant_id}/${encodeURIComponent(i.category)}/${encodeURIComponent(i.uri_name)}/copy`, { tenants: ch.value() }); more.replaceChildren(resultList(r.results)); refreshMine(); } catch (e) { err(more, e); }
+              } }, "Copy"), h("button", { class: "ghost", onclick: () => more.replaceChildren() }, "Cancel"))));
+          };
+          return h("tr", {},
+            h("td", {}, i.tenant), h("td", {}, i.category, i.system ? h("span", { class: "muted small" }, " (vendor)") : null),
+            h("td", {}, h("b", {}, i.name), i.sungur_rule ? h("span", { class: "muted small" }, " · from Sungur") : null, i.description ? h("div", { class: "muted small ellip", style: "max-width:420px" }, i.description) : null, more),
+            h("td", { class: "small" }, (i.platforms || []).join(", ")), h("td", { class: "num" }, fmt(i.conditions)),
+            h("td", { class: "num" }, h("b", { style: i.alerted_hosts ? "color:var(--bad)" : null }, fmt(i.alerted_hosts))),
+            h("td", { class: "muted small" }, i.created_by || ""),
+            h("td", { class: "num" }, h("div", { class: "frow", style: "justify-content:flex-end" },
+              h("button", { class: "ghost", onclick: showConds }, "Conditions"),
+              can("analyst") ? h("button", { onclick: copy }, "Copy to…") : null,
+              can("admin") && !i.system ? h("button", { class: "ghost danger", onclick: async () => {
+                if (!confirm(`Delete indicator "${i.name}" on ${i.tenant}? HX stops alerting on it.`)) return;
+                try { await api(`/api/hx/indicators/${i.tenant_id}/${encodeURIComponent(i.category)}/${encodeURIComponent(i.uri_name)}`, { method: "DELETE" }); refreshLive(); refreshMine(); } catch (e) { err(more, e); }
+              } }, "Delete") : null)));
+        })) : h("div", { class: "empty" }, "No indicators match."),
+      d.indicators.length > 1000 ? h("div", { class: "muted", style: "padding:8px" }, `Showing 1,000 of ${fmt(d.indicators.length)}; search to narrow down.`) : "");
+  }
+  main(h("div", { class: "page wide" }, editor,
+    h("div", { class: "card", style: "padding:0;margin-bottom:14px" }, h("div", { class: "lhead" }, h("b", {}, "Rules created from Sungur")), mine),
+    h("div", { class: "card", style: "padding:0" }, h("div", { class: "lhead frow" }, h("b", {}, "Indicators on the controllers"), h("div", { class: "spacer" }), q, h("label", {}, vendor, "include vendor indicators")), live)));
+  await tenantPicker(() => refreshLive());
+  await refreshMine();
+  refreshLive();
+}
+
+/* ---------------- enterprise searches (everything on the controllers) ---------------- */
+async function hxSearches() {
+  hxCrumbs("Enterprise searches");
+  const box = h("div"), msg = h("div");
+  const sum = await api("/api/hx/summary");
+  if (!sum.tenants.length) { main(h("div", { class: "page" }, emptyTenants())); return; }
+  const terms = (r) => r.query.length ? r.query.map((x) => `${x.field} ${x.operator} ${x.value}`).join(" · ") : r.input_type || r.displayname || "";
+  const running = (r) => /RUNNING|PENDING|STARTING/i.test(r.state || "");
+  async function act(r, verb) {
+    try {
+      if (verb === "stop") await jsend(`/api/hx/searches/${r.tenant_id}/${r.id}/stop`);
+      if (verb === "delete") { if (!confirm(`Delete search ${r.id} on ${r.tenant}? Its results are removed from the controller.`)) return; await api(`/api/hx/searches/${r.tenant_id}/${r.id}`, { method: "DELETE" }); }
+      if (verb === "rerun") { const n = await jsend(`/api/hx/searches/${r.tenant_id}/${r.id}/rerun`); flash(msg, `Started search ${n.id} on ${r.tenant}`); }
+      refresh();
+    } catch (e) { err(msg, e); }
+  }
+  async function refresh() {
+    const d = await api(`/api/hx/searches?tenant=${hxTenant()}`);
+    box.replaceChildren(
+      d.errors.length ? h("div", { class: "banner warn" }, d.errors.map((e) => h("div", {}, e))) : "",
+      d.searches.length ? h("table", { class: "t" }, h("tr", {}, ["Created", "Tenant", "ID", "Query", "Host set", "State", "Hosts", "Matched", "By", ""].map((x) => h("th", {}, x))),
+        d.searches.map((r) => h("tr", {},
+          h("td", { class: "small" }, when(r.created)), h("td", {}, r.tenant),
+          h("td", {}, h("a", { href: `#/hx/search/${r.tenant_id}/${r.id}` }, r.id)),
+          h("td", { class: "mono small ellip", style: "max-width:380px", title: terms(r) }, terms(r), r.sungur_sweep ? h("div", {}, h("a", { href: `#/hx/sweep/${r.sungur_sweep}` }, "Sungur sweep")) : null),
+          h("td", { class: "small" }, r.host_set || ""),
+          h("td", {}, pill(r.state || "?", running(r) ? "info" : STATE_CLS(r.state))),
+          h("td", { class: "num" }, fmt(r.hosts)),
+          h("td", { class: "num" }, h("b", { style: r.matched ? "color:var(--bad)" : null }, fmt(r.matched || 0))),
+          h("td", { class: "muted small" }, r.created_by || ""),
+          h("td", { class: "num" }, can("analyst") ? h("div", { class: "frow", style: "justify-content:flex-end" },
+            running(r) ? h("button", { onclick: () => act(r, "stop") }, "Stop") : h("button", { disabled: !r.query.length, title: r.query.length ? "Start the same search again" : "OpenIOC searches cannot be re-run here", onclick: () => act(r, "rerun") }, "Run again"),
+            h("button", { class: "ghost danger", onclick: () => act(r, "delete") }, "Delete")) : null))))
+        : h("div", { class: "empty" }, "No enterprise searches on the controllers."));
+  }
+  main(h("div", { class: "page wide" },
+    h("div", { class: "frow", style: "margin-bottom:10px" }, h("p", { class: "muted", style: "margin:0" }, "Every enterprise search on the controllers, including ones started in the HX console. Start a new one from IOC sweeps (one or more tenants at once)."), h("div", { class: "spacer" }),
+      can("analyst") ? h("a", { class: "btn primary", href: "#/hx/sweeps" }, "New search") : null),
+    msg, h("div", { class: "card", style: "padding:0" }, box)));
+  await tenantPicker(refresh);
+  await refresh();
+  setPoll(refresh, 15000);
+}
+async function hxSearch(tid, sid) {
+  hxCrumbs("Enterprise search");
+  const page = h("div", { class: "page wide" });
+  main(page);
+  async function refresh() {
+    const d = await api(`/api/hx/searches/${tid}/${sid}`);
+    const r = d.search;
+    crumbs(h("a", { href: "#/hx/searches" }, "Enterprise searches"), h("span", {}, "›"), h("b", {}, `${r.tenant} · ${r.id}`));
+    const rows = [];
+    d.results.forEach((e) => (e.results || []).forEach((x) => rows.push({ host: e.host || {}, type: x.type, data: x.data || {} })));
+    page.replaceChildren(
+      h("div", { class: "hosthead" }, h("h2", {}, `Search ${r.id}`), pill(r.state || "?", STATE_CLS(r.state)), h("span", { class: "muted" }, `${r.tenant} · ${r.host_set || ""} · by ${r.created_by || "?"} · ${when(r.created)}`)),
+      h("div", { class: "card", style: "margin-bottom:14px" }, h("h3", {}, "Query"), h("div", { class: "mono small" }, r.query.length ? r.query.map((x) => h("div", {}, `${x.field} ${x.operator} ${x.value}`)) : r.input_type || "OpenIOC")),
+      h("div", { class: "card", style: "padding:0;margin-bottom:14px" }, h("div", { class: "lhead" }, h("b", {}, `Matches (${fmt(rows.length)})`)),
+        rows.length ? h("table", { class: "t" }, h("tr", {}, ["Host", "Type", "Data"].map((x) => h("th", {}, x))),
+          rows.map((x) => h("tr", {}, h("td", {}, h("a", { href: `#/hx/host/${tid}/${x.host._id}` }, x.host.hostname || x.host._id)), h("td", {}, x.type), h("td", { class: "mono small wrap" }, JSON.stringify(x.data)))))
+          : h("div", { class: "empty" }, "No matches yet.")),
+      d.hosts.length ? h("div", { class: "card", style: "padding:0" }, h("div", { class: "lhead" }, h("b", {}, `Hosts (${fmt(d.hosts.length)})`)),
+        h("table", { class: "t" }, h("tr", {}, ["Host", "State", "Error"].map((x) => h("th", {}, x))),
+          d.hosts.slice(0, 500).map((x) => h("tr", {}, h("td", {}, (x.host || {}).hostname || (x.host || {})._id || ""), h("td", {}, x.state || x.result || ""), h("td", { class: "muted small" }, (x.errors || x.error) ? JSON.stringify(x.errors || x.error) : ""))))) : "");
+  }
+  await refresh();
+  setPoll(refresh, 15000);
 }

@@ -6,7 +6,9 @@ controller, and every tenant change, is written to the audit log.
 """
 import os
 import re
+import shutil
 import time
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -14,7 +16,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from . import auth, hxclient, hxstore
+from . import auth, hxclient, hxstore, store
 from .hxclient import HXError
 
 router = APIRouter(prefix="/api/hx")
@@ -385,6 +387,39 @@ def fetch_job(jid: str, request: Request):
     return {"ok": True}
 
 
+@router.post("/jobs/{jid}/case")
+def job_case(jid: str, request: Request):
+    """Parse a fetched triage package (.mans) as a Sungur case. The package is copied into the new
+    investigation, so removing the job later does not touch the case."""
+    user = need(request, "analyst")
+    j = hxstore.get_job(jid)
+    if not j or not j.get("local_path") or not Path(j["local_path"]).is_file():
+        raise HTTPException(404, "package not downloaded yet: Fetch it first")
+    if j["kind"] != "triage":
+        raise HTTPException(400, "only triage packages (.mans) can be opened as a case")
+    if j.get("case_id") and store.get_case(j["case_id"]):
+        return {"case": j["case_id"], "existing": True}
+    src = Path(j["local_path"])
+    if hxstore.HX_DIR.resolve() not in src.resolve().parents:
+        raise HTTPException(400, "bad path")
+    iid = store.new_investigation(f"{j.get('hostname') or j['agent_id']} HX triage", src.name)
+    dest = store.inv_dir(iid) / "original"
+    dest.mkdir(parents=True)
+    target = dest / src.name
+    try:
+        try:
+            os.link(src, target)
+        except OSError:
+            shutil.copy2(src, target)
+        cids = store.cases_for_evidence(iid, target, src.name)
+    except (ValueError, zipfile.BadZipFile) as e:
+        store.delete_investigation(iid)
+        raise HTTPException(400, str(e))
+    hxstore.update_job(jid, case_id=cids[0])
+    hxstore.audit(user, "hx.case", j["tenant_id"], j["hostname"], detail={"job": jid, "case": cids[0]})
+    return {"case": cids[0], "investigation": iid}
+
+
 @router.get("/jobs/{jid}/download")
 def download_job(jid: str, request: Request):
     j = hxstore.get_job(jid)
@@ -625,6 +660,422 @@ def sweep_delete(sid: str, request: Request):
 
 
 # ---------------- audit ----------------
+
+# ---------------- rules (HX indicators) ----------------
+
+CAT_RE = re.compile(r"^[A-Za-z0-9 _.-]{1,64}$")
+IOC_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
+IPV4_RE = re.compile(r"^(\d{1,3}\.){3}\d{1,3}(/\d{1,2})?$")
+MD5_RE = re.compile(r"^[a-fA-F0-9]{32}$")
+SYSTEM_CATEGORIES = {"fireeye", "mandiant", "trellix", "fireeye_cms", "mandiant_unrestricted", "fireeye-cms"}
+
+
+class RuleTest(BaseModel):
+    event: str
+    field: str
+    operator: str
+    value: str
+    negate: bool = False
+    preservecase: bool = False
+
+
+class RuleCondition(BaseModel):
+    cls: str = "execution"
+    tests: list[RuleTest]
+
+
+class RuleReq(BaseModel):
+    name: str
+    description: str = ""
+    category: str = "Custom"
+    platforms: list[str] = ["win"]
+    conditions: list[RuleCondition]
+    tenants: list[str]
+
+
+class TenantsReq(BaseModel):
+    tenants: list[str]
+
+
+def pick_tenants(ids):
+    """['*'] = every enabled tenant."""
+    if ids == ["*"]:
+        ts = hxstore.list_tenants(public=False, enabled_only=True)
+    else:
+        ts = [tenant_or_404(t) for t in dict.fromkeys(ids)]
+    if not ts:
+        raise HTTPException(400, "pick at least one tenant")
+    return ts
+
+
+def rule_conditions(req_conditions):
+    """Validate the editor's conditions and turn them into HX test lists (HXTool's format)."""
+    if not 1 <= len(req_conditions) <= 50:
+        raise HTTPException(400, "a rule needs 1 to 50 conditions")
+    out = []
+    for i, c in enumerate(req_conditions, 1):
+        if c.cls not in hxclient.CONDITION_CLASSES:
+            raise HTTPException(400, f"condition {i}: class must be presence or execution")
+        if not 1 <= len(c.tests) <= 20:
+            raise HTTPException(400, f"condition {i}: 1 to 20 tests")
+        if len({t.event for t in c.tests}) > 1:
+            raise HTTPException(400, f"condition {i}: all tests of one condition must use the same event type")
+        tests = []
+        for t in c.tests:
+            fields = dict(hxclient.RULE_FIELDS.get(t.event, []))
+            if t.field not in fields:
+                raise HTTPException(400, f"condition {i}: unknown field {t.event}/{t.field}")
+            typ = fields[t.field]
+            if t.operator not in hxclient.RULE_OPERATORS[typ]:
+                raise HTTPException(400, f"condition {i}: operator {t.operator} not allowed for {t.field}")
+            v = t.value.strip()
+            if not v or len(v) > 2000:
+                raise HTTPException(400, f"condition {i}: {t.field} needs a value (at most 2000 characters)")
+            if typ == "integer" and not v.isdigit():
+                raise HTTPException(400, f"condition {i}: {t.field} must be a number")
+            if typ == "ipv4" and not IPV4_RE.match(v):
+                raise HTTPException(400, f"condition {i}: {t.field} must be an IPv4 address")
+            if typ == "md5" and not MD5_RE.match(v):
+                raise HTTPException(400, f"condition {i}: {t.field} must be an MD5 hash")
+            if t.operator == "matches":
+                try:
+                    re.compile(v)
+                except re.error as e:
+                    raise HTTPException(400, f"condition {i}: bad regular expression: {e}")
+            test = {"token": f"{t.event}/{t.field}", "type": typ, "operator": t.operator, "value": v}
+            if t.negate:
+                test["negate"] = True
+            if t.preservecase:
+                test["preservecase"] = True
+            tests.append(test)
+        out.append({"cls": c.cls, "tests": tests})
+    return out
+
+
+def _push_rule(t, rule):
+    """Create the indicator and its conditions on one controller; remove it again if a condition is refused."""
+    s = hxclient.session(t)
+    d = hxclient.create_indicator(s, rule["category"], rule["name"], rule["description"], rule["platforms"],
+                                  create_text="Sungur")
+    ioc = d.get("uri_name") or d.get("_id")
+    if not ioc:
+        raise HXError(0, "controller did not return the new indicator id")
+    try:
+        for c in rule["conditions"]:
+            hxclient.add_condition(s, rule["category"], ioc, c["cls"], c["tests"])
+    except HXError as e:
+        try:
+            hxclient.delete_indicator(s, rule["category"], ioc)
+        except HXError:
+            pass
+        raise HXError(e.status, f"condition refused, indicator removed again: {e}")
+    return str(ioc)
+
+
+def push_rule(rid, tenants, user):
+    rule = hxstore.get_rule(rid)
+    done = {x["tenant_id"] for x in rule["tenants"] if x["state"] == "active"}
+
+    def one(t):
+        if t["id"] in done:
+            return t, "active", None, "already on this tenant"
+        try:
+            return t, "active", _push_rule(t, rule), ""
+        except HXError as e:
+            return t, "failed", None, str(e)
+    out = []
+    for t, state, ioc, msg in POOL.map(one, tenants):
+        if msg != "already on this tenant":
+            hxstore.set_rule_tenant(rid, t["id"], state, ioc, rule["category"], msg)
+            hxstore.audit(user, "hx.rule.push", t["id"], rule["name"], "ok" if state == "active" else "failed",
+                          {"rule": rid, "indicator": ioc, "category": rule["category"], "error": msg or None,
+                           "conditions": rule["conditions"]})
+        out.append({"tenant_id": t["id"], "tenant": t["name"], "state": state, "indicator": ioc, "message": msg})
+    return out
+
+
+@router.get("/rules/meta")
+def rules_meta():
+    return {"fields": {k: [{"name": n, "type": t} for n, t in v] for k, v in hxclient.RULE_FIELDS.items()},
+            "operators": hxclient.RULE_OPERATORS, "classes": list(hxclient.CONDITION_CLASSES),
+            "platforms": list(hxclient.RULE_PLATFORMS)}
+
+
+@router.get("/rules")
+def rules():
+    names = hxstore.tenant_names()
+    out = hxstore.list_rules()
+    for r in out:
+        for x in r["tenants"]:
+            x["tenant"] = names.get(x["tenant_id"])
+    return out
+
+
+@router.get("/rules/categories")
+def rule_categories(tenant: str = ""):
+    ts = pick_tenants([tenant] if tenant else ["*"])
+
+    def one(t):
+        try:
+            return t, hxclient.indicator_categories(hxclient.session(t)), ""
+        except HXError as e:
+            return t, [], str(e)
+    cats, errors = {}, []
+    for t, rows, err in POOL.map(one, ts):
+        if err:
+            errors.append(f"{t['name']}: {err}")
+        for c in rows:
+            key = c.get("uri_name") or c.get("name")
+            if not key:
+                continue
+            e = cats.setdefault(key, {"uri_name": key, "name": c.get("name") or key, "tenants": [],
+                                      "edit_policy": c.get("ui_edit_policy"),
+                                      "system": key.lower() in SYSTEM_CATEGORIES})
+            e["tenants"].append(t["id"])
+    return {"categories": sorted(cats.values(), key=lambda c: (c["system"], c["name"].lower())), "errors": errors}
+
+
+@router.post("/rules")
+def rule_create(req: RuleReq, request: Request):
+    user = need(request, "analyst")
+    name = req.name.strip()
+    if not 1 <= len(name) <= 200:
+        raise HTTPException(400, "give the rule a name (at most 200 characters)")
+    cat = req.category.strip() or "Custom"
+    if not CAT_RE.match(cat) or cat.lower() in SYSTEM_CATEGORIES:
+        raise HTTPException(400, "pick a custom category (vendor categories are read-only)")
+    plats = [p for p in dict.fromkeys(req.platforms) if p in hxclient.RULE_PLATFORMS]
+    if not plats:
+        raise HTTPException(400, "pick at least one platform")
+    conditions = rule_conditions(req.conditions)
+    tenants = pick_tenants(req.tenants)
+    rid = hxstore.new_rule(name, req.description.strip()[:2000], cat, plats, conditions, user, "editor")
+    return {"id": rid, "results": push_rule(rid, tenants, user)}
+
+
+@router.post("/rules/{rid}/push")
+def rule_push(rid: str, req: TenantsReq, request: Request):
+    user = need(request, "analyst")
+    if not hxstore.get_rule(rid):
+        raise HTTPException(404, "rule not found")
+    return {"results": push_rule(rid, pick_tenants(req.tenants), user)}
+
+
+@router.post("/rules/{rid}/remove")
+def rule_remove(rid: str, req: TenantsReq, request: Request):
+    """Delete the rule's indicator from the given tenants (['*'] = everywhere it is)."""
+    user = need(request, "analyst")
+    rule = hxstore.get_rule(rid)
+    if not rule:
+        raise HTTPException(404, "rule not found")
+    on = {x["tenant_id"]: x for x in rule["tenants"]}
+    ids = list(on) if req.tenants == ["*"] else [t for t in req.tenants if t in on]
+    out = []
+    for tid in ids:
+        x = on[tid]
+        t = hxstore.get_tenant(tid)
+        msg = ""
+        if t and x.get("ioc_id"):
+            try:
+                hxclient.delete_indicator(hxclient.session(t), x.get("category") or rule["category"], x["ioc_id"])
+            except HXError as e:
+                if e.status != 404:
+                    msg = str(e)
+        if msg:
+            hxstore.set_rule_tenant(rid, tid, x["state"], x.get("ioc_id"), x.get("category"), msg)
+        else:
+            hxstore.drop_rule_tenant(rid, tid)
+        hxstore.audit(user, "hx.rule.remove", tid, rule["name"], "failed" if msg else "ok",
+                      {"rule": rid, "indicator": x.get("ioc_id"), "error": msg or None})
+        out.append({"tenant_id": tid, "ok": not msg, "message": msg})
+    if not hxstore.get_rule(rid)["tenants"] and req.tenants == ["*"]:
+        hxstore.delete_rule(rid)
+    return {"results": out}
+
+
+@router.delete("/rules/{rid}")
+def rule_forget(rid: str, request: Request):
+    """Forget a rule in Sungur once it is on no tenant (or only failed there)."""
+    user = need(request, "analyst")
+    rule = hxstore.get_rule(rid)
+    if not rule:
+        raise HTTPException(404, "rule not found")
+    if any(x["state"] == "active" for x in rule["tenants"]):
+        raise HTTPException(409, "the rule is still active on a tenant: remove it there first")
+    hxstore.delete_rule(rid)
+    hxstore.audit(user, "hx.rule.forget", None, rule["name"], detail={"rule": rid})
+    return {"ok": True}
+
+
+@router.get("/indicators")
+def indicators(tenant: str = "", q: str = "", category: str = "", system: int = 0):
+    """Indicators on the controllers. Vendor categories are left out unless system=1 or a category is given."""
+    ts = pick_tenants([tenant] if tenant else ["*"])
+    if category and not CAT_RE.match(category):
+        raise HTTPException(400, "bad category")
+
+    def one(t):
+        try:
+            rows, total = hxclient.list_indicators(hxclient.session(t), category or None, q.strip() or None)
+            return t, rows, total, ""
+        except HXError as e:
+            return t, [], 0, str(e)
+    out, errors = [], []
+    for t, rows, total, err in POOL.map(one, ts):
+        if err:
+            errors.append(f"{t['name']}: {err}")
+        for i in rows:
+            cat = i.get("category") or {}
+            cname = cat.get("uri_name") or cat.get("name") or ""
+            if not system and not category and cname.lower() in SYSTEM_CATEGORIES:
+                continue
+            st = i.get("stats") or {}
+            ioc = i.get("uri_name") or i.get("_id")
+            out.append({"tenant_id": t["id"], "tenant": t["name"], "id": i.get("_id"), "uri_name": ioc,
+                        "name": i.get("display_name") or i.get("name"), "category": cname,
+                        "description": i.get("description"), "platforms": i.get("platforms"),
+                        "created_by": (i.get("create_actor") or {}).get("username") or i.get("create_text"),
+                        "active_since": i.get("active_since"), "conditions": st.get("active_conditions"),
+                        "alerted_hosts": st.get("alerted_agents"), "alerts": st.get("source_alerts"),
+                        "sungur_rule": hxstore.rule_by_ioc(t["id"], ioc),
+                        "system": cname.lower() in SYSTEM_CATEGORIES})
+    return {"indicators": out, "errors": errors}
+
+
+@router.get("/indicators/{tid}/{cat}/{ioc}")
+def indicator_detail(tid: str, cat: str, ioc: str):
+    if not CAT_RE.match(cat) or not IOC_RE.match(ioc):
+        raise HTTPException(400, "bad indicator")
+    t = tenant_or_404(tid)
+    s = hxclient.session(t)
+    return {"conditions": hx_call(hxclient.indicator_conditions, s, cat, ioc)}
+
+
+@router.post("/indicators/{tid}/{cat}/{ioc}/copy")
+def indicator_copy(tid: str, cat: str, ioc: str, req: TenantsReq, request: Request, name: str = "",
+                   target_category: str = "Custom"):
+    """Copy an indicator from one tenant to others: read its conditions and push them as a Sungur rule."""
+    user = need(request, "analyst")
+    if not CAT_RE.match(cat) or not IOC_RE.match(ioc) or not CAT_RE.match(target_category) \
+            or target_category.lower() in SYSTEM_CATEGORIES:
+        raise HTTPException(400, "bad indicator or target category")
+    t = tenant_or_404(tid)
+    s = hxclient.session(t)
+    conds = hx_call(hxclient.indicator_conditions, s, cat, ioc)
+    keep = ("token", "type", "operator", "value", "negate", "preservecase")
+    conditions = [{"cls": cls, "tests": [{k: x[k] for k in keep if k in x and x[k] not in (None, False)}
+                                         for x in (c.get("tests") or [])]}
+                  for cls, rows in conds.items() for c in rows if c.get("tests")]
+    if not conditions:
+        raise HTTPException(400, "the indicator has no conditions to copy")
+    info = next((i for i in indicators(tid, "", cat, 1)["indicators"] if str(i["uri_name"]) == ioc), {})
+    rid = hxstore.new_rule((name or info.get("name") or ioc)[:200], (info.get("description") or "")[:2000],
+                           target_category, info.get("platforms") or ["win"], conditions, user,
+                           f"copy of {t['name']} {cat}/{ioc}")
+    targets = [x for x in pick_tenants(req.tenants) if x["id"] != tid]
+    return {"id": rid, "results": push_rule(rid, targets, user)}
+
+
+@router.delete("/indicators/{tid}/{cat}/{ioc}")
+def indicator_delete(tid: str, cat: str, ioc: str, request: Request):
+    """Delete an indicator Sungur did not create (admin only; vendor categories are refused)."""
+    user = need(request, "admin")
+    if not CAT_RE.match(cat) or not IOC_RE.match(ioc) or cat.lower() in SYSTEM_CATEGORIES:
+        raise HTTPException(400, "vendor indicators cannot be deleted from Sungur")
+    t = tenant_or_404(tid)
+    hx_call(hxclient.delete_indicator, hxclient.session(t), cat, ioc)
+    rid = hxstore.rule_by_ioc(tid, ioc)
+    if rid:
+        hxstore.drop_rule_tenant(rid, tid)
+    hxstore.audit(user, "hx.indicator.delete", tid, f"{cat}/{ioc}")
+    return {"ok": True}
+
+
+# ---------------- enterprise searches on the controllers ----------------
+
+def _search_row(t, d, ours):
+    st = d.get("stats") or {}
+    hs = d.get("host_set") or {}
+    q = d.get("query") or []
+    return {"tenant_id": t["id"], "tenant": t["name"], "id": d.get("_id"), "state": d.get("state"),
+            "search_state": st.get("search_state"), "running_state": st.get("running_state"),
+            "hosts": st.get("hosts"), "skipped": st.get("skipped_hosts"),
+            "matched": (st.get("search_state") or {}).get("MATCHED") if isinstance(st.get("search_state"), dict) else None,
+            "host_set": hs.get("name") or hs.get("_id"), "host_set_id": hs.get("_id"),
+            "created_by": (d.get("create_actor") or {}).get("username"), "created": d.get("create_time"),
+            "updated": d.get("update_time"), "input_type": d.get("input_type"),
+            "query": q if isinstance(q, list) else [], "displayname": d.get("displayname") or d.get("name"),
+            "sungur_sweep": ours.get((t["id"], int(d["_id"]))) if str(d.get("_id", "")).isdigit() else None}
+
+
+@router.get("/searches")
+def searches(tenant: str = ""):
+    ts = pick_tenants([tenant] if tenant else ["*"])
+    ours = hxstore.sweep_search_ids()
+
+    def one(t):
+        try:
+            return t, hxclient.list_searches(hxclient.session(t)), ""
+        except HXError as e:
+            return t, [], str(e)
+    out, errors = [], []
+    for t, rows, err in POOL.map(one, ts):
+        if err:
+            errors.append(f"{t['name']}: {err}")
+        out += [_search_row(t, d, ours) for d in rows]
+    out.sort(key=lambda r: r.get("created") or "", reverse=True)
+    return {"searches": out, "errors": errors}
+
+
+@router.get("/searches/{tid}/{sid}")
+def search_detail(tid: str, sid: int):
+    t = tenant_or_404(tid)
+    s = hxclient.session(t)
+    d = hx_call(hxclient.search_info, s, sid)
+    hosts = []
+    try:
+        hosts = hxclient.search_hosts_state(s, sid)
+    except HXError:
+        pass
+    results = hx_call(hxclient.search_results, s, sid, 500)
+    return {"search": _search_row(t, d, hxstore.sweep_search_ids()), "hosts": hosts, "results": results}
+
+
+@router.post("/searches/{tid}/{sid}/stop")
+def search_stop(tid: str, sid: int, request: Request):
+    user = need(request, "analyst")
+    t = tenant_or_404(tid)
+    hx_call(hxclient.stop_search, hxclient.session(t), sid)
+    hxstore.audit(user, "hx.search.stop", tid, str(sid))
+    return {"ok": True}
+
+
+@router.delete("/searches/{tid}/{sid}")
+def search_delete(tid: str, sid: int, request: Request):
+    user = need(request, "analyst")
+    t = tenant_or_404(tid)
+    hx_call(hxclient.delete_search, hxclient.session(t), sid)
+    hxstore.audit(user, "hx.search.delete", tid, str(sid))
+    return {"ok": True}
+
+
+@router.post("/searches/{tid}/{sid}/rerun")
+def search_rerun(tid: str, sid: int, request: Request):
+    """Start the same search again (same query and host set). Only for searches built from simple fields."""
+    user = need(request, "analyst")
+    t = tenant_or_404(tid)
+    s = hxclient.session(t)
+    d = hx_call(hxclient.search_info, s, sid)
+    q = d.get("query")
+    hs = (d.get("host_set") or {}).get("_id")
+    if not isinstance(q, list) or not q or not hs:
+        raise HTTPException(400, "this search was not built from simple fields (OpenIOC searches cannot be re-run here)")
+    terms = [{k: x[k] for k in ("field", "operator", "value") if k in x} for x in q]
+    new = hx_call(hxclient.start_search, s, hs, terms)
+    hxstore.audit(user, "hx.search.rerun", tid, str(sid), detail={"new_search": new.get("_id"), "terms": terms,
+                                                                  "host_set": hs})
+    return {"id": new.get("_id")}
+
 
 @router.get("/audit")
 def audit_log(tenant: str = "", user: str = "", action: str = "", offset: int = 0, limit: int = 200):

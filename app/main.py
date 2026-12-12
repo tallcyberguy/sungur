@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import auth, hxapi, store
+from . import auth, dashboard, hxapi, store
 
 STATIC = Path(__file__).parent / "static"
 app = FastAPI(title="Sungur", docs_url=None, redoc_url=None)
@@ -23,6 +23,7 @@ app.middleware("http")(auth.middleware)  # every route needs a session except th
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 store.init()
 app.include_router(hxapi.router)
+app.include_router(dashboard.router)
 
 STATE_ORDER = ["not_uploaded", "missing_in_zip", "partial", "sparse", "empty", "complete"]
 
@@ -133,7 +134,7 @@ def case(cid: str):
 async def upload(request: Request, name: str):
     safe = re.sub(r"[^A-Za-z0-9._-]", "_", Path(name).name)
     if not safe.lower().endswith(store.EVIDENCE_SUFFIXES):
-        raise HTTPException(400, "only .zip, .7z or .evtx files")
+        raise HTTPException(400, "only .zip, .7z, .evtx or .mans files")
     # archive password in a header, URL-encoded: never in the URL, which the access log prints
     password = unquote(request.headers.get("x-archive-password", "")) or None
     iid = store.new_investigation(Path(safe).stem, safe)
