@@ -87,6 +87,29 @@ Splunk SOAR connector (Apache-2.0). It has been tested against a mock controller
 controllers (for example the file acquisition path, which differs between versions: Sungur tries both and remembers
 the one that works).
 
+## Timeline search and filters
+
+The Timeline tab filters the way Kibana Discover does:
+
+- Hover a value in the table (artifact or channel, time type, finding level, or any `·` part of a summary) and click **+** to
+  keep only rows with that value, or **−** to drop them. Selecting any text in the table offers the same as "contains".
+- Open a row: every column, and every key inside `event_data`, has **+** and **−** too.
+- Filters show as pills above the histogram. Click a pill to flip include/exclude, double-click to switch it off for a
+  moment, × to remove it.
+- The search box takes a small query language. Terms are ANDed:
+
+| You type | Matches |
+|---|---|
+| `powershell` or `"invoke webrequest"` | summary contains the word or phrase |
+| `-svchost` | summary does not contain it |
+| `channel:Security`, `type:"Link Time"`, `level:high`, `artifact:Amcache` | the built-in fields |
+| `eid:4624` or `event_identifier:4624` | any artifact column with that name |
+| `TargetUserName:adm*` | a key inside `event_data`; `*` is a wildcard |
+| `-eid:5156` | excludes that value |
+
+- Histogram: click a bar to zoom into it, or press and drag across bars to select any range (Esc cancels). **Zoom out**
+  steps back through earlier ranges; **All time** resets.
+
 ## SOC dashboard and TV mode
 
 **Operations → Dashboard** (`#/dashboard`) sums up every tenant on one page. Pick the period (7, 14, 30 or 90 days)

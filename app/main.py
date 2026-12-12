@@ -573,7 +573,103 @@ TL_HIDE_SUBS = FCONF.get("timeline", {}).get("hide_subs", [])
 SANE = "ts >= TIMESTAMP '1990-01-01' AND ts <= now()::TIMESTAMP + INTERVAL 2 DAY"
 
 
-def tl_where(start, end, q, groups, subs_off, mft, only_findings, min_level):
+# Field filters (Kibana-style include/exclude). Built-in fields live on the tl table itself; any other
+# name is a column of the artifact table behind each row, or a key inside a JSON column (event_data).
+TL_FIELDS = {"channel": "sub", "type": "descs", "group": "grp", "level": "flevel"}
+FIELD_ALIASES = {"eid": "event_identifier", "event_id": "event_identifier", "computer": "computer_name"}
+
+
+def _match(expr, v, contains=False):
+    v = str(v)
+    if contains:
+        return f"CAST({expr} AS VARCHAR) ILIKE ?", [f"%{v}%"]
+    if "*" in v:
+        return f"CAST({expr} AS VARCHAR) ILIKE ?", [v.replace("*", "%")]
+    return f"lower(CAST({expr} AS VARCHAR)) = lower(?)", [v]
+
+
+def _json_path(key):
+    return '$."' + str(key).replace('"', '\\"') + '"'
+
+
+def _field_cond(cur, flt, cache):
+    """Rows whose artifact row has column (or JSON key) = value. Restricted to one node when given."""
+    col = FIELD_ALIASES.get(str(flt.get("col", "")).lower(), str(flt.get("col", "")))
+    key = flt.get("key")
+    if "nodes" not in cache:
+        cache["nodes"] = [n for (n,) in cur.execute("SELECT DISTINCT node FROM tl").fetchall()]
+    nodes = [flt["node"]] if flt.get("node") else cache["nodes"]
+    ors, params = [], []
+    for n in nodes:
+        if n not in cache:
+            row = cur.execute('SELECT "table" FROM nodes WHERE id = ?', (n,)).fetchone()
+            cols = {"\0ts": set()}
+            if row and row[0]:
+                desc = cur.execute(f"DESCRIBE {qi(row[0])}").fetchall()
+                cols = {c[0].lower(): c[0] for c in desc}
+                cols["\0ts"] = {c[0] for c in desc if "TIMESTAMP" in c[1]}
+            cache[n] = (row[0] if row else None, cols)
+        table, cols = cache[n]
+        if not table:
+            continue
+        expr_p = []
+        if key and col.lower() in cols:
+            c = qi(cols[col.lower()])
+            expr, expr_p = f"(CASE WHEN json_valid({c}) THEN json_extract_string({c}, ?) END)", [_json_path(key)]
+        elif not key and col.lower() in cols:
+            expr = qi(cols[col.lower()])
+            if cols[col.lower()] in cols["\0ts"] and "*" not in str(flt.get("v", "")):
+                ors.append(f"(node = ? AND row_id IN (SELECT row_id FROM {qi(table)} WHERE {expr} = TRY_CAST(? AS TIMESTAMP)))")
+                params += [n, str(flt.get("v", "")).replace("T", " ").rstrip("Z")]
+                continue
+        elif not key and "event_data" in cols:  # typed name of an event_data key, e.g. TargetUserName:admin
+            c = qi(cols["event_data"])
+            expr, expr_p = f"(CASE WHEN json_valid({c}) THEN json_extract_string({c}, ?) END)", [_json_path(col)]
+        else:
+            continue
+        cond, p = _match(expr, flt.get("v", ""))
+        ors.append(f"(node = ? AND row_id IN (SELECT row_id FROM {qi(table)} WHERE {cond}))")
+        params += [n] + expr_p + p
+    return ("(" + " OR ".join(ors) + ")") if ors else "FALSE", params
+
+
+def filter_conds(cur, filters):
+    conds, params, cache = [], [], {}
+    for flt in filters:
+        f, v = flt.get("f"), flt.get("v", "")
+        if v is None or v == "":
+            continue
+        if f in ("text", "summary"):
+            cond, p = _match("summary", v, contains=True)
+        elif f == "artifact":
+            cond, p = "(lower(node) = lower(?) OR node IN (SELECT id FROM nodes WHERE lower(label) = lower(?)))", [v, v]
+            if "*" in str(v):
+                pat = str(v).replace("*", "%")
+                cond, p = "(node ILIKE ? OR node IN (SELECT id FROM nodes WHERE label ILIKE ?))", [pat, pat]
+        elif f in TL_FIELDS:
+            cond, p = _match(TL_FIELDS[f], v)
+        elif f == "field" and flt.get("col"):
+            cond, p = _field_cond(cur, flt, cache)
+        else:
+            continue
+        conds.append(f"(coalesce({cond}, FALSE) = FALSE)" if flt.get("neg") else cond)
+        params += p
+    return conds, params
+
+
+def parse_filters(text):
+    if not text:
+        return []
+    try:
+        data = json.loads(text)
+    except ValueError:
+        raise HTTPException(400, "filters must be a JSON list")
+    if not isinstance(data, list):
+        raise HTTPException(400, "filters must be a JSON list")
+    return [x for x in data if isinstance(x, dict)][:50]
+
+
+def tl_where(start, end, q, groups, subs_off, mft, only_findings, min_level, cur=None, filters=()):
     conds, params = [], []
     if not start and not end:
         conds.append(SANE)  # 1970 and far-future values are parser artifacts, not activity
@@ -598,12 +694,17 @@ def tl_where(start, end, q, groups, subs_off, mft, only_findings, min_level):
         ranks = LEVELS[:LEVELS.index(min_level) + 1] if min_level in LEVELS else LEVELS
         conds.append("flevel IN (" + ",".join("?" * len(ranks)) + ")")
         params += ranks
+    if filters:
+        fc, fp = filter_conds(cur, filters)
+        conds += fc
+        params += fp
     return ("WHERE " + " AND ".join(conds)) if conds else "", params
 
 
-def tl_args(start, end, q, groups, subs_off, mft, only_findings, min_level):
+def tl_args(start, end, q, groups, subs_off, mft, only_findings, min_level, cur=None, filters=""):
     subs = TL_HIDE_SUBS if subs_off == "default" else csv_list(subs_off)
-    return tl_where(start, end, q, csv_list(groups), subs, bool(mft), bool(only_findings), min_level)
+    return tl_where(start, end, q, csv_list(groups), subs, bool(mft), bool(only_findings), min_level,
+                    cur, parse_filters(filters))
 
 
 @app.get("/api/cases/{cid}/timeline/facets")
@@ -624,9 +725,9 @@ def timeline_facets(cid: str):
 @app.get("/api/cases/{cid}/timeline")
 def timeline(cid: str, start: str = "", end: str = "", q: str = "", groups: str = "", subs_off: str = "default",
              mft: int = 0, only_findings: int = 0, min_level: str = "low", offset: int = 0, limit: int = 200,
-             order: str = "asc"):
+             order: str = "asc", filters: str = ""):
     cur = need_db(cid)
-    where, params = tl_args(start, end, q, groups, subs_off, mft, only_findings, min_level)
+    where, params = tl_args(start, end, q, groups, subs_off, mft, only_findings, min_level, cur, filters)
     total = cur.execute(f"SELECT count(*) FROM tl {where}", params).fetchone()[0]
     limit = max(1, min(limit, 500))
     d = "DESC" if order == "desc" else "ASC"
@@ -645,9 +746,9 @@ def epoch_of(text):
 @app.get("/api/cases/{cid}/timeline/hist")
 def timeline_hist(cid: str, start: str = "", end: str = "", q: str = "", groups: str = "",
                   subs_off: str = "default", mft: int = 0, only_findings: int = 0, min_level: str = "low",
-                  bins: int = 120):
+                  bins: int = 120, filters: str = ""):
     cur = need_db(cid)
-    where, params = tl_args(start, end, q, groups, subs_off, mft, only_findings, min_level)
+    where, params = tl_args(start, end, q, groups, subs_off, mft, only_findings, min_level, cur, filters)
     where2 = (where + " AND " + SANE) if where else "WHERE " + SANE
     if start or end:
         lo, hi = cur.execute(f"SELECT epoch(min(ts)), epoch(max(ts)) FROM tl {where2}", params).fetchone()
