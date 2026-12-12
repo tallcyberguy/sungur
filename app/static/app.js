@@ -327,6 +327,9 @@ async function overviewView(cid) {
     i.findings ? h("div", { class: "card fcard", style: "margin-bottom:14px", onclick: () => (location.hash = `#/case/${cid}/findings`) },
       h("h3", {}, "Findings"), h("div", { class: "frow" }, LEVELS.map((l) => h("div", { class: "fk" }, lvl(l), h("b", {}, fmt((i.findings[l] || {}).visible || 0)))),
         h("span", { class: "muted" }, `${fmt((i.findings_linked || {}).total)} hits from Hayabusa, Chainsaw, own rules and reference lists · suppressed noise excluded`))) : null,
+    o.marks && o.marks.total ? h("div", { class: "card fcard", style: "margin-bottom:14px", onclick: () => (location.hash = `#/case/${cid}/findings`) },
+      h("h3", {}, "Analyst review"), h("div", { class: "frow" }, [["confirmed"], ["suspicious"], ["benign"]].map(([v]) => h("div", { class: "fk" }, vbadge(v), h("b", {}, fmt(o.marks.counts[v] || 0)))),
+        o.marks.tags.length ? h("span", { class: "muted" }, o.marks.tags.slice(0, 8).map(([t, n]) => `#${t} ${n}`).join("  ")) : null)) : null,
     i.connections ? h("div", { class: "card fcard", style: "margin-bottom:14px", onclick: () => (location.hash = `#/case/${cid}/connections`) },
       h("h3", {}, "Connections"), h("div", { class: "frow" },
         h("div", { class: "fk" }, h("b", {}, fmt(i.connections.endpoints)), h("span", { class: "muted small" }, "remote endpoints")),
@@ -378,7 +381,7 @@ async function overviewView(cid) {
 }
 function firstNodeOf(top, group) { const t = top.find((x) => x.group === group); return t && t.id; }
 function kpi(v, l, color) { return h("div", { class: "kpi" }, h("div", { class: "v", style: color ? `color:${color}` : null }, v), h("div", { class: "l" }, l)); }
-function kv(pairs) { return h("div", { class: "ekv" }, pairs.filter(([, v]) => v != null && v !== "").map(([k, v]) => [h("div", { class: "k" }, k), h("div", { class: "v" }, v)])); }
+function kv(pairs) { return h("div", { class: "kv" }, pairs.filter(([, v]) => v != null && v !== "").map(([k, v]) => [h("div", { class: "k" }, k), h("div", { class: "v" }, v)])); }
 
 /* ---------------- evidence ---------------- */
 let treeData = null;
@@ -502,20 +505,101 @@ function cell(v, type) {
 }
 
 let drawerData = null;
+/* ---------------- analyst verdicts, notes and tags ---------------- */
+const VERDICTS = [["suspicious", "Suspicious"], ["confirmed", "Confirmed"], ["benign", "Benign"]];
+const DECISIONS = [["", "Not reviewed"], ["benign", "Benign"], ["suspicious", "Suspicious"], ["confirmed", "Confirmed"]];
+const DEFAULT_LEVEL = { suspicious: "medium", confirmed: "high" };
+function vbadge(v) { return v ? h("span", { class: `vd vd-${v}` }, v) : null; }
+function tagChips(tags, onTag) {
+  return (tags || []).map((t) => h("span", { class: "tagc", title: onTag ? `Show rows tagged #${t}` : null,
+    onclick: onTag ? (e) => { e.stopPropagation(); onTag(t); } : null }, `#${t}`));
+}
+function markKey(node, rid) { return `${node}:${rid}`; }
+/* One analyst decision per row. Suspicious and Confirmed make it an analyst finding (title + level);
+   Benign hides the tool hits on this row; tags and a note go with any of them. */
+function markEditor(cid, node, rid, mark) {
+  const st = { verdict: (mark && mark.verdict) || "", note: (mark && mark.note) || "", tags: [...((mark && mark.tags) || [])],
+    title: (mark && mark.title) || "", level: (mark && mark.level) || "", titleTouched: false, levelTouched: false, noteOpen: !!(mark && mark.note) };
+  const when = (m) => `${m.by || ""} · ${new Date(m.at * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+  const status = h("span", { class: "muted small ad-status" }, mark ? when(mark) : "");
+  const seg = h("div", { class: "seg-ctl ad-seg" });
+  const findingRow = h("div", { class: "ad-finding" });
+  const extras = h("div", { class: "ad-extras" });
+  const noteBox = h("div");
+  let timer = null;
+  async function save() {
+    try {
+      const r = await api(`/api/cases/${cid}/marks`, { method: "PUT", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ node, row_id: rid, verdict: st.verdict, note: st.note, tags: st.tags, title: st.title, level: st.level }) });
+      const m = r.mark;
+      status.textContent = m ? `saved · ${when(m)}` : "cleared";
+      st.tags = m ? m.tags : [];
+      if (m && m.verdict in DEFAULT_LEVEL) { st.title = m.title; st.level = m.level; }
+      drawFinding(); drawExtras();
+      window.dispatchEvent(new CustomEvent("sungur:marked", { detail: { cid, key: markKey(node, rid), mark: m } }));
+    } catch (e) { status.textContent = `not saved: ${e.message || e}`; }
+  }
+  function setVerdict(v) {
+    if (v === st.verdict) return;
+    const wasFinding = st.verdict in DEFAULT_LEVEL, isFinding = v in DEFAULT_LEVEL;
+    if (wasFinding && !isFinding && st.titleTouched && !confirm("This removes the analyst finding and its edited title. Continue?")) return;
+    if (isFinding && (!st.levelTouched || !wasFinding)) st.level = DEFAULT_LEVEL[v];
+    if (!isFinding) { st.title = ""; st.level = ""; st.titleTouched = st.levelTouched = false; }
+    st.verdict = v;
+    drawSeg(); drawFinding(); save();
+  }
+  function drawSeg() {
+    seg.replaceChildren(...DECISIONS.map(([v, l]) => h("button", { class: `ad-b ad-${v || "none"} ${st.verdict === v ? "on" : ""}`, onclick: () => setVerdict(v) }, l)));
+  }
+  function drawFinding() {
+    if (!(st.verdict in DEFAULT_LEVEL)) {
+      findingRow.replaceChildren(st.verdict === "benign" ? h("span", { class: "muted small" }, "Tool findings on this row are hidden as false positives (other rows keep them).") : "");
+      return;
+    }
+    const title = h("input", { type: "text", class: "ad-title", value: st.title, placeholder: "Finding title",
+      oninput: (e) => { st.title = e.target.value; st.titleTouched = true; clearTimeout(timer); timer = setTimeout(save, 700); } });
+    const level = h("select", { class: "ad-level", onchange: (e) => { st.level = e.target.value; st.levelTouched = true; save(); } },
+      LEVELS.slice(0, 4).map((l) => h("option", { value: l, selected: l === st.level }, l)));
+    if (document.activeElement && document.activeElement.classList.contains("ad-title") && findingRow.contains(document.activeElement)) return;
+    findingRow.replaceChildren(h("span", { class: "muted small" }, "Finding"), title, level);
+  }
+  const tagIn = h("input", { type: "text", placeholder: "+ tag", class: "taginput",
+    onkeydown: (e) => {
+      if ((e.key === "Enter" || e.key === ",") && tagIn.value.trim()) { e.preventDefault(); st.tags.push(tagIn.value.trim()); tagIn.value = ""; drawExtras(); save(); }
+      else if (e.key === "Backspace" && !tagIn.value && st.tags.length) { st.tags.pop(); drawExtras(); save(); }
+    } });
+  const note = h("textarea", { class: "vnote", rows: 3, placeholder: "Why, and what to check next",
+    oninput: (e) => { st.note = e.target.value; clearTimeout(timer); status.textContent = "typing…"; timer = setTimeout(save, 700); } });
+  note.value = st.note;
+  function drawExtras() {
+    const focused = document.activeElement === tagIn;
+    extras.replaceChildren(...st.tags.map((t, i) => h("span", { class: "tagc" }, `#${t}`,
+      h("button", { class: "tagx", title: "Remove tag", onclick: () => { st.tags.splice(i, 1); drawExtras(); save(); } }, "×"))), tagIn,
+      h("span", { class: "spacer" }),
+      h("button", { class: "ghost small", onclick: () => { st.noteOpen = !st.noteOpen; drawExtras(); if (st.noteOpen) note.focus(); } },
+        st.note ? "✎ note (1)" : "✎ note"));
+    noteBox.replaceChildren(st.noteOpen ? note : "");
+    if (focused) tagIn.focus();
+  }
+  drawSeg(); drawFinding(); drawExtras();
+  return h("div", { class: "field adec" }, h("div", { class: "ad-head" }, h("span", { class: "ad-label" }, "Analyst"), seg), findingRow, extras, noteBox,
+    h("div", { class: "ad-foot" }, status),
+    mark && mark.lost ? h("div", { class: "banner warn small" }, "This row was not found again after the case was re-parsed.") : null);
+}
+
 async function openRow(cid, node, rid, label, extra, opts) {
   const onFilter = opts && opts.onFilter;
   const fx = (flt) => onFilter ? fxButtons((x) => { onFilter(x); }, { f: "field", node, ...flt }) : null;
   const d = await api(`/api/cases/${cid}/nodes/${encodeURIComponent(node)}/rows/${rid}`);
   drawerData = Object.fromEntries(d.fields);
   $("#drawerTitle").textContent = `${label || d.label || node} · row ${rid}`;
-  const head = [];
+  const head = [markEditor(cid, node, rid, d.mark)];
   if ((d.findings || []).length) {
     head.push(h("div", { class: "field" }, h("div", { class: "k" }, `Findings on this row (${d.findings.length})`),
       h("div", { class: "flist" }, d.findings.map((f) => h("div", {}, lvl(f.level), " ", h("span", { class: f.suppressed ? "muted" : "" }, f.title),
         h("span", { class: "muted" }, ` · ${f.source}`))))));
   }
   head.push(h("div", { class: "drawer-actions" },
-    h("button", { onclick: () => promoteRow(cid, node, rid) }, "★ Mark as finding"),
     node !== view.evNode ? h("button", { onclick: () => { location.hash = `#/case/${cid}/evidence/${node}`; } }, "Open artifact") : null,
     extra || null));
   $("#drawerBody").replaceChildren(...head, ...d.fields.filter(([k, v]) => k !== "row_id" && v != null && v !== "").map(([k, v]) => {
@@ -533,17 +617,14 @@ async function openRow(cid, node, rid, label, extra, opts) {
   }));
   $("#drawer").hidden = false;
 }
-async function promoteRow(cid, node, rid) {
-  const title = prompt("Finding title (what is suspicious about this row?)");
-  if (!title) return;
-  let level = (prompt("Level: critical, high, medium, low or info", "high") || "high").trim().toLowerCase();
-  if (!LEVELS.includes(level)) level = "high";
-  const note = prompt("Analyst note (optional)", "") || "";
-  await api(`/api/cases/${cid}/findings/promote`, { method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ node, row_id: rid, title, level, note }) });
-  alert("Saved. It is listed at the top of the Findings tab.");
-}
 $("#drawerClose").onclick = closeDrawer;
+window.addEventListener("sungur:marked", (e) => {  // hit tables outside the timeline: refresh the verdict cell in place
+  document.querySelectorAll(`table.g td.vcell[data-k="${CSS.escape(e.detail.key)}"]`).forEach((td) => {
+    if (td.closest("table.tl")) return;
+    const m = e.detail.mark || {};
+    td.replaceChildren(...[vbadge(m.verdict), ...tagChips(m.tags)].filter(Boolean));
+  });
+});
 $("#drawerCopy").onclick = () => navigator.clipboard && navigator.clipboard.writeText(JSON.stringify(drawerData, null, 2));
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDrawer(); });
 
@@ -663,9 +744,43 @@ async function findingsView(cid) {
   view = { name: "findings", cid };
   const st = fState[cid] || (fState[cid] = { levels: new Set(["critical", "high", "medium", "low"]), sources: new Set(), q: "", sup: false, open: null });
   const bar = h("div", { class: "fbar" });
-  const promoted = h("div");
+  const marksBox = h("div");
   const list = h("div", { class: "card", style: "padding:0" });
-  main(h("div", { class: "page wide" }, bar, promoted, list));
+  main(h("div", { class: "page wide" }, bar, marksBox, list));
+  st.mv = st.mv || ""; st.mt = st.mt || "";
+  async function loadMarks() {
+    const m = await api(`/api/cases/${cid}/marks`);
+    benignKeys.clear();
+    m.marks.forEach((x) => { if (x.verdict === "benign") benignKeys.add(markKey(x.node, x.row_id)); });
+    if (!m.total) { marksBox.replaceChildren(); return; }
+    const order = { confirmed: 0, suspicious: 1, benign: 3, "": 4 };
+    const shown = m.marks.filter((x) => (!st.mv || (st.mv === "note" ? !x.verdict : x.verdict === st.mv)) && (!st.mt || (x.tags || []).includes(st.mt)))
+      .sort((a, b) => (order[a.verdict || ""] - order[b.verdict || ""]) || (LEVELS.indexOf(a.level) - LEVELS.indexOf(b.level)) || String(a.ts || "").localeCompare(String(b.ts || "")));
+    const chip = (key, label, n, on, set) => h("span", { class: `chip ${on ? "on" : ""}`, onclick: set }, label, h("span", { class: "muted" }, ` ${fmt(n)}`));
+    marksBox.replaceChildren(h("div", { class: "card", style: "margin-bottom:12px" },
+      h("div", { class: "frow" }, h("h3", { style: "margin:0" }, `Analyst findings (${(m.counts.confirmed || 0) + (m.counts.suspicious || 0)})`),
+        h("span", { class: "muted small" }, `${fmt(m.total)} rows reviewed`), h("div", { class: "spacer" }),
+        h("a", { class: "btn ghost", href: `#/case/${cid}/timeline`, onclick: () => { const t = tState[cid]; if (t) { t.filters = [{ f: "verdict", v: "*", neg: false }]; } } }, "Open in timeline")),
+      h("div", { class: "chips" },
+        [["confirmed"], ["suspicious"], ["benign"]].map(([v]) => chip(v, vbadge(v), m.counts[v] || 0, st.mv === v, () => { st.mv = st.mv === v ? "" : v; loadMarks(); })),
+        m.counts.note_only ? chip("note", "note or tags only", m.counts.note_only, st.mv === "note", () => { st.mv = st.mv === "note" ? "" : "note"; loadMarks(); }) : null,
+        m.tags.map(([t, n]) => chip(t, `#${t}`, n, st.mt === t, () => { st.mt = st.mt === t ? "" : t; loadMarks(); }))),
+      h("table", { class: "t" }, shown.slice(0, 200).map((x) => h("tr", { class: `click ${x.lost ? "muted" : ""} ${x.verdict === "benign" ? "dim" : ""}`, onclick: () => openRow(cid, x.node, x.row_id, x.label) },
+        h("td", {}, vbadge(x.verdict)), h("td", {}, x.level ? lvl(x.level) : ""),
+        h("td", { class: "wrap" }, x.title ? h("b", {}, x.title) : null, h("div", { class: "muted small ellip" }, x.summary), x.note ? h("div", { class: "vnote-ro" }, x.note) : null),
+        h("td", { class: "muted" }, x.label), h("td", { class: "mono small" }, (x.ts || "").slice(0, 19)),
+        h("td", {}, tagChips(x.tags, (t) => { st.mt = t; loadMarks(); })), h("td", { class: "muted small" }, x.by || ""))))));
+  }
+  const benignKeys = new Set();
+  const onMarked = (e) => {
+    if (e.detail.cid === cid && document.body.contains(marksBox)) {
+      // a row cleared as benign (or no longer benign) changes which tool hits are hidden
+      const nowBenign = e.detail.mark && e.detail.mark.verdict === "benign";
+      if (nowBenign !== benignKeys.has(e.detail.key)) { nowBenign ? benignKeys.add(e.detail.key) : benignKeys.delete(e.detail.key); load(); }
+      loadMarks();
+    } else if (!document.body.contains(marksBox)) window.removeEventListener("sungur:marked", onMarked); };
+  window.addEventListener("sungur:marked", onMarked);
+  loadMarks();
   let timer = null;
   async function load() {
     const qs = new URLSearchParams({ levels: [...st.levels].join(","), sources: [...st.sources].join(","), q: st.q, suppressed: st.sup ? 1 : 0 });
@@ -684,11 +799,6 @@ async function findingsView(cid) {
         ["csv", "json"].map((f) => h("a", { class: "btn ghost", title: "Export the hits of the selected levels",
           href: `/api/cases/${cid}/export/findings?${new URLSearchParams({ format: f, levels: [...st.levels].join(","), suppressed: st.sup ? 1 : 0 })}` }, `Export ${f.toUpperCase()}`))));
     if (document.activeElement && document.activeElement.type === "search") { /* keep typing focus */ }
-    promoted.replaceChildren(d.promoted.length ? h("div", { class: "card", style: "margin-bottom:12px" }, h("h3", {}, `Analyst findings (${d.promoted.length})`),
-      h("table", { class: "t" }, d.promoted.map((p) => h("tr", { class: "click", onclick: () => openRow(cid, p.node, p.row_id, p.node_label) },
-        h("td", {}, lvl(p.level)), h("td", {}, h("b", {}, p.title), p.note ? h("div", { class: "muted" }, p.note) : null),
-        h("td", { class: "muted" }, p.node_label), h("td", { class: "mono" }, p.ts || ""), h("td", { class: "muted ellip" }, p.summary),
-        h("td", {}, h("button", { class: "ghost", onclick: async (e) => { e.stopPropagation(); if (!confirm("Remove this analyst finding?")) return; await api(`/api/cases/${cid}/findings/promote/${p.id}`, { method: "DELETE" }); load(); } }, "✕")))))) : "");
     const total = d.groups.reduce((a, g) => a + g.count, 0);
     list.replaceChildren(
       h("div", { class: "lhead" }, h("b", {}, `${fmt(d.groups.length)} rules`), h("span", { class: "muted" }, ` · ${fmt(total)} hits`)),
@@ -698,7 +808,8 @@ async function findingsView(cid) {
           const key = `${g.source}||${g.title}||${g.level}`;
           const tr = h("tr", { class: `${g.suppressed ? "supp" : ""} ${st.open === key ? "sel" : ""}`, onclick: () => { st.open = st.open === key ? null : key; load(); } },
             h("td", {}, lvl(g.level)),
-            h("td", { class: "wrap" }, h("div", {}, g.title), h("div", { class: "muted small" }, [g.mitre, g.author && `by ${g.author}`].filter(Boolean).join(" · "))),
+            h("td", { class: "wrap" }, h("div", {}, g.title, " ", Object.entries(g.verdicts || {}).map(([v, n]) => h("span", { class: `vd vd-${v}`, title: `${n} row(s) marked ${v}` }, `${n} ${v}`))),
+              h("div", { class: "muted small" }, [g.mitre, g.author && `by ${g.author}`].filter(Boolean).join(" · "))),
             h("td", { class: "muted" }, SRC_LABEL[g.source] || SRC_LABEL[g.source.split(":")[0]] || g.source),
             h("td", { class: "num" }, fmt(g.count)), h("td", { class: "num muted" }, fmt(g.rows)),
             h("td", { class: "ts" }, (g.first || "").slice(0, 19)), h("td", { class: "ts" }, (g.last || "").slice(0, 19)),
@@ -716,15 +827,17 @@ async function findingsView(cid) {
 
 async function hitsTable(cid, g, box, offset = 0) {
   const d = await api(`/api/cases/${cid}/findings/hits?${new URLSearchParams({ source: g.source, title: g.title, level: g.level, offset, limit: 50 })}`);
-  box.replaceChildren(
-    h("table", { class: "g" }, h("tr", {}, ["Time (UTC)", "Summary", "Evidence", ""].map((x) => h("th", {}, x))),
+  box.replaceChildren(...[
+    h("table", { class: "g" }, h("tr", {}, ["Time (UTC)", "Verdict", "Summary", "Evidence", ""].map((x) => h("th", {}, x))),
       d.rows.map((r) => h("tr", { onclick: (e) => { e.stopPropagation(); hitDrawer(cid, g, r); } },
-        h("td", { class: "ts" }, (r.ts || "").slice(0, 23)), h("td", { class: "wrap" }, r.summary),
+        h("td", { class: "ts" }, (r.ts || "").slice(0, 23)),
+        h("td", { class: "vcell", "data-k": r.node ? markKey(r.node, r.row_id) : "" }, vbadge(r.verdict), ...tagChips(r.tags)),
+        h("td", { class: "wrap" }, r.summary),
         h("td", { class: "muted" }, r.node ? `${r.node} #${r.row_id}` : "not linked"),
         h("td", {}, r.ts ? h("a", { href: `#/case/${cid}/timeline/${encodeURIComponent(r.ts)}`, onclick: (e) => e.stopPropagation() }, "timeline") : null)))),
     d.total > 50 ? h("div", { class: "pager" }, h("span", { class: "muted" }, `${fmt(offset + 1)}–${fmt(Math.min(offset + 50, d.total))} of ${fmt(d.total)}`),
       h("button", { disabled: offset === 0, onclick: (e) => { e.stopPropagation(); hitsTable(cid, g, box, offset - 50); } }, "‹ Prev"),
-      h("button", { disabled: offset + 50 >= d.total, onclick: (e) => { e.stopPropagation(); hitsTable(cid, g, box, offset + 50); } }, "Next ›")) : null);
+      h("button", { disabled: offset + 50 >= d.total, onclick: (e) => { e.stopPropagation(); hitsTable(cid, g, box, offset + 50); } }, "Next ›")) : null].filter(Boolean));
 }
 
 function hitDrawer(cid, g, r) {
@@ -734,7 +847,10 @@ function hitDrawer(cid, g, r) {
   try { det = JSON.stringify(JSON.parse(det), null, 2); } catch (e) { /* raw */ }
   const detBox = det ? h("div", { class: "field" }, h("div", { class: "k" }, "Tool output"), h("div", { class: "v" }, det)) : null;
   if (r.node) {
-    openRow(cid, r.node, r.row_id, null).then(() => $("#drawerBody").prepend(ruleBox, detBox || ""));
+    openRow(cid, r.node, r.row_id, null).then(() => {
+      const b = $("#drawerBody"), vf = b.querySelector(".adec");
+      b.prepend(...[vf, ruleBox, detBox].filter(Boolean));
+    });
   } else {
     drawerData = r;
     $("#drawerTitle").textContent = g.title;
@@ -749,7 +865,7 @@ function fmtTs(sec) { return new Date(sec * 1000).toISOString().slice(0, 19).rep
 
 /* Field filters, Kibana style: pills that include (+) or exclude (-) a value, plus a query bar that
    understands  word  "a phrase"  -word  field:value  -field:value  field:wild*card  */
-const TL_BUILTIN = ["artifact", "channel", "type", "group", "level", "summary"];
+const TL_BUILTIN = ["artifact", "channel", "type", "group", "level", "summary", "verdict", "tag"];
 function parseTlQuery(text) {
   const out = [];
   const re = /(-)?(?:([A-Za-z_][\w.]+):(?![\\/]))?(?:"([^"]*)"|(\S+))/g;
@@ -768,6 +884,7 @@ function parseTlQuery(text) {
 }
 function filterLabel(x) {
   if (x.f === "text") return ["text", x.v];
+  if (x.f === "verdict" && x.v === "*") return ["verdict", "any"];
   if (x.f === "field") return [x.key ? `${x.col}.${x.key}` : x.col, x.v];
   return [x.f, x.label || x.v];
 }
@@ -800,6 +917,18 @@ async function timelineView(cid, around) {
     mft: st.mft ? 1 : 0, only_findings: st.onlyF ? 1 : 0, min_level: st.minLevel, filters: JSON.stringify(allFilters()) });
   const refresh = () => { st.offset = 0; drawPills(); loadHist(); loadRows(); };
   const reload = () => { drawCtl(); refresh(); };
+  let rowMarkCell = null;
+  const onMarked = (e) => {
+    if (e.detail.cid !== cid || !document.body.contains(tableBox)) { window.removeEventListener("sungur:marked", onMarked); return; }
+    const td = tableBox.querySelector(`td.vcell[data-k="${CSS.escape(e.detail.key)}"]`);
+    if (!td || !rowMarkCell) return;
+    const m = e.detail.mark || {};
+    const [node, rid] = [e.detail.key.slice(0, e.detail.key.lastIndexOf(":")), e.detail.key.slice(e.detail.key.lastIndexOf(":") + 1)];
+    const lv = td.querySelector(".lv");
+    const flevel = lv ? ([...lv.classList].find((c) => c.startsWith("lv-")) || "").slice(3) : "";
+    td.replaceChildren(...rowMarkCell({ node, row_id: rid, flevel, verdict: m.verdict || "", tags: m.tags || [], note: !!m.note }).filter(Boolean));
+  };
+  window.addEventListener("sungur:marked", onMarked);
   const addFilter = (flt) => {
     const i = st.filters.findIndex((x) => sameFilter(x, flt));
     if (i >= 0) st.filters[i] = { ...st.filters[i], neg: flt.neg, off: false };
@@ -836,8 +965,10 @@ async function timelineView(cid, around) {
         (st.start || st.end) ? h("button", { class: "ghost", onclick: () => { st.zoom = []; setRange("", "", false); } }, "All time") : null,
         h("input", { type: "search", class: "tlq", value: st.q, style: "width:380px",
           placeholder: 'Search: powershell  -svchost  channel:Security  -eid:5156  TargetUserName:adm*',
-          title: 'word or "a phrase" searches summaries · field:value matches a field (wildcards with *) · a leading - excludes\nfields: artifact, channel, type, group, level, summary, eid, or any artifact column / event_data key',
+          title: 'word or "a phrase" searches summaries · field:value matches a field (wildcards with *) · a leading - excludes\nfields: artifact, channel, type, group, level, summary, verdict, tag, eid, or any artifact column / event_data key',
           oninput: (e) => { st.q = e.target.value; clearTimeout(timer); timer = setTimeout(refresh, 400); } }),
+        h("select", { title: "Add a verdict filter", onchange: (e) => { const v = e.target.value; e.target.value = ""; if (v) addFilter({ f: "verdict", v, neg: false }); } },
+          h("option", { value: "" }, "Verdict…"), h("option", { value: "*" }, "any verdict"), VERDICTS.map(([v, l]) => h("option", { value: v }, l))),
         h("label", { class: "muted" }, h("input", { type: "checkbox", checked: st.onlyF, onchange: (e) => { st.onlyF = e.target.checked; reload(); } }), " only rows with findings ≥ "),
         h("select", { onchange: (e) => { st.minLevel = e.target.value; if (st.onlyF) reload(); } }, LEVELS.map((l) => h("option", { value: l, selected: l === st.minLevel }, l))),
         h("label", { class: "muted" }, h("input", { type: "checkbox", checked: st.mft, onchange: (e) => { st.mft = e.target.checked; reload(); } }), ` $MFT file creations (${fmt(f.mft_rows)})`),
@@ -885,6 +1016,12 @@ async function timelineView(cid, around) {
   async function loadRows() {
     const d = await api(`/api/cases/${cid}/timeline?${params()}&offset=${st.offset}&limit=200&order=${st.order}`);
     const cellF = (content, flt, cls) => h("td", { class: `cf ${cls || ""}` }, content, fxButtons(addFilter, flt));
+    const markCell = (r) => [r.flevel ? h("span", {}, lvl(r.flevel)) : null,
+      r.verdict ? h("span", { class: "vclick", title: "Filter on this verdict", onclick: (e) => { e.stopPropagation(); addFilter({ f: "verdict", v: r.verdict, neg: false }); } }, vbadge(r.verdict)) : null,
+      r.note ? h("span", { class: "muted", title: "Has an analyst note" }, "✎") : null,
+      ...tagChips(r.tags, (t) => addFilter({ f: "tag", v: t, neg: false })),
+      r.flevel ? fxButtons(addFilter, { f: "level", v: r.flevel }) : null];
+    rowMarkCell = markCell;
     const summaryCell = (s) => {
       const parts = String(s || "").split(" · ");
       if (parts.length < 2) return h("td", { class: "wrap" }, s);
@@ -900,7 +1037,7 @@ async function timelineView(cid, around) {
             document.querySelectorAll("table.g tr.sel").forEach((x) => x.classList.remove("sel")); tr.classList.add("sel");
             openRow(cid, r.node, r.row_id, r.label, null, { onFilter: addFilter }); } },
             h("td", { class: "ts" }, (r.ts || "").slice(0, 23)),
-            r.flevel ? cellF(lvl(r.flevel), { f: "level", v: r.flevel }) : h("td", {}),
+            h("td", { class: "cf vcell", "data-k": markKey(r.node, r.row_id) }, ...markCell(r)),
             cellF(h("span", { class: "muted", title: r.sub ? `${r.label} · ${r.sub}` : r.label }, r.sub ? r.sub.replace(/^Microsoft-Windows-/, "") : r.label),
               r.sub ? { f: "channel", v: r.sub } : { f: "artifact", v: r.node, label: r.label }),
             cellF(h("span", { class: "muted small" }, r.desc), { f: "type", v: r.desc }),
@@ -1011,7 +1148,7 @@ async function connEndpoints(cid, st, s, body) {
 
 async function connEventsTable(cid, filt, cell, offset = 0) {
   const d = await api(`/api/cases/${cid}/connections/events?${new URLSearchParams({ ...filt, offset, limit: 50 })}`);
-  cell.replaceChildren(
+  cell.replaceChildren(...[
     h("table", { class: "g" }, h("tr", {}, ["Time (UTC)", "Dir", "Service", "Result", "Remote port", "Local", "Account", "Process", "Source", "Detail", ""].map((x) => h("th", {}, x))),
       d.rows.map((r) => h("tr", { onclick: (e) => { e.stopPropagation(); openRow(cid, r.evidence_node, r.evidence_row, null); } },
         h("td", { class: "ts" }, (r["Event Time"] || "").slice(0, 23)), h("td", {}, dirArrow(r.direction)), h("td", {}, r.service), h("td", {}, r.result),
@@ -1021,7 +1158,7 @@ async function connEventsTable(cid, filt, cell, offset = 0) {
         h("td", {}, r["Event Time"] ? h("a", { href: `#/case/${cid}/timeline/${encodeURIComponent(r["Event Time"])}`, onclick: (e) => e.stopPropagation() }, "timeline") : null)))),
     d.total > 50 ? h("div", { class: "pager" }, h("span", { class: "muted" }, `${fmt(offset + 1)}–${fmt(Math.min(offset + 50, d.total))} of ${fmt(d.total)}`),
       h("button", { disabled: offset === 0, onclick: (e) => { e.stopPropagation(); connEventsTable(cid, filt, cell, offset - 50); } }, "‹ Prev"),
-      h("button", { disabled: offset + 50 >= d.total, onclick: (e) => { e.stopPropagation(); connEventsTable(cid, filt, cell, offset + 50); } }, "Next ›")) : null);
+      h("button", { disabled: offset + 50 >= d.total, onclick: (e) => { e.stopPropagation(); connEventsTable(cid, filt, cell, offset + 50); } }, "Next ›")) : null].filter(Boolean));
 }
 
 async function connLogons(cid, st, body) {
