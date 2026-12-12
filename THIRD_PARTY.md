@@ -2,10 +2,16 @@
 
 Sungur's own source code is licensed under the GNU Affero General Public License v3.0 (see `LICENSE`).
 
-This repository contains no third-party code or rules. The `Dockerfile` downloads the tools and lists below
+This repository contains one third-party file, listed under "Bundled in this repository". The `Dockerfile` downloads the tools and lists below
 when the image is built, so a built `sungur` image contains them, each under its own licence. If you
 distribute a built image, you must meet each licence's terms (for example, offering the source of the
 AGPL, GPL and RPL components and keeping the DRL attribution).
+
+## Bundled in this repository
+
+| Component | Use in Sungur | Licence | Source |
+|---|---|---|---|
+| Cytoscape.js 3.35.1 (`app/static/vendor/cytoscape.min.js`, unmodified, licence header kept) | Network map in the Connections tab | MIT, Copyright (c) 2016-2026 The Cytoscape Consortium | https://github.com/cytoscape/cytoscape.js |
 
 ## Tools in the image
 

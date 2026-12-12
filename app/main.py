@@ -1038,6 +1038,100 @@ def conn_events(cid: str, remote: str = "", direction: str = "", service: str = 
     return {"total": total, "rows": [dict(zip(cols, [jv(v) for v in r])) for r in rows]}
 
 
+# Network map: the case host in the middle, every remote it talked to around it, one edge per direction and
+# service. Filters narrow the events first; nodes and edges are aggregated from what is left.
+GRAPH_FILTERS = {"services": "service", "directions": "direction", "results": "result", "scopes": "scope",
+                 "accounts": "account", "processes": "process"}
+
+
+def graph_where(start, end, q, noise, multi):
+    conds, params = [], []
+    if not noise:
+        conds.append("NOT noise")
+    if start:
+        conds.append('"Event Time" >= CAST(? AS TIMESTAMP)')
+        params.append(start)
+    if end:
+        conds.append('"Event Time" < CAST(? AS TIMESTAMP)')
+        params.append(end)
+    if q:
+        conds.append("concat_ws(' ', remote, remote_host, account, process, service, detail) ILIKE ?")
+        params.append(f"%{q}%")
+    for key, col in GRAPH_FILTERS.items():
+        vals = multi.get(key) or []
+        if vals:
+            conds.append(f"coalesce({col}, '') IN (" + ",".join("?" * len(vals)) + ")")
+            params += vals
+    return conds, params
+
+
+@app.get("/api/cases/{cid}/connections/graph")
+def conn_graph(cid: str, start: str = "", end: str = "", q: str = "", noise: int = 0, services: str = "",
+               directions: str = "", results: str = "", scopes: str = "", accounts: str = "", processes: str = "",
+               max_nodes: int = 150):
+    cur = need_db(cid)
+    if not has_table(cur, "conn_events"):
+        return {"available": False}
+    multi = {"services": csv_list(services), "directions": csv_list(directions), "results": csv_list(results),
+             "scopes": csv_list(scopes), "accounts": csv_list(accounts), "processes": csv_list(processes)}
+    conds, params = graph_where(start, end, q, bool(noise), multi)
+    where = ("WHERE " + " AND ".join(conds)) if conds else ""
+    gparams = list(params)
+    flag_join, flag_col = "", "0"
+    if has_table(cur, "findings"):
+        cte, p0 = findings_cte(cid)
+        flag_join = ("LEFT JOIN (" + cte + "SELECT DISTINCT node, row_id FROM fx WHERE NOT suppressed AND level IN "
+                     "('critical','high','medium')) fl ON fl.node = e.evidence_node AND fl.row_id = e.evidence_row")
+        flag_col = "count(fl.row_id)"
+        params = p0 + params
+    fail = "result IN ('failed', 'denied', 'blocked')"
+    max_nodes = max(10, min(max_nodes, 500))
+    nodes = cur.execute(f"""
+        SELECT remote, any_value(scope), count(*) AS n,
+               count(*) FILTER (WHERE direction = 'in'), count(*) FILTER (WHERE direction = 'out'),
+               count(*) FILTER (WHERE {fail}), {flag_col},
+               string_agg(DISTINCT remote_host, ', ') FILTER (WHERE remote_host IS NOT NULL AND remote_host <> remote),
+               list(DISTINCT service) FILTER (WHERE service IS NOT NULL),
+               list(DISTINCT account) FILTER (WHERE account IS NOT NULL),
+               list(DISTINCT process) FILTER (WHERE process IS NOT NULL),
+               list(DISTINCT remote_port) FILTER (WHERE remote_port IS NOT NULL),
+               min("Event Time"), max("Event Time")
+        FROM conn_events e {flag_join} {where} GROUP BY remote ORDER BY n DESC""", params).fetchall()
+    total_nodes = len(nodes)
+    nodes = nodes[:max_nodes]
+    keep = {r[0] for r in nodes}
+    edges = cur.execute(f"""
+        SELECT remote, direction, coalesce(service, '?'), count(*), count(*) FILTER (WHERE {fail}), {flag_col},
+               list(DISTINCT account) FILTER (WHERE account IS NOT NULL), min("Event Time"), max("Event Time")
+        FROM conn_events e {flag_join} {where} GROUP BY 1, 2, 3""", params).fetchall()
+    host = (info(cur).get("host") or {})
+    local_ips = [r[0] for r in cur.execute(f"SELECT local_ip FROM conn_events {where} {'AND' if where else 'WHERE'} "
+                                           f"local_ip IS NOT NULL AND local_ip NOT IN ('127.0.0.1', '::1', '0.0.0.0') "
+                                           f"GROUP BY 1 ORDER BY count(*) DESC LIMIT 6", gparams).fetchall()]
+
+    def cap(xs, n=25):
+        xs = [x for x in (xs or []) if x not in (None, "")]
+        return sorted(map(str, xs))[:n]
+    # facets over the whole case (noise setting kept) so every option stays visible
+    fconds, fparams = graph_where("", "", "", bool(noise), {})
+    fwhere = ("WHERE " + " AND ".join(fconds)) if fconds else ""
+    facets = {}
+    for key, col in GRAPH_FILTERS.items():
+        lim = 60 if key in ("accounts", "processes") else 40
+        facets[key] = [{"name": v, "count": c} for v, c in cur.execute(
+            f"SELECT coalesce({col}, ''), count(*) FROM conn_events {fwhere} GROUP BY 1 ORDER BY 2 DESC LIMIT {lim}",
+            fparams).fetchall()]
+    rng = cur.execute(f'SELECT min("Event Time"), max("Event Time") FROM conn_events {fwhere}', fparams).fetchone()
+    return {"available": True, "host": host.get("hostname") or "this host", "local_ips": local_ips,
+            "total_nodes": total_nodes, "events": sum(r[2] for r in nodes),
+            "nodes": [dict(id=r[0], scope=r[1], events=r[2], inbound=r[3], outbound=r[4], failed=r[5], flagged=r[6],
+                           names=r[7], services=cap(r[8]), accounts=cap(r[9]), processes=cap(r[10]),
+                           ports=cap(r[11], 15), first=jv(r[12]), last=jv(r[13])) for r in nodes],
+            "edges": [dict(remote=r[0], direction=r[1], service=r[2], events=r[3], failed=r[4], flagged=r[5],
+                           accounts=cap(r[6], 10), first=jv(r[7]), last=jv(r[8])) for r in edges if r[0] in keep],
+            "facets": facets, "first": jv(rng[0]), "last": jv(rng[1])}
+
+
 @app.get("/api/cases/{cid}/connections/logons")
 def conn_logons(cid: str, q: str = ""):
     cur = need_db(cid)

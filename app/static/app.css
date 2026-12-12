@@ -475,6 +475,30 @@ table.tl td.wrap, table.tl td.cf { overflow: visible; }
 .vnote-ro { font-size: 12px; color: var(--text); opacity: .85; margin-top: 2px; white-space: pre-wrap; }
 table.tl td.vcell { white-space: nowrap; }
 
+/* network map */
+.nm-wrap { display: grid; grid-template-columns: 1fr 320px; gap: 12px; align-items: start; }
+.nm-card { position: relative; padding: 0; overflow: hidden; }
+.nm-graph { height: max(520px, calc(100vh - 400px)); width: 100%;
+  background: radial-gradient(ellipse at center, color-mix(in srgb, var(--accent) 7%, transparent) 0%, transparent 65%); }
+.nm-info { padding: 6px 12px 0; border-top: 1px solid var(--line); }
+.nm-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 6px 12px 10px; }
+.nm-lg { display: inline-flex; align-items: center; gap: 5px; }
+.nm-lg i { width: 10px; height: 10px; border-radius: 50%; border: 2px solid; display: inline-block; }
+.nm-lg b { width: 18px; display: inline-block; }
+.nm-tip { position: absolute; z-index: 5; pointer-events: none; white-space: pre; max-width: 420px; overflow: hidden; font-size: 12px;
+  padding: 6px 9px; border-radius: 6px; background: var(--panel); border: 1px solid var(--line); box-shadow: 0 6px 18px rgba(0,0,0,.35); }
+.nm-side { position: sticky; top: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px;
+  max-height: calc(100vh - 120px); overflow: auto; }
+.nm-side h3 { margin: 0 0 6px; word-break: break-all; }
+.nm-k { color: var(--muted); font-size: 12px; margin: 10px 0 4px; }
+.nm-vals { display: flex; flex-wrap: wrap; gap: 2px; }
+.nm-vals .tagc { cursor: pointer; }
+.nm-row { display: flex; justify-content: space-between; gap: 8px; padding: 3px 4px; border-radius: 4px; cursor: pointer; font-size: 12.5px; }
+.nm-row:hover { background: var(--sel); }
+.nm-msearch { width: 100%; margin-bottom: 6px; }
+details.subs > summary.on { color: var(--text); border-color: var(--accent); }
+@media (max-width: 1100px) { .nm-wrap { grid-template-columns: 1fr; } .nm-side { position: static; max-height: none; } }
+
 /* analyst decision (drawer) */
 .adec { border: 1px solid var(--line); border-radius: 8px; padding: 10px; margin-bottom: 12px; background: var(--panel2); display: grid; gap: 8px; }
 .ad-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }

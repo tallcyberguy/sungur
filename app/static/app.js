@@ -237,7 +237,7 @@ async function caseView(cid, tab, node) {
   view = { name: tab, cid };
   if (tab === "findings") return findingsView(cid);
   if (tab === "timeline") return timelineView(cid, node);
-  if (tab === "connections") return connectionsView(cid, node || "endpoints");
+  if (tab === "connections") return connectionsView(cid, node || "map");
   if (tab === "health") return healthView(cid);
   if (tab === "log") return logView(cid);
   return overviewView(cid);
@@ -1089,11 +1089,12 @@ async function connectionsView(cid, sub) {
       kpi(fmt(s.endpoints), "Remote endpoints"), kpi(fmt(s.public), "Public addresses", s.public ? "var(--bad)" : null),
       kpi(fmt(s.inbound_logon_sources), "Sources with inbound logons"), kpi(fmt(s.failed_logon_sources), "Sources with failed logons", s.failed_logon_sources ? "var(--warn)" : null),
       kpi(fmt(s.public_processes), "Processes talking to public IPs")),
-    h("div", { class: "frow", style: "margin-bottom:10px" }, h("div", { class: "segs" }, seg("endpoints", "Endpoints"), seg("logons", "Logons & remote access"), seg("host", "Host network")),
+    h("div", { class: "frow", style: "margin-bottom:10px" }, h("div", { class: "segs" }, seg("map", "Map"), seg("endpoints", "Endpoints"), seg("logons", "Logons & remote access"), seg("host", "Host network")),
       h("span", { class: "muted" }, `${fmt(s.events)} connection events (${fmt(s.noise_events)} local noise) · ${(s.first || "").slice(0, 10)} → ${(s.last || "").slice(0, 10)}`)),
     body));
   if (sub === "logons") return connLogons(cid, st, body);
   if (sub === "host") return connHost(cid, body);
+  if (sub === "map") return connMap(cid, body);
   return connEndpoints(cid, st, s, body);
 }
 

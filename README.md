@@ -87,6 +87,21 @@ Splunk SOAR connector (Apache-2.0). It has been tested against a mock controller
 controllers (for example the file acquisition path, which differs between versions: Sungur tries both and remembers
 the one that works).
 
+## Network map
+
+Connections → **Map** draws the case host in the middle and every address it talked to around it: private
+addresses nearest, host names next, public addresses outside, the busiest of each nearest the host. Built from the
+same connection events as the Endpoints table (masstin, Sysmon 3/22, WFP 5156, BITS, WMI, UAL).
+
+- Node size is the number of events; a red ring means failed logons or connections; a glow means some of its
+  events sit on rows with medium or higher findings.
+- One link per direction and service, coloured by kind: remote access and logons, authentication, web, name
+  resolution, other. Red is failed, dashed is partly failed, dotted is local.
+- Filters: direction, scope, services, result, accounts, processes, free text, time range, local noise, how many
+  addresses to draw (the busiest first). **Rings** or **Force** layout, **Fit**, and **PNG** to save the map for a report.
+- Click an address or a link: who, how and when, with its services, accounts and processes (click one to filter on
+  it), **Show events** for the raw events and a jump to the Timeline.
+
 ## Analyst review: verdicts, findings, tags and notes
 
 Every evidence row can carry one analyst decision. Open a row (from Findings, the Timeline or an artifact) and the
@@ -238,7 +253,7 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/` and click **Import**.
 | `app/rules/` | Own SQL detection rules (YAML) |
 | `app/findings.yaml` | Level overrides, suppressions, list settings, hidden timeline channels |
 | `app/nodes.yaml` | Evidence tree: Plaso data_type to group/label/columns |
-| `app/static/` | UI (no external assets); `dash.js` is the dashboard, its SVG charts and TV mode |
+| `app/static/` | UI, no external assets or CDN; `dash.js` is the dashboard, its SVG charts and TV mode; `netmap.js` the network map; `vendor/` holds Cytoscape.js (see `THIRD_PARTY.md`) |
 
 ## Licence
 
