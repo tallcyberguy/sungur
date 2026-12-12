@@ -378,7 +378,7 @@ async function overviewView(cid) {
 }
 function firstNodeOf(top, group) { const t = top.find((x) => x.group === group); return t && t.id; }
 function kpi(v, l, color) { return h("div", { class: "kpi" }, h("div", { class: "v", style: color ? `color:${color}` : null }, v), h("div", { class: "l" }, l)); }
-function kv(pairs) { return h("div", { class: "kv" }, pairs.filter(([, v]) => v != null && v !== "").map(([k, v]) => [h("div", { class: "k" }, k), h("div", { class: "v" }, v)])); }
+function kv(pairs) { return h("div", { class: "ekv" }, pairs.filter(([, v]) => v != null && v !== "").map(([k, v]) => [h("div", { class: "k" }, k), h("div", { class: "v" }, v)])); }
 
 /* ---------------- evidence ---------------- */
 let treeData = null;
@@ -502,7 +502,9 @@ function cell(v, type) {
 }
 
 let drawerData = null;
-async function openRow(cid, node, rid, label, extra) {
+async function openRow(cid, node, rid, label, extra, opts) {
+  const onFilter = opts && opts.onFilter;
+  const fx = (flt) => onFilter ? fxButtons((x) => { onFilter(x); }, { f: "field", node, ...flt }) : null;
   const d = await api(`/api/cases/${cid}/nodes/${encodeURIComponent(node)}/rows/${rid}`);
   drawerData = Object.fromEntries(d.fields);
   $("#drawerTitle").textContent = `${label || d.label || node} · row ${rid}`;
@@ -517,9 +519,17 @@ async function openRow(cid, node, rid, label, extra) {
     node !== view.evNode ? h("button", { onclick: () => { location.hash = `#/case/${cid}/evidence/${node}`; } }, "Open artifact") : null,
     extra || null));
   $("#drawerBody").replaceChildren(...head, ...d.fields.filter(([k, v]) => k !== "row_id" && v != null && v !== "").map(([k, v]) => {
-    let s = String(v);
-    if (/^[[{]/.test(s)) { try { s = JSON.stringify(JSON.parse(s), null, 2); } catch (e) { /* keep raw */ } }
-    return h("div", { class: "field" }, h("div", { class: "k" }, k), h("div", { class: "v" }, s));
+    let s = String(v), obj = null;
+    if (/^[[{]/.test(s)) { try { obj = JSON.parse(s); s = JSON.stringify(obj, null, 2); } catch (e) { /* keep raw */ } }
+    if (onFilter && obj && !Array.isArray(obj) && typeof obj === "object") {  // one row per key, each filterable
+      return h("div", { class: "field" }, h("div", { class: "k" }, k),
+        h("div", { class: "ekv" }, Object.entries(obj).filter(([, x]) => x != null && x !== "").map(([kk, x]) => {
+          const xs = typeof x === "object" ? JSON.stringify(x) : String(x);
+          return h("div", { class: "ekr" }, h("span", { class: "ekk" }, kk), h("span", { class: "evv" }, xs),
+            typeof x === "object" ? null : fx({ col: k, key: kk, v: xs }));
+        })));
+    }
+    return h("div", { class: "field" }, h("div", { class: "k" }, k, s.length <= 500 ? fx({ col: k, v: s }) : null), h("div", { class: "v" }, s));
   }));
   $("#drawer").hidden = false;
 }
@@ -737,35 +747,97 @@ function hitDrawer(cid, g, r) {
 const tState = {};
 function fmtTs(sec) { return new Date(sec * 1000).toISOString().slice(0, 19).replace("T", " "); }
 
+/* Field filters, Kibana style: pills that include (+) or exclude (-) a value, plus a query bar that
+   understands  word  "a phrase"  -word  field:value  -field:value  field:wild*card  */
+const TL_BUILTIN = ["artifact", "channel", "type", "group", "level", "summary"];
+function parseTlQuery(text) {
+  const out = [];
+  const re = /(-)?(?:([A-Za-z_][\w.]+):(?![\\/]))?(?:"([^"]*)"|(\S+))/g;
+  let m;
+  while ((m = re.exec(text || ""))) {
+    const neg = !!m[1], field = m[2], v = m[3] != null ? m[3] : m[4];
+    if (!v) continue;
+    if (!field) out.push({ f: "text", v, neg });
+    else if (TL_BUILTIN.includes(field.toLowerCase())) out.push({ f: field.toLowerCase(), v, neg });
+    else {
+      const [col, ...key] = field.split(".");
+      out.push(key.length ? { f: "field", col, key: key.join("."), v, neg } : { f: "field", col, v, neg });
+    }
+  }
+  return out;
+}
+function filterLabel(x) {
+  if (x.f === "text") return ["text", x.v];
+  if (x.f === "field") return [x.key ? `${x.col}.${x.key}` : x.col, x.v];
+  return [x.f, x.label || x.v];
+}
+const sameFilter = (a, b) => a.f === b.f && a.v === b.v && (a.col || "") === (b.col || "") && (a.key || "") === (b.key || "") && (a.node || "") === (b.node || "");
+function fxButtons(add, flt) {
+  const b = (neg, sym, tip) => h("button", { class: "fxb", title: tip, onmousedown: (e) => e.stopPropagation(),
+    onclick: (e) => { e.stopPropagation(); add({ ...flt, neg }); } }, sym);
+  return h("span", { class: "fx" }, b(false, "+", "Filter for this value"), b(true, "−", "Filter out this value"));
+}
+
 async function timelineView(cid, around) {
   view = { name: "timeline", cid };
   const f = await api(`/api/cases/${cid}/timeline/facets`);
   if (!f.available) { main(h("div", { class: "page" }, h("div", { class: "banner warn" }, "No timeline yet: re-run detections from the Parser log tab."))); return; }
-  const st = tState[cid] || (tState[cid] = { start: "", end: "", q: "", groups: new Set(), subsOff: new Set(f.hide_subs), mft: false, onlyF: false, minLevel: "medium", offset: 0, order: "asc", focus: null });
+  const st = tState[cid] || (tState[cid] = { start: "", end: "", q: "", groups: new Set(), subsOff: new Set(f.hide_subs), mft: false, onlyF: false, minLevel: "medium", offset: 0, order: "asc", focus: null, filters: [], zoom: [] });
+  st.filters = st.filters || []; st.zoom = st.zoom || [];
   if (around) {
     const t = Date.parse(around.replace(" ", "T") + "Z") / 1000;
     if (!isNaN(t)) { st.start = fmtTs(t - 1800); st.end = fmtTs(t + 1800); st.offset = 0; st.focus = around.slice(0, 19); st.q = ""; st.onlyF = false; }
   }
   const ctl = h("div", { class: "fbar" });
+  const pills = h("div", { class: "pills" });
   const hist = h("div", { class: "hist" });
-  const histInfo = h("div", { class: "muted small" });
+  const histInfo = h("div", { class: "hinfo muted small" });
   const tableBox = h("div", { class: "card", style: "padding:0" });
-  main(h("div", { class: "page wide" }, ctl, h("div", { class: "card", style: "margin-bottom:12px" }, hist, histInfo), tableBox));
+  main(h("div", { class: "page wide" }, ctl, pills, h("div", { class: "card", style: "margin-bottom:12px" }, hist, histInfo), tableBox));
   let timer = null;
-  const params = () => new URLSearchParams({ start: st.start, end: st.end, q: st.q, groups: [...st.groups].join(","), subs_off: [...st.subsOff].join(",") || "none",
-    mft: st.mft ? 1 : 0, only_findings: st.onlyF ? 1 : 0, min_level: st.minLevel });
-  const reload = () => { st.offset = 0; drawCtl(); loadHist(); loadRows(); };
+  const allFilters = () => [...st.filters.filter((x) => !x.off), ...parseTlQuery(st.q)].map(({ label, off, ...x }) => x);
+  const params = () => new URLSearchParams({ start: st.start, end: st.end, groups: [...st.groups].join(","), subs_off: [...st.subsOff].join(",") || "none",
+    mft: st.mft ? 1 : 0, only_findings: st.onlyF ? 1 : 0, min_level: st.minLevel, filters: JSON.stringify(allFilters()) });
+  const refresh = () => { st.offset = 0; drawPills(); loadHist(); loadRows(); };
+  const reload = () => { drawCtl(); refresh(); };
+  const addFilter = (flt) => {
+    const i = st.filters.findIndex((x) => sameFilter(x, flt));
+    if (i >= 0) st.filters[i] = { ...st.filters[i], neg: flt.neg, off: false };
+    else st.filters.push(flt);
+    refresh();
+  };
+  const setRange = (a, b, push = true) => {
+    if (push) st.zoom.push([st.start, st.end]);
+    st.start = a; st.end = b; st.focus = null; reload();
+  };
+  function drawPills() {
+    const typed = parseTlQuery(st.q);
+    if (!st.filters.length && !typed.length) { pills.replaceChildren(); return; }
+    pills.replaceChildren(...[
+      ...st.filters.map((x, i) => {
+        const [k, v] = filterLabel(x);
+        return h("span", { class: `pill ${x.neg ? "neg" : ""} ${x.off ? "off" : ""}`, title: "Click: include/exclude · double-click: enable/disable" },
+          h("span", { class: "pk", onclick: () => { x.neg = !x.neg; refresh(); }, ondblclick: () => { x.off = !x.off; refresh(); } },
+            x.neg ? "NOT " : "", `${k}: `, h("b", {}, v)),
+          h("button", { class: "px", title: "Remove", onclick: () => { st.filters.splice(i, 1); refresh(); } }, "×"));
+      }),
+      typed.length ? h("span", { class: "muted small" }, "query: ", typed.map((x) => { const [k, v] = filterLabel(x); return `${x.neg ? "NOT " : ""}${k === "text" ? "" : k + ":"}${v}`; }).join(" AND ")) : null,
+      st.filters.length ? h("button", { class: "ghost small", onclick: () => { st.filters = []; refresh(); } }, "Clear filters") : null].filter(Boolean));
+  }
   function drawCtl() {
     const inp = (k, ph) => h("input", { type: "text", class: "mono", placeholder: ph, value: st[k], style: "width:170px",
-      onchange: (e) => { st[k] = e.target.value.trim(); reload(); } });
+      onchange: (e) => { st[k] = e.target.value.trim(); st.zoom = []; reload(); } });
     const subsBox = h("details", { class: "subs" }, h("summary", {}, `Channels (${st.subsOff.size} hidden)`),
       h("div", { class: "subslist" }, f.subs.map((s) => h("label", {}, h("input", { type: "checkbox", checked: !st.subsOff.has(s.name),
         onchange: (e) => { e.target.checked ? st.subsOff.delete(s.name) : st.subsOff.add(s.name); reload(); } }), ` ${s.name} `, h("span", { class: "muted" }, fmt(s.count))))));
     ctl.replaceChildren(
       h("div", { class: "frow" }, inp("start", "from (UTC)"), h("span", { class: "muted" }, "→"), inp("end", "to (UTC)"),
-        (st.start || st.end) ? h("button", { class: "ghost", onclick: () => { st.start = st.end = ""; st.focus = null; reload(); } }, "All time") : null,
-        h("input", { type: "search", placeholder: "Search summaries…", value: st.q, style: "width:260px",
-          oninput: (e) => { st.q = e.target.value; clearTimeout(timer); timer = setTimeout(() => { st.offset = 0; loadHist(); loadRows(); }, 350); } }),
+        st.zoom.length ? h("button", { class: "ghost", title: "Back to the previous range", onclick: () => { const [a, b] = st.zoom.pop(); setRange(a, b, false); } }, "⤺ Zoom out") : null,
+        (st.start || st.end) ? h("button", { class: "ghost", onclick: () => { st.zoom = []; setRange("", "", false); } }, "All time") : null,
+        h("input", { type: "search", class: "tlq", value: st.q, style: "width:380px",
+          placeholder: 'Search: powershell  -svchost  channel:Security  -eid:5156  TargetUserName:adm*',
+          title: 'word or "a phrase" searches summaries · field:value matches a field (wildcards with *) · a leading - excludes\nfields: artifact, channel, type, group, level, summary, eid, or any artifact column / event_data key',
+          oninput: (e) => { st.q = e.target.value; clearTimeout(timer); timer = setTimeout(refresh, 400); } }),
         h("label", { class: "muted" }, h("input", { type: "checkbox", checked: st.onlyF, onchange: (e) => { st.onlyF = e.target.checked; reload(); } }), " only rows with findings ≥ "),
         h("select", { onchange: (e) => { st.minLevel = e.target.value; if (st.onlyF) reload(); } }, LEVELS.map((l) => h("option", { value: l, selected: l === st.minLevel }, l))),
         h("label", { class: "muted" }, h("input", { type: "checkbox", checked: st.mft, onchange: (e) => { st.mft = e.target.checked; reload(); } }), ` $MFT file creations (${fmt(f.mft_rows)})`),
@@ -777,25 +849,62 @@ async function timelineView(cid, around) {
     const d = await api(`/api/cases/${cid}/timeline/hist?${params()}&bins=150`);
     if (!d.bins.length) { hist.replaceChildren(); histInfo.textContent = "No events."; return; }
     const max = Math.max(1, ...d.bins.map((b) => b[0]));
-    hist.replaceChildren(...d.bins.map((b, i) => {
-      const a = d.start + i * d.width;
-      return h("div", { class: "hb", title: `${fmtTs(a)} → ${fmtTs(a + d.width)}\n${fmt(b[0])} events${b[1] ? `, ${fmt(b[1])} with findings` : ""}\nclick to zoom`,
-        onclick: () => { st.start = fmtTs(a); st.end = fmtTs(a + d.width + 1); st.focus = null; reload(); } },
-        h("div", { class: "hbar", style: `height:${b[0] ? Math.max(3, (100 * Math.log1p(b[0])) / Math.log1p(max)) : 0}%` }),
-        b[1] ? h("div", { class: "hflag" }) : null);
-    }));
-    histInfo.textContent = `${fmtTs(d.start)} → ${fmtTs(d.start + d.width * d.bins.length)} UTC · log scale · red marks = medium+ findings · click a bar to zoom`;
+    const n = d.bins.length, edge = (i) => d.start + i * d.width;
+    const sel = h("div", { class: "hsel", hidden: true });
+    const bars = d.bins.map((b, i) => h("div", { class: "hb", title: `${fmtTs(edge(i))} → ${fmtTs(edge(i + 1))}\n${fmt(b[0])} events${b[1] ? `, ${fmt(b[1])} with findings` : ""}\nclick to zoom · drag to select a range` },
+      h("div", { class: "hbar", style: `height:${b[0] ? Math.max(3, (100 * Math.log1p(b[0])) / Math.log1p(max)) : 0}%` }),
+      b[1] ? h("div", { class: "hflag" }) : null));
+    hist.replaceChildren(...bars, sel);
+    const info = `${fmtTs(d.start)} → ${fmtTs(edge(n))} UTC · log scale · red marks = medium+ findings · click a bar to zoom, or drag across bars to select a range`;
+    histInfo.textContent = info;
+    const binAt = (x) => { const r = hist.getBoundingClientRect(); return Math.min(n - 1, Math.max(0, Math.floor(((x - r.left) / r.width) * n))); };
+    let a = null, b = null;
+    const paint = () => {
+      const lo = Math.min(a, b), hi = Math.max(a, b);
+      sel.hidden = false;
+      sel.style.left = `${(100 * lo) / n}%`; sel.style.width = `${(100 * (hi - lo + 1)) / n}%`;
+      const cnt = d.bins.slice(lo, hi + 1).reduce((s, x) => s + x[0], 0);
+      histInfo.textContent = `Selecting ${fmtTs(edge(lo))} → ${fmtTs(edge(hi + 1))} UTC · ${fmt(cnt)} events · release to zoom, Esc to cancel`;
+    };
+    const cancel = () => { a = b = null; sel.hidden = true; histInfo.textContent = info; document.removeEventListener("keydown", onKey); };
+    const onKey = (e) => { if (e.key === "Escape") cancel(); };
+    hist.onpointerdown = (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault(); hist.setPointerCapture(e.pointerId);
+      a = b = binAt(e.clientX); paint(); document.addEventListener("keydown", onKey);
+    };
+    hist.onpointermove = (e) => { if (a == null) return; const nb = binAt(e.clientX); if (nb !== b) { b = nb; paint(); } };
+    hist.onpointerup = () => {
+      if (a == null) return;
+      const lo = Math.min(a, b), hi = Math.max(a, b);
+      cancel();
+      setRange(fmtTs(edge(lo)), fmtTs(edge(hi + 1) + 1));
+    };
+    hist.onpointercancel = cancel;
   }
   async function loadRows() {
     const d = await api(`/api/cases/${cid}/timeline?${params()}&offset=${st.offset}&limit=200&order=${st.order}`);
+    const cellF = (content, flt, cls) => h("td", { class: `cf ${cls || ""}` }, content, fxButtons(addFilter, flt));
+    const summaryCell = (s) => {
+      const parts = String(s || "").split(" · ");
+      if (parts.length < 2) return h("td", { class: "wrap" }, s);
+      return h("td", { class: "wrap" }, parts.map((p, i) => h("span", { class: "sgm" }, i ? h("span", { class: "muted" }, " · ") : null, h("span", { class: "sgv" }, p),
+        p.trim() ? fxButtons(addFilter, { f: "summary", v: p.trim() }) : null)));
+    };
     tableBox.replaceChildren(
       h("table", { class: "g tl" }, h("tr", {}, h("th", { onclick: () => { st.order = st.order === "asc" ? "desc" : "asc"; st.offset = 0; loadRows(); } }, "Time (UTC) ", h("span", { class: "arr" }, st.order === "asc" ? "▲" : "▼")),
         ["", "Artifact", "Time type", "Summary"].map((x) => h("th", {}, x))),
         d.rows.map((r) => {
-          const tr = h("tr", { onclick: () => { document.querySelectorAll("table.g tr.sel").forEach((x) => x.classList.remove("sel")); tr.classList.add("sel"); openRow(cid, r.node, r.row_id, r.label); } },
-            h("td", { class: "ts" }, (r.ts || "").slice(0, 23)), h("td", {}, r.flevel ? lvl(r.flevel) : ""),
-            h("td", { class: "muted", title: r.sub ? `${r.label} · ${r.sub}` : r.label }, r.sub ? r.sub.replace(/^Microsoft-Windows-/, "") : r.label),
-            h("td", { class: "muted small" }, r.desc), h("td", { class: "wrap" }, r.summary));
+          const tr = h("tr", { onclick: () => {
+            if (String(window.getSelection() || "").trim()) return;  // selecting text is not a click
+            document.querySelectorAll("table.g tr.sel").forEach((x) => x.classList.remove("sel")); tr.classList.add("sel");
+            openRow(cid, r.node, r.row_id, r.label, null, { onFilter: addFilter }); } },
+            h("td", { class: "ts" }, (r.ts || "").slice(0, 23)),
+            r.flevel ? cellF(lvl(r.flevel), { f: "level", v: r.flevel }) : h("td", {}),
+            cellF(h("span", { class: "muted", title: r.sub ? `${r.label} · ${r.sub}` : r.label }, r.sub ? r.sub.replace(/^Microsoft-Windows-/, "") : r.label),
+              r.sub ? { f: "channel", v: r.sub } : { f: "artifact", v: r.node, label: r.label }),
+            cellF(h("span", { class: "muted small" }, r.desc), { f: "type", v: r.desc }),
+            summaryCell(r.summary));
           return tr;
         })),
       h("div", { class: "pager" }, h("span", { class: "muted" }, d.total ? `${fmt(st.offset + 1)}–${fmt(Math.min(st.offset + 200, d.total))} of ${fmt(d.total)}` : "0 events"),
@@ -807,7 +916,21 @@ async function timelineView(cid, around) {
       if (fr) { fr.classList.add("focus"); fr.scrollIntoView({ block: "center" }); }
     }
   }
-  drawCtl();
+  // select any text in the table: a small popover offers include / exclude as a summary filter
+  const pop = h("div", { class: "selpop", hidden: true });
+  document.body.append(pop);
+  tableBox.addEventListener("mouseup", () => setTimeout(() => {
+    const s = window.getSelection(), t = String(s || "").trim();
+    if (!t || t.length > 300 || !s.rangeCount || !tableBox.contains(s.anchorNode)) { pop.hidden = true; return; }
+    const rc = s.getRangeAt(0).getBoundingClientRect();
+    const go = (neg) => { pop.hidden = true; s.removeAllRanges(); addFilter({ f: "summary", v: t, neg }); };
+    pop.replaceChildren(h("button", { onclick: () => go(false) }, "+ contains"), h("button", { onclick: () => go(true) }, "− not contains"));
+    pop.style.left = `${rc.left + window.scrollX}px`; pop.style.top = `${rc.bottom + window.scrollY + 6}px`; pop.hidden = false;
+  }, 0));
+  document.addEventListener("mousedown", (e) => { if (!pop.contains(e.target)) pop.hidden = true; });
+  const obs = new MutationObserver(() => { if (!document.body.contains(tableBox)) { pop.remove(); obs.disconnect(); } });
+  obs.observe(document.body, { childList: true, subtree: true });
+  drawCtl(); drawPills();
   await Promise.all([loadHist(), loadRows()]);
 }
 
