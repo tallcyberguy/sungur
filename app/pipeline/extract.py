@@ -53,6 +53,9 @@ def run(ctx):
     if getattr(ctx, "format", "velociraptor") == "kape":
         from . import kape_source
         return kape_source.extract(ctx)
+    if getattr(ctx, "format", "velociraptor") == "mans":
+        from . import mans_source
+        return mans_source.extract(ctx)
     pre = ctx.prefix
     stats = {"files": 0, "sparse_rebuilt": 0, "ntfs": 0, "excluded": 0, "skipped": 0,
              "results": 0, "bytes": 0}

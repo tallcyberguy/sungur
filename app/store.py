@@ -108,7 +108,7 @@ def host_label(host_dir: str) -> str:
 
 EVTX_MAGIC = b"ElfFile\x00"
 SEVENZIP_MAGIC = b"7z\xbc\xaf\x27\x1c"
-EVIDENCE_SUFFIXES = (".zip", ".evtx", ".7z")
+EVIDENCE_SUFFIXES = (".zip", ".evtx", ".7z", ".mans")
 
 
 def sevenzip_bin() -> str:
@@ -249,12 +249,17 @@ def _inspect(path, password=None):
                                      "export the collection without a password")
                 zip_hosts(path)  # same checks as before
                 return "velociraptor", False, None
+            if "manifest.json" in names:
+                from .pipeline.mans_source import is_mans
+                if is_mans(path):
+                    return "mans", False, None
     listed = archive_files(path, password)
     if listed is None:
         with open(path, "rb") as f:
             if f.read(8) == EVTX_MAGIC:
                 return "evtx", False, None
-        raise ValueError("not a Velociraptor ZIP, a KAPE collection, an .evtx file, or a ZIP or .7z of .evtx files")
+        raise ValueError("not a Velociraptor ZIP, a KAPE collection, a Trellix HX triage (.mans), an .evtx file, "
+                         "or a ZIP or .7z of .evtx files")
     files, encrypted, container = listed
     label = "ZIP" if container == "zip" else ".7z"
     if any(Path(n).name == "collection_context.json" for n, _ in files):
@@ -275,7 +280,7 @@ def _inspect(path, password=None):
 def inspect_evidence(path, password=None):
     """(kind, encrypted). kind: 'velociraptor' (any ZIP with collection_context.json, checked first so these
     never change path), 'kape' (ZIP or .7z holding a KAPE target collection, SANS_Triage included) or 'evtx'
-    (one .evtx file, or a ZIP or .7z holding .evtx files). For an encrypted archive the password is checked
+    (one .evtx file, or a ZIP or .7z holding .evtx files) or 'mans' (Trellix HX triage package). For an encrypted archive the password is checked
     here, so a wrong one fails at upload, not in the worker."""
     return _inspect(path, password)[:2]
 
@@ -295,6 +300,11 @@ def cases_for_evidence(iid: str, path: Path, name: str, password=None) -> list:
     if kind == "evtx":
         cid = new_case(Path(name).stem, name, investigation=iid, host_dir="", zip_path=str(path),
                        source_format="evtx")
+        queue_case(cid)
+        return [cid]
+    if kind == "mans":
+        cid = new_case(Path(name).stem, name, investigation=iid, host_dir="", zip_path=str(path),
+                       source_format="mans")
         queue_case(cid)
         return [cid]
     if kind == "kape":

@@ -57,6 +57,9 @@ def run(ctx):
     if getattr(ctx, "format", "velociraptor") == "kape":
         from . import kape_source
         return kape_source.intake(ctx)
+    if getattr(ctx, "format", "velociraptor") == "mans":
+        from . import mans_source
+        return mans_source.intake(ctx)
     # ---- hash
     h = hashlib.sha256()
     size = 0
