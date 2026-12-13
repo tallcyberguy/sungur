@@ -56,7 +56,7 @@ function tabs(cid, active, show) {
   const t = $("#tabs");
   t.hidden = !show;
   if (!show) return;
-  const items = [["overview", "Overview"], ["findings", "Findings"], ["timeline", "Timeline"], ["connections", "Connections"], ["evidence", "Evidence"], ["health", "Collection health"], ["log", "Parser log"]];
+  const items = [["overview", "Overview"], ["findings", "Findings"], ["timeline", "Timeline"], ["chronicle", "Chronicle"], ["connections", "Connections"], ["evidence", "Evidence"], ["health", "Collection health"], ["log", "Parser log"]];
   t.replaceChildren(...items.map(([k, l]) => h("a", { href: `#/case/${cid}/${k}`, class: k === active ? "active" : "" }, l)));
 }
 function closeDrawer() { $("#drawer").hidden = true; document.querySelectorAll("table.g tr.sel").forEach((r) => r.classList.remove("sel")); }
@@ -237,6 +237,7 @@ async function caseView(cid, tab, node) {
   view = { name: tab, cid };
   if (tab === "findings") return findingsView(cid);
   if (tab === "timeline") return timelineView(cid, node);
+  if (tab === "chronicle") return chronicleView(cid);
   if (tab === "connections") return connectionsView(cid, node || "map");
   if (tab === "health") return healthView(cid);
   if (tab === "log") return logView(cid);

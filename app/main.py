@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import auth, dashboard, hxapi, store
+from . import auth, chronicle as chron, dashboard, hxapi, store
 
 STATIC = Path(__file__).parent / "static"
 app = FastAPI(title="Sungur", docs_url=None, redoc_url=None)
@@ -953,6 +953,147 @@ def timeline_hist(cid: str, start: str = "", end: str = "", q: str = "", groups:
     for b, c, f in rows:
         out[b] = [c, f]
     return {"start": lo, "width": width, "bins": out}
+
+
+# ---------------- chronicle ----------------
+# One row per attack stage (from each finding's ATT&CK tactics), plus remote access and logons and the analyst's
+# marks, over one time axis. Busy lanes are drawn as bins; a lane with few events in the window lists them.
+
+REMOTE_SVC = ("(?i)^(rdp|smb|winrm|wmi|ssh|psexec|rpc|dcom|vnc|network logon|logon type|remote interactive|ntlm"
+              "|batch logon|service logon|interactive)")
+LEVEL_RANK = "CASE level " + " ".join(f"WHEN '{l}' THEN {i}" for i, l in enumerate(LEVELS)) + " ELSE 4 END"
+
+
+@app.get("/api/cases/{cid}/chronicle")
+def chronicle_view(cid: str, start: str = "", end: str = "", min_level: str = "medium", bins: int = 160,
+                   items_max: int = 250):
+    cur = need_db(cid)
+    if min_level not in LEVELS:
+        raise HTTPException(400, "bad min_level")
+    levels = LEVELS[:LEVELS.index(min_level) + 1]
+    bins = max(20, min(bins, 400))
+    items_max = max(0, min(items_max, 1000))
+    has_f, has_c = has_table(cur, "findings"), has_table(cur, "conn_events")
+    marks = case_marks(cid, cur)
+
+    fsql, fparams = findings_cte(cid) if has_f else ("", [])
+    lvl_in = "level IN (" + ",".join("?" * len(levels)) + ")"
+    base = f"FROM fx WHERE NOT suppressed AND {lvl_in} AND ts IS NOT NULL AND {SANE}"
+    # range: the findings, without the sparse oldest 0.2% (clock-skewed or ancient rows)
+    lo = hi = None
+    if start:
+        lo = epoch_of(start)
+    if end:
+        hi = epoch_of(end)
+    if (lo is None or hi is None) and has_f:
+        a, b = cur.execute(fsql + f"SELECT epoch(quantile_disc(ts, 0.002)), epoch(max(ts)) {base}",
+                           fparams + levels).fetchone()
+        lo = a if lo is None else lo
+        hi = b if hi is None else hi
+    if lo is None or hi is None:
+        a, b = cur.execute(f"SELECT epoch(quantile_disc(ts, 0.005)), epoch(max(ts)) FROM tl WHERE {SANE}").fetchone()
+        lo = a if lo is None else lo
+        hi = b if hi is None else hi
+    if lo is None or hi is None:
+        return {"available": False}
+    if hi <= lo:
+        lo, hi = lo - 1800, hi + 1800
+    width = (hi - lo) / bins
+    t0, t1 = dt.datetime.fromtimestamp(lo, dt.timezone.utc).replace(tzinfo=None), \
+        dt.datetime.fromtimestamp(hi, dt.timezone.utc).replace(tzinfo=None)
+    bexpr = f"least(CAST(floor((epoch(ts) - {lo}) / {width}) AS INTEGER), {bins - 1})"
+
+    lanes = {k: {"id": k, "label": l, "kind": "findings", "total": 0, "bins": {}, "rules": [], "items": None}
+             for k, l in chron.LANES}
+    mitres = [r[0] for r in cur.execute(fsql + f"SELECT DISTINCT coalesce(mitre, '') {base}", fparams + levels).fetchall()] \
+        if has_f else []
+    if mitres:
+        pairs = [(m, lane) for m in mitres for lane in chron.lanes_of(m)]
+        lmap = "lm(lm_mitre, lane) AS (VALUES " + ", ".join(["(?, ?)"] * len(pairs)) + ")"
+        lparams = [x for p in pairs for x in p]
+        w = (fsql.rstrip() + f", {lmap}, f AS (SELECT fx.*, lm.lane FROM fx JOIN lm ON lm.lm_mitre = coalesce(fx.mitre, '') "
+             f"WHERE NOT suppressed AND {lvl_in} AND ts IS NOT NULL AND ts >= ? AND ts <= ?) ")
+        wp = fparams + lparams + levels + [t0, t1]
+        for lane, b, n, rk in cur.execute(w + f"SELECT lane, {bexpr}, count(*), min({LEVEL_RANK}) FROM f GROUP BY 1, 2",
+                                          wp).fetchall():
+            L = lanes[lane]
+            L["bins"][b] = [n, LEVELS[rk]]
+            L["total"] += n
+        for lane, title, n, rk, src in cur.execute(
+                w + f"SELECT lane, rule_title, count(*), min({LEVEL_RANK}), any_value(source) FROM f GROUP BY 1, 2 "
+                    f"ORDER BY 1, 4, 3 DESC", wp).fetchall():
+            if len(lanes[lane]["rules"]) < 12:
+                lanes[lane]["rules"].append({"title": title, "count": n, "level": LEVELS[rk], "source": src})
+        small = [k for k, L in lanes.items() if 0 < L["total"] <= items_max]
+        if small:
+            rows = cur.execute(w + "SELECT lane, ts, level, rule_title, source, node, row_id, left(summary, 220) "
+                                   "FROM f WHERE lane IN (" + ",".join("?" * len(small)) + ") ORDER BY ts",
+                               wp + small).fetchall()
+            for k in small:
+                lanes[k]["items"] = []
+            for lane, ts, lv, title, src, node, rid, summ in rows:
+                m = marks.get(f"{node}:{rid}")
+                lanes[lane]["items"].append({"ts": jv(ts), "level": lv, "title": title, "source": src, "node": node,
+                                             "row_id": rid, "summary": summ, "verdict": m.get("verdict") if m else None})
+
+    out = [L for L in lanes.values() if L["total"]]
+
+    if has_c:  # remote access and logons, in and out
+        cw = (f'FROM conn_events WHERE NOT noise AND direction IN (\'in\', \'out\') AND regexp_matches(service, ?) AND "Event Time" >= ? '
+              f'AND "Event Time" <= ?')
+        cp = [REMOTE_SVC, t0, t1]
+        cb = bexpr.replace("ts", '"Event Time"')
+        L = {"id": "remote", "label": "Remote access & logons", "kind": "logons", "total": 0, "bins": {},
+             "rules": [], "items": None}
+        for b, n, failed in cur.execute(f"SELECT {cb}, count(*), count(*) FILTER (WHERE result IN "
+                                        f"('failed','denied','blocked')) {cw} GROUP BY 1", cp).fetchall():
+            L["bins"][b] = [n, "high" if failed else "info", failed]
+            L["total"] += n
+        for svc, d, res, n in cur.execute(f"SELECT service, direction, result, count(*) {cw} GROUP BY ALL "
+                                          f"ORDER BY 4 DESC LIMIT 12", cp).fetchall():
+            L["rules"].append({"title": f"{svc} {'inbound' if d == 'in' else 'outbound'}" + (f" {res}" if res else ""),
+                               "count": n, "level": "high" if res in ("failed", "denied", "blocked") else "info"})
+        if 0 < L["total"] <= items_max:
+            L["items"] = [{"ts": jv(r[0]), "level": "high" if r[3] in ("failed", "denied", "blocked") else "info",
+                           "title": f"{r[2]} {'from' if r[1] == 'in' else 'to'} {r[4]}" + (f" as {r[5]}" if r[5] else ""),
+                           "source": r[2], "node": r[6], "row_id": r[7], "summary": r[8] or "", "result": r[3]}
+                          for r in cur.execute(f'SELECT "Event Time", direction, service, result, remote, account, '
+                                               f'evidence_node, evidence_row, detail {cw} ORDER BY 1', cp).fetchall()]
+        if L["total"]:
+            out.append(L)
+
+    def mark_epoch(m):
+        try:
+            return epoch_of(str(m.get("ts") or ""))
+        except ValueError:
+            return None
+    am = [m for m in marks.values() if m.get("verdict") and not m.get("lost")
+          and mark_epoch(m) is not None and lo <= mark_epoch(m) <= hi]
+    if am:
+        rank = {"confirmed": "critical", "suspicious": "medium", "benign": "info"}
+        L = {"id": "analyst", "label": "Analyst verdicts", "kind": "analyst", "total": len(am), "bins": {},
+             "rules": [], "items": []}
+        for m in sorted(am, key=lambda m: m["ts"]):
+            L["items"].append({"ts": m["ts"], "level": m.get("level") or rank[m["verdict"]], "verdict": m["verdict"],
+                               "title": m.get("title") or m.get("summary", "")[:80], "source": "analyst",
+                               "node": m["node"], "row_id": m["row_id"], "summary": m.get("note") or m.get("summary", "")})
+            b = min(int((mark_epoch(m) - lo) / width), bins - 1)
+            old = L["bins"].get(b)
+            L["bins"][b] = [(old[0] if old else 0) + 1, rank[m["verdict"]] if not old or
+                            LEVELS.index(rank[m["verdict"]]) < LEVELS.index(old[1]) else old[1]]
+        out.insert(0, L)
+
+    dens = [0] * bins
+    for b, n in cur.execute(f"SELECT {bexpr}, count(*) FROM tl WHERE ts >= ? AND ts <= ? GROUP BY 1",
+                            [t0, t1]).fetchall():
+        dens[b] = n
+    for L in out:
+        L["bins"] = [[b] + v for b, v in sorted(L["bins"].items())]
+    first = last = None
+    if has_f:
+        first, last = cur.execute(fsql + f"SELECT min(ts), max(ts) {base}", fparams + levels).fetchone()
+    return {"available": True, "start": lo, "end": hi, "width": width, "bins": bins, "density": dens,
+            "lanes": out, "levels": levels, "first": jv(first), "last": jv(last)}
 
 
 # ---------------- connections ----------------

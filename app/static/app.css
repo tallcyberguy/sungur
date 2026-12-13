@@ -520,3 +520,27 @@ details.subs > summary.on { color: var(--text); border-color: var(--accent); }
 .ad-foot:has(.ad-status:empty) { display: none; }
 .ad-foot { text-align: right; }
 tr.dim td { opacity: .6; }
+
+/* chronicle */
+.ch-wrap { position: relative; }
+.ch-card { padding: 4px 0; overflow: hidden; }
+.ch-svg { display: block; user-select: none; cursor: crosshair; }
+.ch-grid { stroke: var(--line); stroke-width: 1; opacity: .6; }
+.ch-tick { fill: var(--muted); font-size: 11px; }
+.ch-lab { fill: var(--text); font-size: 12.5px; cursor: pointer; }
+.ch-lab.muted { fill: var(--muted); cursor: default; }
+.ch-lab.on { fill: var(--accent); font-weight: 650; }
+.ch-lab:hover { fill: var(--accent); }
+.ch-cnt { fill: var(--muted); font-size: 11px; }
+.ch-band { fill: transparent; } .ch-band.alt { fill: color-mix(in srgb, var(--text) 3%, transparent); }
+.ch-dens { fill: var(--muted); opacity: .45; cursor: zoom-in; }
+.ch-bin { cursor: zoom-in; opacity: .9; }
+.ch-dot { cursor: pointer; stroke: var(--panel); stroke-width: 1.5; }
+.ch-dot:hover, .ch-bin:hover { stroke: var(--text); stroke-width: 2; }
+.ch-marked { stroke: var(--text); stroke-width: 2; }
+.ch-critical { fill: #b4235a; } .ch-high { fill: var(--bad); } .ch-medium { fill: var(--warn); }
+.ch-low { fill: #2f6db5; } .ch-info { fill: var(--muted); }
+.ch-logon { fill: var(--s1, #338ced); } .ch-fail { fill: var(--st-critical, #dc3c3d); }
+.ch-v-confirmed { fill: var(--bad); } .ch-v-suspicious { fill: var(--warn); } .ch-v-benign { fill: var(--ok); }
+.ch-brush { fill: color-mix(in srgb, var(--accent) 18%, transparent); stroke: var(--accent); pointer-events: none; }
+td.nowrap { white-space: nowrap; }
