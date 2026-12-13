@@ -87,6 +87,22 @@ Splunk SOAR connector (Apache-2.0). It has been tested against a mock controller
 controllers (for example the file acquisition path, which differs between versions: Sungur tries both and remembers
 the one that works).
 
+## Chronicle
+
+The **Chronicle** tab puts the case on one time axis, one lane per attack stage, to show the order things happened
+in: initial access, execution, persistence, privilege escalation, defense evasion, credential access, discovery,
+lateral movement, collection, command and control, exfiltration, impact. Extra lanes show remote access and logons
+(inbound and outbound, failed in red) and the analyst's verdicts. A strip on top shows the volume of all events.
+
+- Each finding goes to one lane: the main tactic of its first ATT&CK technique, else its first tactic tag, else
+  "Other findings" (`app/chronicle.py`).
+- A lane with few events in the window shows each one as a dot (colour = level, ringed if the analyst marked it);
+  a busy lane shows bins. Hover for details, click a dot to open the row, click a bin to zoom into it, drag across
+  the chart to zoom to a period. **Zoom out** and **Whole case** go back.
+- Click a lane name to list its rules in the window. Below the chart, **Story** lists the window's events in order
+  (busy lanes are left out until you zoom in).
+- The level chips choose which findings are drawn (medium and up by default).
+
 ## Network map
 
 Connections → **Map** draws the case host in the middle and every address it talked to around it: private
@@ -253,7 +269,7 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/` and click **Import**.
 | `app/rules/` | Own SQL detection rules (YAML) |
 | `app/findings.yaml` | Level overrides, suppressions, list settings, hidden timeline channels |
 | `app/nodes.yaml` | Evidence tree: Plaso data_type to group/label/columns |
-| `app/static/` | UI, no external assets or CDN; `dash.js` is the dashboard, its SVG charts and TV mode; `netmap.js` the network map; `vendor/` holds Cytoscape.js (see `THIRD_PARTY.md`) |
+| `app/static/` | UI, no external assets or CDN; `dash.js` is the dashboard, its SVG charts and TV mode; `netmap.js` the network map; `chronicle.js` the Chronicle; `vendor/` holds Cytoscape.js (see `THIRD_PARTY.md`) |
 
 ## Licence
 

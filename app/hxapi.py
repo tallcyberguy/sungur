@@ -413,8 +413,9 @@ def job_case(jid: str, request: Request):
             shutil.copy2(src, target)
         cids = store.cases_for_evidence(iid, target, src.name)
     except (ValueError, zipfile.BadZipFile) as e:
+        msg = store.evidence_error(target, e)
         store.delete_investigation(iid)
-        raise HTTPException(400, str(e))
+        raise HTTPException(400, msg)
     hxstore.update_job(jid, case_id=cids[0])
     hxstore.audit(user, "hx.case", j["tenant_id"], j["hostname"], detail={"job": jid, "case": cids[0]})
     return {"case": cids[0], "investigation": iid}
