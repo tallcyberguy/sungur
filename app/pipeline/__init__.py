@@ -167,7 +167,8 @@ def _finalize(ctx: Ctx):
 
 
 def run_case(cid: str) -> int:
-    from . import connections, detect, extract, gaps, intake, mft_stage, plaso_stage, registry, usn_stage, velo_results
+    from . import (connections, detect, extract, gaps, intake, linux_source, mft_stage, plaso_stage, registry,
+                   usn_stage, velo_results)
 
     marker = store.case_dir(cid) / "redetect"
     redetect = marker.exists() and (store.case_dir(cid) / "case.duckdb").exists()
@@ -184,6 +185,7 @@ def run_case(cid: str) -> int:
         ("usn", usn_stage.run, False),
         ("gaps", gaps.run, False),
         ("velociraptor", velo_results.run, False),
+        ("linux", linux_source.run, False),
     ]
     plan += [
         ("registry", registry.run, False),
@@ -192,7 +194,11 @@ def run_case(cid: str) -> int:
         ("finalize", _finalize, True),
     ]
     failed = 0
+    windows_only = {"mft", "usn", "gaps", "registry"}  # $MFT, $J, task XML / PowerShell, registry hives
     for name, fn, fatal in plan:
+        if name in windows_only and ctx.info.get("os") == "linux":
+            store.stage_set(cid, name, "done", "skipped: Linux collection")
+            continue
         ctx.stage = name
         store.update_case(cid, stage=name)
         store.stage_set(cid, name, "running")

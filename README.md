@@ -41,6 +41,41 @@ The XML is streamed from the ZIP, so large event buffers are fine. A triage hold
 the triage script collected them, so Plaso, Hayabusa, Chainsaw and the registry parsers have little to work on. Tested
 on one real package (agent 36.x, 17 generators); other generators load through the same generic path.
 
+## Linux collections
+
+A Velociraptor offline collector built for Linux is accepted like a Windows one. The OS comes from the collector's
+`client_info.json` (or from `Linux.*` artifact names). Recommended artifacts, measured on an Ubuntu 24.04 host
+(about 4 minutes, most of it UAC):
+
+| Artifact | What Sungur does with it |
+|---|---|
+| `Generic.Collection.UAC` (profile `ir_triage`) | The UAC archive is unpacked safely (regular files only, no links). Files UAC copied go to the Plaso input; `bodyfile`, `hash_executables` and `live_response` become tables. |
+| `Linux.Sys.Pslist` | Process table, process start times in the timeline, process rules |
+| `Linux.Network.NetstatEnriched` | Connections view (listening ports and established connections with their process) |
+| `Linux.Sigma.Triage` | Findings (source "velociraptor:sigma") |
+| `Linux.Sys.BashHistory` | Shell history rules |
+| `Linux.Ssh.KnownHosts`, `Linux.Applications.Docker.Info` / `.Ps` | Velociraptor result tables |
+
+`Linux.Forensics.Targets` overlaps UAC and misses `wtmp`, `btmp` and the audit log; files it uploads under
+`uploads/auto/` are still parsed if present.
+
+Tables built for Linux (evidence tree):
+
+- **File timeline (bodyfile)**: every file with accessed, modified, changed and born times, mode, owner, SUID/SGID and
+  executable flags (UAC's bodyfile, the Linux counterpart of `$MFT`);
+- **Local users**: `/etc/passwd`, `shadow` and `group` with password state (set, locked, empty), last password change,
+  login shell and privileged groups (sudo, wheel, adm, docker, lxd);
+- **Persistence**: one row per meaningful line of cron, systemd `Exec*=` lines, `rc.local`, `ld.so.preload`, shell
+  profiles, sudoers, PAM, udev `RUN`, XDG autostart, motd, `authorized_keys` and `sshd_config`, with the file's times;
+- **Executable hashes** (UAC `hash_executables`) and **Live response** (UAC command output, one row per line).
+
+Plaso runs with its Linux parsers (systemd journal, `wtmp`/`btmp`, syslog and `auth.log`, the audit log, apt and dpkg,
+shell history, Docker logs, SQLite browser history). Own rules for Linux are in `app/rules/linux.yaml`: accounts with
+UID 0 or no password, persistence entries that download code, open a shell or run from temporary folders,
+`ld.so.preload`, passwordless sudo, PAM `pam_exec`, SSH key options, unusual SUID files, executables in `/tmp` or
+`/dev/shm`, deleted or masquerading processes, miners, reverse shells, and shell-history anti-forensics, defence
+evasion, account and SSH-key changes. Tested on one Ubuntu 24.04 host.
+
 ## Trellix HX (multi-tenant)
 
 Sungur can also work with Trellix (FireEye) HX controllers, one **tenant** per customer controller. The menus are
