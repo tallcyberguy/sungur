@@ -285,6 +285,30 @@ def inspect_evidence(path, password=None):
     return _inspect(path, password)[:2]
 
 
+def evidence_error(path, err) -> str:
+    """A readable reason for an archive that will not open. A ZIP that starts like one but has no index at its
+    end was cut off: copied or sent before the collector finished writing it, or truncated in transfer."""
+    if not str(path).lower().endswith(".zip"):
+        return str(err)
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            head = f.read(4)
+            f.seek(max(0, size - 65558))
+            tail = f.read()
+    except OSError:
+        return str(err)
+    if head == b"PK\x03\x04" and b"PK\x05\x06" not in tail:
+        return (f"This ZIP is incomplete ({size / 2**20:.1f} MiB): it has no index at its end, so it was cut off. "
+                "It was most likely copied or sent before the collection finished, or the transfer stopped early. "
+                "Get the finished file again and compare its SHA-256 with the source.")
+    if head[:2] != b"PK":
+        return "This file is not a ZIP archive, even though its name ends in .zip."
+    if isinstance(err, zipfile.BadZipFile):
+        return f"This ZIP is damaged and cannot be opened ({err})."
+    return str(err)
+
+
 def evidence_kind(path, password=None) -> str:
     return inspect_evidence(path, password)[0]
 

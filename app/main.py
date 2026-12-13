@@ -147,8 +147,9 @@ async def upload(request: Request, name: str):
                 f.write(chunk)
         cids = store.cases_for_evidence(iid, target, safe, password)
     except (ValueError, zipfile.BadZipFile) as e:
+        msg = store.evidence_error(target, e)
         store.delete_investigation(iid)
-        raise HTTPException(400, str(e))
+        raise HTTPException(400, msg)
     except BaseException:
         store.delete_investigation(iid)
         raise
@@ -174,7 +175,7 @@ def import_zip(req: ImportReq):
     try:
         store.evidence_kind(src, req.password or None)
     except (ValueError, zipfile.BadZipFile) as e:
-        raise HTTPException(400, str(e))
+        raise HTTPException(400, store.evidence_error(src, e))
     iid = store.new_investigation(src.stem, src.name)
     dest = store.inv_dir(iid) / "original"
     dest.mkdir(parents=True)
