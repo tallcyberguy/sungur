@@ -81,6 +81,15 @@ def sync_jobs():
                 hxstore.update_job(j["id"], fetch=0, local_path=str(dest), size=size, message="Downloaded")
                 hxstore.audit("hxsync", "hx.fetch.done", t["id"], j["hostname"],
                               detail={"job": j["id"], "bytes": size})
+                j["local_path"] = str(dest)
+            if j.get("auto_case") and j.get("local_path") and not j.get("case_id"):
+                try:
+                    cid = hxstore.open_job_case(j)
+                    hxstore.update_job(j["id"], message="Downloaded, parsing as a case")
+                    hxstore.audit("hxsync", "hx.case", t["id"], j["hostname"],
+                                  detail={"job": j["id"], "case": cid, "auto": True, "for": j["requested_by"]})
+                except Exception as e:  # a bad package must not stop the loop for other jobs
+                    hxstore.update_job(j["id"], auto_case=0, message=f"Downloaded, could not open as case: {e}"[:300])
         except HXError as e:
             hxstore.update_job(j["id"], message=str(e)[:300], **({"fetch": 0} if j.get("fetch") else {}))
             log.warning("job %s: %s", j["id"], e)

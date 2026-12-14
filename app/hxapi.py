@@ -6,9 +6,7 @@ controller, and every tenant change, is written to the audit log.
 """
 import os
 import re
-import shutil
 import time
-import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -366,6 +364,65 @@ def file_acq(tid: str, aid: str, req: FileReq, request: Request):
     return {"job": jid, "hx_id": d.get("_id")}
 
 
+FAILED = ("ERROR", "FAILED", "CANCELLED", "CANCELED", "STOPPED", "DELETED")
+
+
+class ImportReq(BaseModel):
+    kind: str = "triage"
+    hx_id: int
+    parse: bool = True
+
+
+@router.post("/hosts/{tid}/{aid}/import")
+def import_acq(tid: str, aid: str, req: ImportReq, request: Request):
+    """Take over an acquisition made outside Sungur (HX console, another tool) as a Sungur job: Sungur
+    downloads it once the controller has it, and with parse=True opens a triage package as a case."""
+    user = need(request, "analyst")
+    check_agent(aid)
+    t = tenant_or_404(tid)
+    if req.kind not in hxclient.JOB_PATH:
+        raise HTTPException(400, "kind must be triage or file")
+    parse = req.parse and req.kind == "triage"
+    host = _hostname(tid, aid)
+    j = hxstore.find_job(tid, req.kind, req.hx_id)
+    if j:
+        if j["agent_id"] != aid:
+            raise HTTPException(400, "that acquisition belongs to another host")
+        if j.get("local_path"):
+            if parse and not j.get("case_id"):
+                try:
+                    hxstore.open_job_case(j)
+                except ValueError as e:
+                    raise HTTPException(400, str(e))
+        elif j["state"] in FAILED:
+            raise HTTPException(409, f"the controller reports this acquisition as {j['state']}: nothing to download")
+        else:
+            hxstore.update_job(j["id"], fetch=1, auto_case=int(parse or bool(j.get("auto_case"))))
+        return {"job": j["id"], "existing": True}
+    try:
+        d = hxclient.job_status(hxclient.session(t), req.kind, req.hx_id)
+    except HXError as e:
+        hxstore.audit(user, "hx.import", tid, host, "failed", {"agent": aid, "hx_id": req.hx_id, "error": str(e)})
+        raise HTTPException(502, str(e))
+    owner = (d.get("host") or {}).get("_id")
+    if owner and owner != aid:
+        raise HTTPException(400, "that acquisition belongs to another host")
+    state = (d.get("state") or "REQUESTED").upper()
+    if state in FAILED:
+        raise HTTPException(409, f"the controller reports this acquisition as {state}: nothing to download")
+    actor = (d.get("request_actor") or {}).get("username") or "HX console"
+    params = {"imported": True, "original_actor": actor, "request_time": d.get("request_time"),
+              "req_timestamp": d.get("req_timestamp"), "comment": d.get("comment") or ""}
+    if req.kind == "file":
+        params["path"] = "\\".join(x for x in (d.get("req_path"), d.get("req_filename")) if x)
+    jid = hxstore.new_job(tid, aid, host, req.kind, req.hx_id, params, state, user,
+                          message=f"Imported from the controller (requested by {actor})")
+    hxstore.update_job(jid, fetch=1, auto_case=int(parse))
+    hxstore.audit(user, "hx.import", tid, host, "ok", {"agent": aid, "kind": req.kind, "hx_id": req.hx_id,
+                                                       "state": state, "parse": parse, "original_actor": actor})
+    return {"job": jid}
+
+
 # ---------------- jobs ----------------
 
 @router.get("/jobs")
@@ -389,36 +446,20 @@ def fetch_job(jid: str, request: Request):
 
 @router.post("/jobs/{jid}/case")
 def job_case(jid: str, request: Request):
-    """Parse a fetched triage package (.mans) as a Sungur case. The package is copied into the new
-    investigation, so removing the job later does not touch the case."""
+    """Parse a fetched triage package (.mans) as a Sungur case."""
     user = need(request, "analyst")
     j = hxstore.get_job(jid)
-    if not j or not j.get("local_path") or not Path(j["local_path"]).is_file():
-        raise HTTPException(404, "package not downloaded yet: Fetch it first")
-    if j["kind"] != "triage":
-        raise HTTPException(400, "only triage packages (.mans) can be opened as a case")
-    if j.get("case_id") and store.get_case(j["case_id"]):
-        return {"case": j["case_id"], "existing": True}
-    src = Path(j["local_path"])
-    if hxstore.HX_DIR.resolve() not in src.resolve().parents:
-        raise HTTPException(400, "bad path")
-    iid = store.new_investigation(f"{j.get('hostname') or j['agent_id']} HX triage", src.name)
-    dest = store.inv_dir(iid) / "original"
-    dest.mkdir(parents=True)
-    target = dest / src.name
+    if not j:
+        raise HTTPException(404, "job not found")
+    existing = bool(j.get("case_id") and store.get_case(j["case_id"]))
     try:
-        try:
-            os.link(src, target)
-        except OSError:
-            shutil.copy2(src, target)
-        cids = store.cases_for_evidence(iid, target, src.name)
-    except (ValueError, zipfile.BadZipFile) as e:
-        msg = store.evidence_error(target, e)
-        store.delete_investigation(iid)
-        raise HTTPException(400, msg)
-    hxstore.update_job(jid, case_id=cids[0])
-    hxstore.audit(user, "hx.case", j["tenant_id"], j["hostname"], detail={"job": jid, "case": cids[0]})
-    return {"case": cids[0], "investigation": iid}
+        cid = hxstore.open_job_case(j)
+    except ValueError as e:
+        raise HTTPException(404 if "not downloaded" in str(e) else 400, str(e))
+    if existing:
+        return {"case": cid, "existing": True}
+    hxstore.audit(user, "hx.case", j["tenant_id"], j["hostname"], detail={"job": jid, "case": cid})
+    return {"case": cid}
 
 
 @router.get("/jobs/{jid}/download")

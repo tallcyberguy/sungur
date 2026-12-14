@@ -65,6 +65,8 @@ def init():
         have = {r[1] for r in c.execute("PRAGMA table_info(hx_jobs)")}
         if "case_id" not in have:  # added with the .mans parser
             c.execute("ALTER TABLE hx_jobs ADD COLUMN case_id TEXT")
+        if "auto_case" not in have:  # added with importing controller acquisitions: parse right after download
+            c.execute("ALTER TABLE hx_jobs ADD COLUMN auto_case INTEGER DEFAULT 0")
 
 
 def new_id():
@@ -404,6 +406,47 @@ def list_jobs(tenant_id=None, agent_id=None, active=False, limit=300):
     for r in rows:
         r["params"] = json.loads(r["params"] or "{}")
     return rows
+
+
+def find_job(tid, kind, hx_id):
+    with store.db() as c:
+        r = c.execute("SELECT id FROM hx_jobs WHERE tenant_id=? AND kind=? AND hx_id=? ORDER BY created LIMIT 1",
+                      (tid, kind, hx_id)).fetchone()
+    return get_job(r["id"]) if r else None
+
+
+def open_job_case(j):
+    """Parse a downloaded triage package (.mans) as a Sungur case and return the case id. The package is
+    hard-linked or copied into a new investigation, so removing the job later does not touch the case.
+    Raises ValueError with a readable reason."""
+    import shutil
+    import zipfile
+    from pathlib import Path
+    if not j.get("local_path") or not Path(j["local_path"]).is_file():
+        raise ValueError("package not downloaded yet: Fetch it first")
+    if j["kind"] != "triage":
+        raise ValueError("only triage packages (.mans) can be opened as a case")
+    if j.get("case_id") and store.get_case(j["case_id"]):
+        return j["case_id"]
+    src = Path(j["local_path"])
+    if HX_DIR.resolve() not in src.resolve().parents:
+        raise ValueError("bad path")
+    iid = store.new_investigation(f"{j.get('hostname') or j['agent_id']} HX triage", src.name)
+    dest = store.inv_dir(iid) / "original"
+    dest.mkdir(parents=True)
+    target = dest / src.name
+    try:
+        try:
+            os.link(src, target)
+        except OSError:
+            shutil.copy2(src, target)
+        cids = store.cases_for_evidence(iid, target, src.name)
+    except (ValueError, zipfile.BadZipFile) as e:
+        msg = store.evidence_error(target, e)
+        store.delete_investigation(iid)
+        raise ValueError(msg)
+    update_job(j["id"], case_id=cids[0], auto_case=0)
+    return cids[0]
 
 
 def delete_job(jid):

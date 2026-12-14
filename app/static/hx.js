@@ -287,10 +287,26 @@ async function hxHost(tid, aid) {
           if (reason) act(() => jsend("/api/hx/containment", { tenant_id: tid, agent_id: aid, action: release ? "release" : "contain", reason }));
         } }, cstate && cstate !== "normal" ? "Request release" : "Request containment")),
     msg) : null;
-  const acq = [...(d.jobs || []).map((j) => ({ when: j.created, kind: j.kind, what: j.kind === "file" ? j.params.path : j.params.req_timestamp ? `around ${j.params.req_timestamp}` : "standard", state: j.state, by: j.requested_by, src: "Sungur" })),
+  const acq = [...(d.jobs || []).map((j) => ({ when: j.created, kind: j.kind, what: j.kind === "file" ? j.params.path : j.params.req_timestamp ? `around ${j.params.req_timestamp}` : "standard", state: j.state, by: j.params.imported ? `${j.params.original_actor || "HX console"} → ${j.requested_by}` : j.requested_by, src: j.params.imported ? "Imported" : "Sungur", job: j })),
     ...(d.acquisitions || []).filter((x) => !(d.jobs || []).some((j) => j.hx_id === x._id && j.kind === (x._kind === "files" ? "file" : "triage")))
-      .map((x) => ({ when: Date.parse(x.request_time || x.request_actor || "") / 1000 || null, kind: x._kind === "files" ? "file" : "triage", what: x.req_filename || x.req_path || "", state: x.state, by: (x.request_actor || {}).username || "HX console", src: "Controller" }))];
-  page.replaceChildren(
+      .map((x) => ({ when: Date.parse(x.request_time || x.request_actor || "") / 1000 || null, kind: x._kind === "files" ? "file" : "triage", what: x.req_filename || x.req_path || "", state: x.state, by: (x.request_actor || {}).username || "HX console", src: "Controller", hx_id: x._id }))];
+  // Reload shows the row as "Imported" with its download/parse progress.
+  const importAcq = (x, parse) => act(() => jsend(`/api/hx/hosts/${tid}/${aid}/import`, { kind: x.kind, hx_id: x.hx_id, parse }));
+  const acqAction = (x) => {
+    const j = x.job;
+    if (j) {
+      if (j.case_id) return h("a", { class: "btn", style: "white-space:nowrap", href: `#/case/${j.case_id}` }, "Open case");
+      if (j.fetch || (j.auto_case && !j.local_path)) return h("span", { class: "muted small" }, j.message || "Waiting to download");
+      if (j.local_path && j.kind === "triage" && can("analyst")) return h("button", { onclick: () => act(async () => {
+        const r = await jsend(`/api/hx/jobs/${j.id}/case`); if (r && r.case) location.hash = `#/case/${r.case}`; }) }, "Open as case");
+      return j.message ? h("span", { class: "muted small" }, j.message) : "";
+    }
+    if (!can("analyst") || x.hx_id == null || ["ERROR", "FAILED", "CANCELLED", "CANCELED", "STOPPED", "DELETED"].includes((x.state || "").toUpperCase())) return "";
+    return x.kind === "triage"
+      ? h("button", { style: "white-space:nowrap", title: "Download this triage from the controller and parse it as a Sungur case", onclick: () => importAcq(x, true) }, "Fetch & parse")
+      : h("button", { title: "Download this file acquisition from the controller to Sungur", onclick: () => importAcq(x, false) }, "Fetch");
+  };
+  page.replaceChildren(...[
     d.error ? h("div", { class: "banner bad" }, d.error) : null,
     h("div", { class: "hosthead" }, h("h2", {}, name), contPill(cstate) || pill("not contained", "muted"),
       h("span", { class: "muted" }, `${d.tenant} · ${s.primary_ip_address || (d.cached || {}).ip || ""} · agent ${aid}`)),
@@ -302,16 +318,16 @@ async function hxHost(tid, aid) {
           ["Logged-on user", si.loggedOnUser], ["Time zone", si.timezone], ["MAC", si.MAC], ["Uptime", si.uptime]])),
       h("div", { class: "card", style: "padding:0" }, h("div", { class: "lhead" }, h("b", {}, "Acquisitions"), h("span", { class: "muted" }, ` · ${acq.length}`), " ", h("a", { href: "#/hx/acquisitions", class: "muted" }, "all ›")),
         acq.length ? h("table", { class: "t" }, acq.map((x) => h("tr", {}, h("td", { class: "small muted" }, when(x.when)), h("td", {}, x.kind), h("td", { class: "mono small ellip", style: "max-width:260px" }, x.what || ""),
-          h("td", {}, pill(x.state || "?", STATE_CLS(x.state))), h("td", { class: "muted small" }, `${x.by || ""} · ${x.src}`)))) : h("div", { class: "empty" }, "No acquisitions."))),
+          h("td", {}, pill(x.state || "?", STATE_CLS(x.state))), h("td", { class: "muted small" }, `${x.by || ""} · ${x.src}`), h("td", {}, acqAction(x))))) : h("div", { class: "empty" }, "No acquisitions."))),
     h("div", { class: "card", style: "padding:0;margin-top:14px" }, h("div", { class: "lhead" }, h("b", {}, "Alerts on this host"), h("span", { class: "muted" }, ` · ${d.alerts.length}`)), alertTable(d.alerts, reload)),
-    (d.requests || []).length ? h("div", { class: "card", style: "padding:0;margin-top:14px" }, h("div", { class: "lhead" }, h("b", {}, "Containment history")), containTable(d.requests, reload)) : null);
+    (d.requests || []).length ? h("div", { class: "card", style: "padding:0;margin-top:14px" }, h("div", { class: "lhead" }, h("b", {}, "Containment history")), containTable(d.requests, reload)) : null].filter(Boolean));
 }
 
 /* ---------------- acquisitions ---------------- */
 async function hxAcq() {
   hxCrumbs("Acquisitions");
   const box = h("div");
-  main(h("div", { class: "page wide" }, h("p", { class: "muted" }, "Triage and file acquisitions requested from Sungur. When one is complete, Fetch downloads it from the controller to Sungur; then Download saves it to your computer. Open as case parses a triage package (.mans) in Sungur's forensic pipeline."), h("div", { class: "card", style: "padding:0" }, box)));
+  main(h("div", { class: "page wide" }, h("p", { class: "muted" }, "Triage and file acquisitions requested from Sungur, or imported from the controller with Fetch & parse on a host page. When one is complete, Fetch downloads it from the controller to Sungur; then Download saves it to your computer. Open as case parses a triage package (.mans) in Sungur's forensic pipeline."), h("div", { class: "card", style: "padding:0" }, box)));
   async function refresh() {
     const rows = await api(`/api/hx/jobs?tenant=${hxTenant()}`);
     const names = Object.fromEntries(((HXSUM && HXSUM.tenants) || []).map((t) => [t.id, t.name]));
@@ -322,7 +338,7 @@ async function hxAcq() {
         h("td", {}, h("a", { href: `#/hx/host/${j.tenant_id}/${j.agent_id}` }, j.hostname || j.agent_id)),
         h("td", {}, j.kind), h("td", { class: "mono small ellip", style: "max-width:300px" }, j.kind === "file" ? `${j.params.path}${j.params.raw ? " (raw)" : ""}` : j.params.req_timestamp ? `around ${j.params.req_timestamp}` : "standard triage"),
         h("td", {}, pill(j.state, STATE_CLS(j.state)), j.message ? h("div", { class: "muted small" }, j.message) : null),
-        h("td", { class: "muted" }, j.requested_by),
+        h("td", { class: "muted" }, j.params.imported ? `${j.params.original_actor || "HX console"} (imported by ${j.requested_by})` : j.requested_by),
         h("td", {}, j.local_path ? h("span", {}, h("a", { class: "btn", href: `/api/hx/jobs/${j.id}/download` }, `Download ${bytes(j.size)}`),
             j.kind === "triage" ? (j.case_id ? h("a", { class: "btn", style: "margin-left:6px", href: `#/case/${j.case_id}` }, "Open case")
               : can("analyst") ? h("button", { style: "margin-left:6px", onclick: async () => {
