@@ -1,0 +1,357 @@
+# Sungur rules for Linux collections (Velociraptor Linux.* artifacts + UAC).
+# Same format as core.yaml: one SQL WHERE clause over one evidence node table.
+# Nodes: linux_users, linux_persist, linux_bodyfile, linux_exec_hashes (linux_source.py),
+#        velo_linux_sys_pslist, velo_linux_sys_bashhistory, velo_linux_network_netstatenriched (Velociraptor results).
+
+# ---------------- accounts ----------------
+
+- id: lx-uid0-not-root
+  title: Account other than root with UID 0
+  level: critical
+  node: linux_users
+  mitre: [T1136.001, T1078.003]
+  where: uid = 0 AND username <> 'root'
+  summary: "username || ' (uid 0, shell ' || coalesce(shell, '?') || ')'"
+  time: CAST(password_changed AS TIMESTAMP)
+
+- id: lx-empty-password
+  title: Account with an empty password
+  level: high
+  node: linux_users
+  mitre: [T1078.003]
+  where: password = 'empty (no password)'
+  summary: "username || ' (uid ' || uid || ', shell ' || coalesce(shell, '?') || ')'"
+  time: CAST(password_changed AS TIMESTAMP)
+
+- id: lx-system-account-shell
+  title: System account (uid < 1000) with a login shell and a password
+  level: medium
+  node: linux_users
+  mitre: [T1078.003]
+  where: uid BETWEEN 1 AND 999 AND login_shell AND password = 'set'
+  summary: "username || ' (uid ' || uid || ', ' || shell || ')'"
+  time: CAST(password_changed AS TIMESTAMP)
+
+# ---------------- persistence ----------------
+
+- id: lx-ld-preload
+  title: /etc/ld.so.preload is in use
+  level: high
+  node: linux_persist
+  mitre: [T1574.006]
+  where: kind = 'ld.so.preload'
+  summary: "path || ': ' || line"
+  time: '"File Modified"'
+
+- id: lx-persist-download-or-shell
+  title: Persistence entry downloads code or opens a shell
+  level: high
+  node: linux_persist
+  mitre: [T1053.003, T1543.002, T1546.004, T1059.004]
+  where: >
+    kind IN ('cron', 'systemd', 'rc / init', 'shell profile', 'udev', 'xdg autostart', 'motd')
+    AND regexp_matches(lower(line),
+      '((curl|wget|fetch)\s[^|;]*\|\s*(ba|z|da)?sh|/dev/tcp/|/dev/udp/|\bnc(at)?\s.*-[ec]\s|bash\s+-i|sh\s+-i\b|' ||
+      'socat\s.*exec|base64\s+(-d|--decode)|python[0-9.]*\s+-c|perl\s+-e|mkfifo|xmrig|stratum\+tcp)')
+  summary: "kind || ' ' || path || ':' || line_no || '  ' || line"
+  time: '"File Modified"'
+
+- id: lx-persist-temp-path
+  title: Persistence entry runs something from a temporary or hidden folder
+  level: high
+  node: linux_persist
+  mitre: [T1053.003, T1543.002, T1564.001]
+  where: >
+    ((kind = 'systemd' AND regexp_matches(line, '^Exec[A-Za-z]*=[-@:+!]*\s*(/tmp/|/var/tmp/|/dev/shm/|/run/user/|\S*/\.[A-Za-z0-9_-]+/)'))
+     OR (kind IN ('cron', 'rc / init', 'udev', 'xdg autostart', 'motd')
+         AND regexp_matches(line, '(/tmp/|/var/tmp/|/dev/shm/|/run/user/|/\.[A-Za-z0-9_-]+/)')))
+    AND NOT regexp_matches(line, '(PrivateTmp|ProtectSystem|ReadWritePaths|systemd-tmpfiles|/tmp/\.X11-unix|/\.(cache|local|config|venv|cargo|npm|nvm)/)')
+  summary: "kind || ' ' || path || ':' || line_no || '  ' || line"
+  time: '"File Modified"'
+
+- id: lx-cron-user-crontab
+  title: User crontab entry
+  level: low
+  node: linux_persist
+  mitre: [T1053.003]
+  where: kind = 'cron' AND starts_with(path, '/var/spool/cron')
+  summary: "path || ':' || line_no || '  ' || line"
+  time: '"File Modified"'
+
+- id: lx-rc-local
+  title: rc.local runs commands at boot
+  level: medium
+  node: linux_persist
+  mitre: [T1037.004]
+  where: kind = 'rc / init' AND NOT regexp_matches(line, '^(exit 0|#!.*)$')
+  summary: "path || ':' || line_no || '  ' || line"
+  time: '"File Modified"'
+
+- id: lx-sudoers-nopasswd-all
+  title: sudoers grants passwordless root for everything
+  level: medium
+  node: linux_persist
+  mitre: [T1548.003]
+  where: kind = 'sudoers' AND regexp_matches(line, 'NOPASSWD:\s*ALL')
+  summary: "path || ':' || line_no || '  ' || line"
+  time: '"File Modified"'
+
+- id: lx-pam-exec
+  title: PAM runs an external program or a non-standard module
+  level: medium
+  node: linux_persist
+  mitre: [T1556.003]
+  where: >
+    kind = 'pam' AND (regexp_matches(line, 'pam_exec\.so')
+      OR regexp_matches(line, '\s/(tmp|var/tmp|dev/shm|home)/[^ ]+\.so'))
+  summary: "path || ':' || line_no || '  ' || line"
+  time: '"File Modified"'
+
+- id: lx-authorized-key-options
+  title: SSH authorized key with a forced command or options
+  level: medium
+  node: linux_persist
+  mitre: [T1098.004]
+  where: kind = 'ssh authorized_keys' AND regexp_matches(line, '^(command|environment|from|permitopen|tunnel)=')
+  summary: "path || ':' || line_no || '  ' || left(line, 200)"
+  time: '"File Modified"'
+
+- id: lx-authorized-key
+  title: SSH authorized key present
+  level: info
+  node: linux_persist
+  mitre: [T1098.004]
+  where: kind = 'ssh authorized_keys'
+  summary: "path || '  ' || regexp_extract(line, '([^ ]+)$')"
+  time: '"File Modified"'
+
+- id: lx-sshd-permit-root
+  title: sshd allows root logon with a password
+  level: medium
+  node: linux_persist
+  mitre: [T1021.004]
+  where: kind = 'ssh config' AND regexp_matches(lower(line), '^permitrootlogin\s+yes')
+  summary: "path || ':' || line_no || '  ' || line"
+  time: '"File Modified"'
+
+# ---------------- file system ----------------
+
+- id: lx-exec-in-temp
+  title: Executable file in /tmp, /var/tmp or /dev/shm
+  level: medium
+  node: linux_bodyfile
+  mitre: [T1036.005, T1105]
+  where: >
+    executable AND regexp_matches(path, '^/(tmp|var/tmp|dev/shm)/')
+    AND NOT regexp_matches(path, '^/tmp/(\.X11-unix|\.ICE-unix|snap-private-tmp|systemd-private-)')
+  summary: "path || '  (' || mode || ', ' || size || ' bytes, uid ' || uid || ')'"
+  time: coalesce(born, modified)
+
+- id: lx-suid-unusual
+  title: SUID/SGID file outside the usual system folders
+  level: high
+  node: linux_bodyfile
+  mitre: [T1548.001]
+  where: >
+    (suid OR sgid) AND NOT regexp_matches(path,
+      '^/(usr/(s?bin|lib|lib64|libexec|local/s?bin)|s?bin|lib|lib64|snap|opt/google|var/lib/snapd|opt/brave)/')
+    AND NOT regexp_matches(path, '^/var/lib/(containerd|docker|containers|lxd|lxc)/')
+  summary: "path || '  (' || mode || ', uid ' || uid || ')'"
+  time: coalesce(born, modified)
+
+- id: lx-hidden-exec
+  title: Hidden executable file (name starts with a dot) in a system or temp folder
+  level: medium
+  node: linux_bodyfile
+  mitre: [T1564.001]
+  where: >
+    executable AND regexp_matches(path, '/\.[^/]+$')
+    AND regexp_matches(path, '^/(tmp|var/tmp|dev/shm|etc|usr|bin|sbin|lib|var/lib|root)/')
+    AND NOT regexp_matches(path, '^/var/lib/(containerd|docker|containers|lxd|lxc)/')
+  summary: "path || '  (' || mode || ', ' || size || ' bytes)'"
+  time: coalesce(born, modified)
+
+# ---------------- running processes (Velociraptor Linux.Sys.Pslist) ----------------
+
+- id: lx-proc-deleted-exe
+  title: Running process whose executable was deleted
+  level: high
+  node: velo_linux_sys_pslist
+  mitre: [T1070.004]
+  where: try_cast(Deleted AS BOOLEAN) AND coalesce(Exe, '') <> ''
+  summary: "Name || ' pid ' || Pid || ' (' || Exe || ') ' || coalesce(CommandLine, '')"
+  time: try_cast(CreateTime AS TIMESTAMP)
+
+- id: lx-proc-temp-exe
+  title: Process running from a temporary or hidden folder
+  level: high
+  node: velo_linux_sys_pslist
+  mitre: [T1036.005]
+  where: regexp_matches(coalesce(Exe, ''), '^/(tmp|var/tmp|dev/shm)/|/\.[^/]+/')
+  summary: "Name || ' pid ' || Pid || ' ' || Exe || '  ' || coalesce(CommandLine, '')"
+  time: try_cast(CreateTime AS TIMESTAMP)
+
+- id: lx-proc-kthread-masquerade
+  title: Process named like a kernel thread but backed by a file
+  level: critical
+  node: velo_linux_sys_pslist
+  mitre: [T1036.004]
+  where: >
+    regexp_matches(Name, '^\[?(kworker|kthreadd|ksoftirqd|migration|rcu_|kswapd|watchdog|kdevtmpfs)')
+    AND coalesce(Exe, '') <> ''
+  summary: "Name || ' pid ' || Pid || ' -> ' || Exe"
+  time: try_cast(CreateTime AS TIMESTAMP)
+
+- id: lx-proc-miner
+  title: Crypto-miner process
+  level: critical
+  node: velo_linux_sys_pslist
+  mitre: [T1496]
+  where: >
+    regexp_matches(lower(coalesce(Name, '') || ' ' || coalesce(CommandLine, '')),
+      '(xmrig|kdevtmpfsi|kinsing|minerd|cpuminer|xmr-stak|stratum\+tcp|--donate-level|nicehash|monero)')
+  summary: "Name || ' pid ' || Pid || '  ' || coalesce(CommandLine, '')"
+  time: try_cast(CreateTime AS TIMESTAMP)
+
+- id: lx-proc-reverse-shell
+  title: Process command line looks like a reverse shell
+  level: critical
+  node: velo_linux_sys_pslist
+  mitre: [T1059.004]
+  where: >
+    regexp_matches(coalesce(CommandLine, ''),
+      '(/dev/tcp/|/dev/udp/|\bnc(at)?\s.*-[ec]\s|socat\s.*exec:|bash\s+-i\s*>&|python[0-9.]*\s+-c\s.*socket|perl\s+-e\s.*socket|mkfifo\s.*\|\s*(/bin/)?sh)')
+  summary: "Name || ' pid ' || Pid || '  ' || CommandLine"
+  time: try_cast(CreateTime AS TIMESTAMP)
+
+# ---------------- shell history (Velociraptor Linux.Sys.BashHistory) ----------------
+
+- id: lx-hist-download-exec
+  title: Shell history downloads and runs code
+  level: high
+  node: velo_linux_sys_bashhistory
+  mitre: [T1105, T1059.004]
+  where: >
+    regexp_matches(Line, '(curl|wget)\s[^|;]*\|\s*(sudo\s+)?(ba|z|da)?sh\b')
+    OR regexp_matches(Line, '(curl|wget)\s.*(-o|-O|--output)\s*/(tmp|var/tmp|dev/shm)/.*(&&|;)\s*chmod\s+\+?[0-7]*x')
+  summary: "OSPath || ': ' || Line"
+  time: 'NULL'
+
+- id: lx-hist-reverse-shell
+  title: Shell history contains a reverse shell
+  level: high
+  node: velo_linux_sys_bashhistory
+  mitre: [T1059.004]
+  where: >
+    regexp_matches(Line, '(/dev/tcp/|/dev/udp/|\bnc(at)?\s.*-[ec]\s|socat\s.*exec:|bash\s+-i\s*>&|mkfifo\s.*\|\s*(/bin/)?sh)')
+  summary: "OSPath || ': ' || Line"
+  time: 'NULL'
+
+- id: lx-hist-anti-forensics
+  title: Shell history clears logs or history
+  level: high
+  node: velo_linux_sys_bashhistory
+  mitre: [T1070.002, T1070.003]
+  where: >
+    regexp_matches(Line, '(history\s+-c|unset\s+HISTFILE|HISTFILE=/dev/null|HISTSIZE=0|set\s+\+o\s+history|' ||
+      'shred\s.*(/var/log|bash_history)|rm\s+(-[a-z]*\s+)*(/var/log/|~?/?\.bash_history)|' ||
+      '>\s*/var/log/(wtmp|btmp|lastlog|auth\.log|secure|syslog)|journalctl\s+--(vacuum|rotate)|truncate\s.*/var/log)')
+  summary: "OSPath || ': ' || Line"
+  time: 'NULL'
+
+- id: lx-hist-defense-off
+  title: Shell history turns off security tools or the firewall
+  level: medium
+  node: velo_linux_sys_bashhistory
+  mitre: [T1562.001, T1562.004]
+  where: >
+    regexp_matches(Line, '(setenforce\s+0|systemctl\s+(stop|disable|mask)\s+(auditd|apparmor|ufw|firewalld|falcon|sentinelone|wazuh|osquery|clamav)|' ||
+      'ufw\s+disable|iptables\s+-F|auditctl\s+-D|service\s+(auditd|apparmor)\s+stop)')
+  summary: "OSPath || ': ' || Line"
+  time: 'NULL'
+
+- id: lx-hist-account-change
+  title: Shell history creates a user or grants admin rights
+  level: medium
+  node: velo_linux_sys_bashhistory
+  mitre: [T1136.001, T1098]
+  where: >
+    regexp_matches(Line, '(useradd|adduser|usermod\s.*-a?G\s*\S*(sudo|wheel|root|docker)|passwd\s+root|' ||
+      'echo\s.*>>\s*/etc/(passwd|sudoers)|visudo|chpasswd)')
+  summary: "OSPath || ': ' || Line"
+  time: 'NULL'
+
+- id: lx-hist-ssh-key-add
+  title: Shell history adds an SSH key
+  level: medium
+  node: velo_linux_sys_bashhistory
+  mitre: [T1098.004]
+  where: regexp_matches(Line, '>>?\s*\S*authorized_keys')
+  summary: "OSPath || ': ' || Line"
+  time: 'NULL'
+
+- id: lx-hist-persistence
+  title: Shell history installs a cron job, service or kernel module
+  level: low
+  node: velo_linux_sys_bashhistory
+  mitre: [T1053.003, T1543.002, T1547.006]
+  where: >
+    regexp_matches(Line, '(crontab\s+(-[a-z]\s+)*-?$|crontab\s+\S+$|>\s*/etc/cron|systemctl\s+enable\s|insmod\s|modprobe\s|' ||
+      '>\s*/etc/systemd/system/|/etc/ld\.so\.preload)')
+  summary: "OSPath || ': ' || Line"
+  time: 'NULL'
+
+# ---------------- audit log (auditd) ----------------
+
+- id: lx-audit-account-change
+  title: Account or group created, deleted or changed (audit log)
+  level: low
+  node: linux_audit
+  mitre: [T1136.001, T1098]
+  where: type IN ('ADD_USER', 'DEL_USER', 'ADD_GROUP', 'DEL_GROUP', 'USER_MGMT', 'GRP_MGMT')
+  summary: "type || ' ' || coalesce(op, '') || ' ' || coalesce(acct, id, '') || ' by auid ' || coalesce(auid, '?') || ' (' || coalesce(exe, '') || ', ' || coalesce(res, '') || ')'"
+  time: '"Event Time"'
+
+- id: lx-audit-sudo-suspicious
+  title: sudo ran a command that downloads code, opens a shell or tampers with logs (audit log)
+  level: high
+  node: linux_audit
+  mitre: [T1548.003, T1059.004]
+  where: >
+    type = 'USER_CMD' AND regexp_matches(coalesce(cmd, ''),
+      '((curl|wget)\s[^|;]*\|\s*(ba|z|da)?sh|/dev/tcp/|\bnc(at)?\s.*-[ec]\s|bash\s+-i|base64\s+(-d|--decode)|' ||
+      'history\s+-c|shred\s|rm\s.*(/var/log|bash_history)|setenforce\s+0|auditctl\s+-D|iptables\s+-F|' ||
+      'chmod\s+[0-7]*[4-7][0-7]{3}\s|chmod\s+u\+s|insmod|authorized_keys)')
+  summary: "'sudo by auid ' || coalesce(auid, '?') || ': ' || cmd"
+  time: '"Event Time"'
+
+- id: lx-audit-rules-changed
+  title: Audit configuration changed or audit rules removed
+  level: medium
+  node: linux_audit
+  mitre: [T1562.012]
+  where: type = 'CONFIG_CHANGE' AND regexp_matches(coalesce(op, raw), '(remove_rule|remove|list_rules=0|audit_enabled=0)')
+  summary: "coalesce(op, '') || ' ' || left(raw, 200)"
+  time: '"Event Time"'
+
+- id: lx-audit-promiscuous
+  title: Network interface switched to promiscuous mode (sniffing)
+  level: medium
+  node: linux_audit
+  mitre: [T1040]
+  where: >
+    type = 'ANOM_PROMISCUOUS' AND regexp_matches(raw, 'prom=256')
+    AND NOT regexp_matches(raw, 'dev=(vnet|virbr|docker|veth|br-|vmnet|vboxnet|tap|tun|lxcbr|lxdbr|cni|flannel|cali|kube)')
+  summary: "left(raw, 250)"
+  time: '"Event Time"'
+
+- id: lx-audit-login-public
+  title: Logon from a public IP address (audit log)
+  level: high
+  node: linux_audit
+  mitre: [T1133, T1021.004]
+  where: >
+    type = 'USER_LOGIN' AND res = 'success' AND addr IS NOT NULL AND addr NOT IN ('?', '')
+    AND NOT regexp_matches(addr, '^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|127\.|::1$|fe80|fd|fc|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.)')
+  summary: "coalesce(acct, '?') || ' from ' || addr || ' (' || coalesce(exe, '') || ')'"
+  time: '"Event Time"'

@@ -94,6 +94,10 @@ def run(ctx):
 
     # ---- metadata
     client = jfile(zf, pre + "client_info.json")
+    client = {k.lower(): v for k, v in client.items()}  # offline collectors write Hostname, OS, Platform ...
+    if not client.get("release") and client.get("platform"):
+        client["release"] = " ".join(str(client.get(k) or "") for k in ("platform", "platformversion")).strip() + \
+            (f" (kernel {client['kernelversion']})" if client.get("kernelversion") else "")
     cc = jfile(zf, pre + "collection_context.json")
     hunt = jfile(zf, "hunt_info.json") if layout == "hunt_export" else {}
     req = cc.get("request", {}) or {}
@@ -107,6 +111,8 @@ def run(ctx):
                                                      "ip_address", "mac_addresses", "client_id",
                                                      "client_version")}
     ctx.info["host"]["hostname"] = hostname
+    from .linux_source import detect_os
+    ctx.info["os"] = detect_os(client, req.get("artifacts") or cc.get("artifacts_with_results"))
     ctx.info["collection"] = {
         "status": cc.get("status") or CC_STATE.get(cc.get("state"), "Unknown"),
         "flow_id": cc.get("session_id"),

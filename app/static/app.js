@@ -737,7 +737,8 @@ async function logView(cid) {
 /* ---------------- findings ---------------- */
 const LEVELS = ["critical", "high", "medium", "low", "info"];
 const lvl = (l) => h("span", { class: `lv lv-${l}` }, l === "medium" ? "med" : l === "critical" ? "crit" : l);
-const SRC_LABEL = { hayabusa: "Hayabusa", "velociraptor": "Velociraptor (live Hayabusa)", chainsaw: "Chainsaw", "tv-rule": "Sungur rules",
+const SRC_LABEL = { hayabusa: "Hayabusa", "velociraptor": "Velociraptor (live results)",
+  "velociraptor:hayabusa": "Velociraptor (live Hayabusa)", "velociraptor:sigma": "Velociraptor (live Sigma)", chainsaw: "Chainsaw", "tv-rule": "Sungur rules",
   "list:lolrmm": "LOLRMM", "list:loldrivers": "LOLDrivers", "list:signature-base": "signature-base IOCs", "list:keywords": "ThreatHunting-Keywords", hx: "Trellix HX alerts" };
 const fState = {};
 

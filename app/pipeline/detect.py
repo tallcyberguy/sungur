@@ -174,6 +174,37 @@ def velo_hayabusa(ctx, col):
     return f"velociraptor hayabusa {n:,} extra"
 
 
+def velo_sigma(ctx, col):
+    """Linux.Sigma.Triage: Sigma rules Velociraptor ran on the host's own logs."""
+    t = tables(ctx).get("velo_linux_sigma_triage")
+    if not t:
+        return ""
+    cols = {r[0] for r in ctx.con.execute(f"DESCRIBE {qi(t)}").fetchall()}
+    if not {"Title", "Level"} <= cols:
+        return ""
+    get = lambda c: f"CAST({qi(c)} AS VARCHAR)" if c in cols else "NULL"
+    # auditd hits carry their detail in Summary / Process / Data / User rather than Details
+    extra = [c for c in ("Summary", "Process", "Data", "User") if c in cols]
+    ex_sql = ", ".join(f"to_json({qi(c)})" for c in extra) or "NULL"
+    n = 0
+    for title, level, ts, channel, details, path, row_id, *ex in ctx.con.execute(
+            f"SELECT Title, Level, {get('Timestamp')}, {get('Channel')}, {get('Details')}, {get('OSPath')}, row_id, "
+            f"{ex_sql} FROM {qi(t)}").fetchall():
+        n += 1
+        if not details:
+            parts = []
+            for v in ex:
+                try:
+                    parts.append(flat(json.loads(v)) if v else "")
+                except ValueError:
+                    pass
+            details = ", ".join(p for p in parts if p)
+        col.add("velociraptor:sigma", title, level, ts=(ts or "").replace("T", " ")[:26] or None,
+                summary=f"{channel or path or ''}: {(details or '')[:400]}", node="velo_linux_sigma_triage",
+                row_id=row_id, group=channel or "")
+    return f"velociraptor sigma {n:,}"
+
+
 # ---------------- Chainsaw ----------------
 
 def chainsaw(ctx, col):
@@ -619,7 +650,7 @@ def suppressed_sql():
 def run(ctx):
     col = Collector(ctx)
     msgs = []
-    for fn in (hx_alerts, hayabusa, velo_hayabusa, chainsaw, own_rules, lolrmm, loldrivers, signature_base, keywords):
+    for fn in (hx_alerts, hayabusa, velo_hayabusa, velo_sigma, chainsaw, own_rules, lolrmm, loldrivers, signature_base, keywords):
         try:
             m = fn(ctx, col)
             if m:

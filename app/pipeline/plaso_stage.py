@@ -17,6 +17,9 @@ from . import REGISTRY, ql, qi, slug
 
 PARSERS = ("winevtx,winreg,prefetch,lnk,olecf,custom_destinations,recycle_bin,esedb,sqlite,text,"
            "windefender_history,winpca_db0,winpca_dic,winjob")
+LINUX_PARSERS = ("systemd_journal,utmp,text/syslog,text/syslog_traditional,text/apt_history,text/dpkg,"
+                 "text/bash_history,text/zsh_extended_history,text/selinux,text/vsftpd,text/popularity_contest,"
+                 "text/snort_fastlog,jsonl,sqlite")
 EPOCH = dt.datetime(1970, 1, 1)
 RE_CHANNEL = re.compile(r"<Channel>([^<]*)</Channel>")
 RE_DATA = re.compile(r'<Data Name="([^"]*)"\s*>([^<]*)</Data>')
@@ -80,7 +83,7 @@ def run(ctx):
     storage = ctx.parsed / "main.plaso"
     workers = os.environ.get("SUNGUR_WORKERS", "4")
     cmd = ["log2timeline.py", "--workers", workers, "--status_view", "none", "--unattended",
-           "--parsers", PARSERS, "--storage_file", str(storage), str(ctx.fs)]
+           "--parsers", LINUX_PARSERS if (ctx.info.get("os") == "linux") else PARSERS, "--storage_file", str(storage), str(ctx.fs)]
     version = plaso_version()
     ctx.log(f"log2timeline {version}: parsing ({workers} workers)")
     t0 = time.time()
@@ -224,5 +227,7 @@ def to_win(loc: str, fs_prefix: str) -> str:
     if loc.startswith(fs_prefix):
         rel = loc[len(fs_prefix):]
         drive, _, rest = rel.partition("/")
+        if drive == "linux":  # Linux collections keep POSIX paths
+            return "/" + rest
         return f"{drive}:\\" + rest.replace("/", "\\")
     return loc

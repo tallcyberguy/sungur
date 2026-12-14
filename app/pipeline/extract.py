@@ -56,8 +56,10 @@ def run(ctx):
     if getattr(ctx, "format", "velociraptor") == "mans":
         from . import mans_source
         return mans_source.extract(ctx)
+    from . import linux_source
+    linux = linux_source.is_linux(ctx.info)
     pre = ctx.prefix
-    stats = {"files": 0, "sparse_rebuilt": 0, "ntfs": 0, "excluded": 0, "skipped": 0,
+    stats = {"uac_files": 0, "uac_skipped": 0, "uac_archives": 0, "files": 0, "sparse_rebuilt": 0, "ntfs": 0, "excluded": 0, "skipped": 0,
              "results": 0, "bytes": 0}
     skipped = []
     (ctx.meta / "results").mkdir(parents=True, exist_ok=True)
@@ -77,17 +79,30 @@ def run(ctx):
             if not rel.startswith("uploads/"):
                 continue
             parts = [unquote(p) for p in rel.split("/")]
+            if linux and len(parts) == 3 and parts[1] == "file" and linux_source.UAC_RE.match(parts[2]):
+                tmp = ctx.ext / "uac_archive" / parts[2]
+                tmp.parent.mkdir(parents=True, exist_ok=True)
+                with zf.open(info) as s, open(tmp, "wb") as d:
+                    shutil.copyfileobj(s, d, 8 << 20)
+                linux_source.unpack_uac(ctx, tmp, stats)
+                tmp.unlink()
+                stats["uac_archives"] += 1
+                continue
+            if linux and len(parts) >= 3 and parts[1] == "auto":  # uploads/auto/<absolute path>
+                parts = parts[:2] + [linux_source.ROOT] + parts[2:]
             if len(parts) < 4:
                 stats["skipped"] += 1
                 continue
-            root = drive_of(parts[1], parts[2])
+            root = linux_source.ROOT if linux and parts[2] == linux_source.ROOT else drive_of(parts[1], parts[2])
             rest = parts[3:]
             if root is None or any(p in ("", ".", "..") or "/" in p or "\x00" in p for p in rest):
                 stats["skipped"] += 1
                 skipped.append(rel)
                 continue
             low = [p.lower() for p in rest]
-            if root.startswith("VSS") or (len(low) > 4 and low[:4] == ["windows", "system32", "config", "regback"]):
+            if linux:
+                base, key = ctx.fs, "files"
+            elif root.startswith("VSS") or (len(low) > 4 and low[:4] == ["windows", "system32", "config", "regback"]):
                 base, key = ctx.excluded, "excluded"
             elif low[0] in NTFS_META:
                 base, key = ctx.ntfs, "ntfs"
@@ -115,5 +130,8 @@ def run(ctx):
     ctx.info["extract"] = stats
     if skipped:
         ctx.info["extract_skipped"] = skipped[:200]
+    if linux:
+        return (f"{stats['files']} files, {stats['uac_archives']} UAC archive(s) with {stats['uac_files']} output "
+                f"files ({stats['uac_skipped']} links/specials skipped), {stats['results']} result sets")
     return (f"{stats['files']} files, {stats['ntfs']} NTFS metadata, {stats['excluded']} excluded, "
             f"{stats['sparse_rebuilt']} sparse rebuilt, {stats['results']} result sets")

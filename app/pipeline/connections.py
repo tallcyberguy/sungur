@@ -351,6 +351,55 @@ def hx_events(tabs):
     return out
 
 
+# ---------------- Linux ----------------
+
+def linux_events(tabs):
+    """Velociraptor Linux.Network.NetstatEnriched snapshot: a connection whose local port is also a listening
+    port counts as inbound."""
+    out = []
+    t = tabs.get("velo_linux_network_netstatenriched")
+    if t:
+        listen = f"(SELECT DISTINCT Lport FROM {qi(t)} WHERE upper(Status) = 'LISTEN')"
+        d = f"CASE WHEN upper(Status) = 'LISTEN' THEN 'listen' WHEN Lport IN {listen} THEN 'in' ELSE 'out' END"
+        out.append(f"""SELECT NULL, {d},
+                  CASE WHEN {d} IN ('listen', 'in') THEN {service_sql('Lport')} ELSE {service_sql('Rport')} END,
+                  lower(Status), Laddr, CAST(Lport AS VARCHAR),
+                  CASE WHEN upper(Status) = 'LISTEN' THEN NULL ELSE Raddr END,
+                  CASE WHEN upper(Status) = 'LISTEN' THEN NULL ELSE CAST(Rport AS VARCHAR) END,
+                  NULL, NULL, coalesce(ProcInfo.Name, CallChain), 'velociraptor:netstat',
+                  concat_ws(' ', Status, 'pid ' || Pid, left(ProcInfo.CommandLine, 200)),
+                  'velo_linux_network_netstatenriched', CAST(row_id AS VARCHAR) FROM {qi(t)}""")
+    # sshd logons and failures from syslog / auth.log; the journal only when there is no syslog (same lines).
+    # Plaso's ssh plugin misses ISO-timestamped auth.log (Ubuntu 22.04+), so the generic lines are read here.
+    src = tabs.get("syslog_line") or tabs.get("systemd_journal")
+    node = "syslog_line" if tabs.get("syslog_line") else "systemd_journal"
+    if src:
+        label = "auth.log" if node == "syslog_line" else "journal"
+        ok = r"^Accepted (\S+) for (\S+) from (\S+) port (\d+)"
+        bad = (r"^(?:Failed (?:\S+) for (?:invalid user )?(\S+)|Invalid user (\S*)) from (\S+) port (\d+)")
+        where = "reporter LIKE 'sshd%' AND (source IS NULL OR NOT starts_with(source, '/var/lib/'))"
+        out.append(f"""SELECT CAST("Content Modification Time" AS VARCHAR), 'in', 'SSH', 'success', NULL, NULL,
+                  regexp_extract(body, {ql(ok)}, 3), regexp_extract(body, {ql(ok)}, 4), NULL,
+                  regexp_extract(body, {ql(ok)}, 2), 'sshd', {ql(label)}, regexp_extract(body, {ql(ok)}, 1),
+                  {ql(node)}, CAST(row_id AS VARCHAR) FROM {qi(src)} WHERE {where} AND regexp_matches(body, {ql(ok)})""")
+        out.append(f"""SELECT CAST("Content Modification Time" AS VARCHAR), 'in', 'SSH', 'failed', NULL, NULL,
+                  regexp_extract(body, {ql(bad)}, 3), regexp_extract(body, {ql(bad)}, 4), NULL,
+                  coalesce(nullif(regexp_extract(body, {ql(bad)}, 1), ''), regexp_extract(body, {ql(bad)}, 2)),
+                  'sshd', {ql(label)}, left(body, 200), {ql(node)}, CAST(row_id AS VARCHAR) FROM {qi(src)}
+                  WHERE {where} AND regexp_matches(body, {ql(bad)})""")
+    # wtmp / btmp (type 7 = user logon; btmp holds failed logons) only when auth.log is missing: same events
+    t = tabs.get("linux_utmp_event")
+    if t and not src:
+        out.append(f"""SELECT CAST("Content Modification Time" AS VARCHAR), 'in',
+                  CASE WHEN regexp_matches(coalesce(terminal, ''), '^(pts|ssh)') THEN 'SSH' ELSE 'Console' END,
+                  CASE WHEN source LIKE '%btmp%' THEN 'failed' ELSE 'success' END, NULL, NULL,
+                  nullif(nullif(ip_address, '0.0.0.0'), '::'), NULL, nullif(hostname, ''), username, NULL,
+                  CASE WHEN source LIKE '%btmp%' THEN 'btmp' ELSE 'wtmp' END, concat_ws(' ', 'terminal', terminal),
+                  'linux_utmp_event', CAST(row_id AS VARCHAR) FROM {qi(t)}
+                  WHERE type = '7' AND (nullif(nullif(ip_address, '0.0.0.0'), '::') IS NOT NULL OR source LIKE '%btmp%')""")
+    return out
+
+
 # ---------------- assemble ----------------
 
 def run(ctx):
@@ -374,6 +423,7 @@ def run(ctx):
         parts += evtx_events(evtx)
     parts += ual_events(tabs)
     parts += hx_events(tabs)
+    parts += linux_events(tabs)
     t0 = time.time()
     con.execute("DROP TABLE IF EXISTS conn_events")
     if not parts:

@@ -142,6 +142,42 @@ plaso:
   windows:defender:history:
     {group: System, label: Defender detection history}
 
+  # ---- Linux
+  syslog:line:
+    {group: Event logs, label: Syslog / auth.log, columns: [Content Modification Time, reporter, pid, body, hostname]}
+  systemd:journal:
+    {group: Event logs, label: systemd journal, columns: [Content Modification Time, reporter, pid, body, hostname]}
+  syslog:ssh:login:
+    {group: Accounts, label: SSH logons (auth.log), columns: [Content Modification Time, username, ip_address, port, authentication_method, protocol, body]}
+  syslog:ssh:failed_connection:
+    {group: Accounts, label: SSH failed connections (auth.log)}
+  syslog:ssh:opened_connection:
+    {group: Accounts, label: SSH opened connections (auth.log)}
+  linux:utmp:event:
+    {group: Accounts, label: Logon records (wtmp / btmp / utmp), columns: [Content Modification Time, username, ip_address, hostname, terminal, type, pid, exit_status]}
+  syslog:cron:task_run:
+    {group: Persistence, label: Cron runs (syslog), columns: [Content Modification Time, username, command, reporter, pid]}
+  linux:apt_history_log:entry:
+    {group: System, label: apt history, columns: [Start Time, command_line, requester, packages, command]}
+  linux:dpkg_log:entry:
+    {group: System, label: dpkg log, columns: [Added Time, body]}
+  docker:container:log:entry:
+    {group: System, label: Docker container logs, columns: [Content Modification Time, container_identifier, log_source, log_line]}
+  docker:container:configuration:
+    {group: System, label: Docker container configuration}
+  bash:history:command:
+    {group: Execution, label: Shell history (timestamped)}
+  shell:zsh:history:
+    {group: Execution, label: zsh history (timestamped)}
+  selinux:line:
+    {group: Event logs, label: Audit log (Plaso)}
+  firefox:cookie:entry:
+    {group: Browsers, label: Firefox cookies}
+  firefox:places:bookmark:
+    {group: Browsers, label: Firefox bookmarks}
+  firefox:places:bookmark_folder:
+    {group: Browsers, label: Firefox bookmark folders}
+
   # ---- Other
   vsftpd:log:
     {group: Other, label: vsftpd log (text parser match)}
