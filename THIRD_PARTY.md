@@ -12,6 +12,7 @@ AGPL, GPL and RPL components and keeping the DRL attribution).
 | Component | Use in Sungur | Licence | Source |
 |---|---|---|---|
 | Cytoscape.js 3.35.1 (`app/static/vendor/cytoscape.min.js`, unmodified, licence header kept) | Network map in the Connections tab | MIT, Copyright (c) 2016-2026 The Cytoscape Consortium | https://github.com/cytoscape/cytoscape.js |
+| CyberChef 11.7.0 (downloaded at build into `/opt/cyberchef`, pinned by SHA-256, unmodified except the `.gz`/`.br` copies removed) | Toolbox: any decoding the native tabs do not cover, served at `/cyberchef/` | Apache-2.0, Crown Copyright | https://github.com/gchq/CyberChef |
 
 ## Tools in the image
 
@@ -44,6 +45,16 @@ author's permission first.
 
 The DRL 1.1 rule sets above (hayabusa-rules, SigmaHQ Sigma rules, signature-base) are used unmodified. Their
 authors are credited in each rule's `author` field and in the source repositories linked above.
+
+## External services (optional)
+
+Sungur calls these only when an operator configures their own key. Their terms of service apply to that key and its
+use. No code or data from them is bundled.
+
+| Service | Use in Sungur | API |
+|---|---|---|
+| VirusTotal | Reputation of public IP addresses (and file hashes) | https://docs.virustotal.com/reference/overview |
+| AbuseIPDB | Abuse reports for public IP addresses | https://docs.abuseipdb.com/ |
 
 ## Projects Sungur's code is adapted from
 

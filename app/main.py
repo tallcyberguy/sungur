@@ -2,6 +2,7 @@
 import datetime as dt
 import decimal
 import json
+import logging
 import os
 import re
 import shutil
@@ -15,15 +16,20 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import auth, chronicle as chron, dashboard, hxapi, store
+from . import auth, chronicle as chron, dashboard, hxapi, hxstore, store, ti, tiapi, tihash
 
 STATIC = Path(__file__).parent / "static"
 app = FastAPI(title="Sungur", docs_url=None, redoc_url=None)
 app.middleware("http")(auth.middleware)  # every route needs a session except the login page
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
+CYBERCHEF = Path(os.environ.get("SUNGUR_CYBERCHEF", "/opt/cyberchef"))
+if (CYBERCHEF / "index.html").is_file():  # baked into the image; absent in a bare dev checkout
+    app.mount("/cyberchef", StaticFiles(directory=CYBERCHEF, html=True), name="cyberchef")
 store.init()
 app.include_router(hxapi.router)
 app.include_router(dashboard.router)
+ti.init()
+app.include_router(tiapi.router)
 
 STATE_ORDER = ["not_uploaded", "missing_in_zip", "partial", "sparse", "empty", "complete"]
 
@@ -421,6 +427,22 @@ def has_table(cur, name):
     return cur.execute("SELECT count(*) FROM information_schema.tables WHERE table_name = ?", (name,)).fetchone()[0] > 0
 
 
+log = logging.getLogger("sungur")
+TI_FCOLS = ["finding_id", "source", "rule_id", "rule_title", "level", "mitre", "ts", "summary", "node", "row_id",
+            "details", "author", "rule_group", "suppressed"]
+
+
+def ti_finding_rows(cid):
+    cur = store.case_db(cid)
+    if cur is None:
+        return []
+    try:
+        return tihash.finding_rows(cid, cur)
+    except Exception as e:  # noqa: BLE001  (threat intel must never break the findings page)
+        log.warning("threat intel findings for %s: %s", cid, e)
+        return []
+
+
 def findings_cte(cid):
     """SQL prefix that exposes `fx` = findings with the analyst's suppress overrides applied."""
     over = analyst(cid).get("suppress", {})
@@ -441,10 +463,19 @@ def findings_cte(cid):
         params += [x for pair in benign for x in pair]
     else:
         b = "b(bnode, brow) AS (SELECT NULL::VARCHAR, NULL::BIGINT WHERE FALSE)"
+    # threat intel findings (files VirusTotal calls malicious) are derived on read and joined in as rows
+    trows = ti_finding_rows(cid)
+    if trows:
+        t = ("t(" + ", ".join(TI_FCOLS) + ") AS (VALUES " + ", ".join(
+            ["(?::BIGINT, ?, ?, ?, ?, ?, ?::TIMESTAMP, ?, ?, ?::BIGINT, ?, ?, ?, ?::BOOLEAN)"] * len(trows)) + ")")
+        params += [r[c] for r in trows for c in TI_FCOLS]
+        fsrc = "(SELECT * FROM findings UNION ALL BY NAME SELECT * FROM t)"
+    else:
+        t, fsrc = "t(x) AS (SELECT 1 WHERE FALSE)", "findings"
     # a row the analyst cleared as benign hides its own hits (the rule stays on for every other row)
-    sql = (f"WITH {o}, {b}, fx AS (SELECT f.* EXCLUDE (suppressed), "
+    sql = (f"WITH {o}, {b}, {t}, fx AS (SELECT f.* EXCLUDE (suppressed), "
            f"(coalesce(o.osup, f.suppressed) OR b.bnode IS NOT NULL) AS suppressed, "
-           f"f.suppressed AS default_suppressed, b.bnode IS NOT NULL AS benign FROM findings f "
+           f"f.suppressed AS default_suppressed, b.bnode IS NOT NULL AS benign FROM {fsrc} f "
            f"LEFT JOIN o ON o.osrc = f.source AND o.otitle = f.rule_title "
            f"LEFT JOIN b ON b.bnode = f.node AND b.brow = f.row_id) ")
     return sql, params
@@ -663,8 +694,9 @@ def default_title(cur, cid, node, row_id, summary):
     """The strongest tool finding on the row, else the start of the row's summary."""
     if has_table(cur, "findings"):
         rank = "CASE level " + " ".join(f"WHEN '{l}' THEN {i}" for i, l in enumerate(LEVELS)) + " ELSE 9 END"
-        r = cur.execute(f"SELECT rule_title FROM findings WHERE node = ? AND row_id = ? ORDER BY suppressed, {rank} "
-                        f"LIMIT 1", (node, row_id)).fetchone()
+        cte, p0 = findings_cte(cid)
+        r = cur.execute(cte + f"SELECT rule_title FROM fx WHERE node = ? AND row_id = ? ORDER BY suppressed, {rank} "
+                        f"LIMIT 1", p0 + [node, row_id]).fetchone()
         if r and r[0]:
             return r[0][:200]
     return (summary or f"{node} row {row_id}")[:120]
@@ -870,8 +902,15 @@ def tl_where(start, end, q, groups, subs_off, mft, only_findings, min_level, cur
         conds.append("node <> 'mft'")
     if only_findings:
         ranks = LEVELS[:LEVELS.index(min_level) + 1] if min_level in LEVELS else LEVELS
-        conds.append("flevel IN (" + ",".join("?" * len(ranks)) + ")")
-        params += ranks
+        tirows = [r for r in ti_finding_rows(cid) if r["level"] in ranks] if cid else []
+        if tirows:
+            keys = sorted({(r["node"], r["row_id"]) for r in tirows})
+            conds.append("(flevel IN (" + ",".join("?" * len(ranks)) + ") OR (node || ':' || row_id) IN ("
+                         + ",".join("?" * len(keys)) + "))")
+            params += ranks + [f"{n}:{r}" for n, r in keys]
+        else:
+            conds.append("flevel IN (" + ",".join("?" * len(ranks)) + ")")
+            params += ranks
     if filters:
         fc, fp = filter_conds(cur, filters, cid)
         conds += fc
@@ -913,13 +952,25 @@ def timeline(cid: str, start: str = "", end: str = "", q: str = "", groups: str 
                        f"ORDER BY ts {d}, node, row_id LIMIT {limit} OFFSET {max(0, offset)}", params).fetchall()
     labels = dict(cur.execute("SELECT id, label FROM nodes").fetchall())
     marks = case_marks(cid, cur)
+    tif = {}
+    for t in ti_finding_rows(cid):
+        k = f"{t['node']}:{t['row_id']}"
+        if k not in tif or LEVELS.index(t["level"]) < LEVELS.index(tif[k]):
+            tif[k] = t["level"]
 
     def mk(node, rid):
         m = marks.get(f"{node}:{rid}") or {}
         return dict(verdict=m.get("verdict") or "", tags=m.get("tags") or [], note=bool(m.get("note")))
+
+    def lv(node, rid, fcount, flevel):  # a threat intel finding on the row counts like a rule hit
+        t = tif.get(f"{node}:{rid}")
+        if not t:
+            return dict(fcount=fcount, flevel=flevel)
+        best = t if not flevel or flevel not in LEVELS or LEVELS.index(t) < LEVELS.index(flevel) else flevel
+        return dict(fcount=(fcount or 0) + 1, flevel=best, ti=True)
     return {"total": total, "rows": [dict(ts=jv(r[0]), desc=r[1], node=r[2], label=labels.get(r[2], r[2]),
-                                          row_id=r[3], group=r[4], sub=r[5], summary=r[6], fcount=r[7],
-                                          flevel=r[8], **mk(r[2], r[3])) for r in rows]}
+                                          row_id=r[3], group=r[4], sub=r[5], summary=r[6],
+                                          **lv(r[2], r[3], r[7], r[8]), **mk(r[2], r[3])) for r in rows]}
 
 
 def epoch_of(text):
@@ -1137,9 +1188,13 @@ def conn_summary(cid: str):
 
 @app.get("/api/cases/{cid}/connections/endpoints")
 def conn_endpoints(cid: str, direction: str = "", scope: str = "", service: str = "", q: str = "", noise: int = 0,
-                   sort: str = "events", dir: str = "desc", offset: int = 0, limit: int = 200):
+                   sort: str = "events", dir: str = "desc", offset: int = 0, limit: int = 200, ti_flag: int = 0):
     cur = need_db(cid)
     conds, params = conn_filters("", scope, service, q, bool(noise), "remote, names, accounts, processes, services")
+    if ti_flag:  # only endpoints VirusTotal / AbuseIPDB flag (malicious or suspicious)
+        flagged = [v for v, c in case_ti(cur).items() if c and c["verdict"] in ("malicious", "suspicious")]
+        conds.append("remote IN (" + ",".join("?" * len(flagged)) + ")" if flagged else "false")
+        params += flagged
     if direction == "in":
         conds.append("inbound > 0")
     elif direction == "out":
@@ -1152,7 +1207,123 @@ def conn_endpoints(cid: str, direction: str = "", scope: str = "", service: str 
     rows = cur.execute(f"SELECT {', '.join(qi(c) for c in cols)} FROM conn_endpoints {where} "
                        f"ORDER BY {order} {'ASC' if dir == 'asc' else 'DESC'} NULLS LAST, remote "
                        f"LIMIT {max(1, min(limit, 500))} OFFSET {max(0, offset)}", params).fetchall()
-    return {"total": total, "rows": [dict(zip(cols, [jv(v) for v in r])) for r in rows]}
+    out = [dict(zip(cols, [jv(v) for v in r])) for r in rows]
+    tmap = ti_compact([r["remote"] for r in out if r["scope"] == "public"])
+    for r in out:
+        r["ti"] = tmap.get(r["remote"])
+    return {"total": total, "rows": out}
+
+
+# ---------------- threat intel for a case (VirusTotal, AbuseIPDB; see ti.py) ----------------
+
+def case_public_ips(cur):
+    """Public, non-noise remote IPs of the case, busiest first, that may be sent out."""
+    if not has_table(cur, "conn_endpoints"):
+        return []
+    rows = cur.execute("SELECT remote FROM conn_endpoints WHERE scope = 'public' AND NOT noise ORDER BY events DESC").fetchall()
+    return [r[0] for r in rows if ti.allowed(r[0])[1] is None]
+
+
+def ti_compact(values):
+    cached = ti.cached_many(values)
+    return {v: ti.compact(v, "ip", cached[v]) for v in values if v in cached}
+
+
+def case_ti(cur):
+    return ti_compact(case_public_ips(cur))
+
+
+@app.get("/api/cases/{cid}/ti")
+def case_ti_state(cid: str):
+    cur = need_db(cid)
+    ips = case_public_ips(cur)
+    res = ti_compact(ips)
+    counts = {"public_ips": len(ips), "looked_up": len(res),
+              "malicious": sum(1 for c in res.values() if c and c["verdict"] == "malicious"),
+              "suspicious": sum(1 for c in res.values() if c and c["verdict"] == "suspicious")}
+    return {"status": ti.status(), "counts": counts, "jobs": ti.case_jobs(cid, kind="ip")}
+
+
+def ti_report(cid, cur):
+    """Threat intel block for the case report: what was checked, and every flagged IP and file (cached results)."""
+    try:
+        ips = case_public_ips(cur)
+        ipc = ti_compact(ips)
+        cands = tihash.candidates(cid, cur)
+        cached = ti.cached_many([c["value"] for c in cands])
+        files = []
+        for c in cands:
+            vt = (cached.get(c["value"]) or {}).get("virustotal")
+            if not vt or not vt.get("found"):
+                continue
+            verdict = ti.hash_verdict([vt])[0]
+            if verdict in ("malicious", "suspicious"):
+                files.append({"hash": c["value"], "verdict": verdict, "virustotal": vt.get("detection_rate"),
+                              "threat_label": vt.get("popular_threat_names"), "vt_name": vt.get("file_name"),
+                              "path_in_case": c.get("path"), "rows": c["rows"], "sha256": vt.get("sha256"),
+                              "checked": dt.datetime.fromtimestamp(vt["_fetched"], dt.timezone.utc).isoformat(timespec="seconds")})
+        flagged_ips = [{"ip": v, **{k: x[k] for k in ("verdict", "confidence", "vt", "abuse", "reports", "tor", "as_owner", "country")},
+                        "checked": dt.datetime.fromtimestamp(x["fetched"], dt.timezone.utc).isoformat(timespec="seconds")}
+                       for v, x in ipc.items() if x and x["verdict"] in ("malicious", "suspicious")]
+        rank = {"malicious": 0, "suspicious": 1}
+        return {"note": "Cached VirusTotal and AbuseIPDB results (lookups only; results are kept for a week). "
+                        "Malicious files are also listed in findings, source threatintel.",
+                "checked": {"public_ips": len(ips), "public_ips_checked": len(ipc),
+                            "file_hashes": len(cands), "file_hashes_checked": sum(1 for c in cands if c["value"] in cached)},
+                "ips": sorted(flagged_ips, key=lambda x: (rank[x["verdict"]], x["ip"])),
+                "files": sorted(files, key=lambda x: (rank[x["verdict"]], x["path_in_case"] or ""))}
+    except Exception as e:  # noqa: BLE001  (never break the report)
+        log.warning("threat intel report for %s: %s", cid, e)
+        return {"error": str(e)}
+
+
+@app.get("/api/cases/{cid}/ti/hashes")
+def case_ti_hashes(cid: str):
+    """File hashes of the case: how many, how many checked, how many malicious (each one a finding)."""
+    cur = need_db(cid)
+    cands = tihash.candidates(cid, cur)
+    vals = [c["value"] for c in cands]
+    cached = ti.cached_many(vals)
+    comp = {v: ti.compact(v, "hash", cached[v]) for v in vals if v in cached}
+    tiers = {}
+    for c in cands:
+        t = tiers.setdefault(c["tier"], {"tier": c["tier"], "hashes": 0, "checked": 0})
+        t["hashes"] += 1
+        t["checked"] += c["value"] in comp
+    rows = ti_finding_rows(cid)
+    return {"status": ti.status(), "jobs": ti.case_jobs(cid, kind="hash"),
+            "counts": {"hashes": len(cands), "checked": len(comp),
+                       "malicious": sum(1 for x in comp.values() if x and x["verdict"] == "malicious"),
+                       "suspicious": sum(1 for x in comp.values() if x and x["verdict"] == "suspicious"),
+                       "finding_rows": len(rows), "malicious_in_case": len({json.loads(r["details"])["hash"] for r in rows})},
+            "tiers": [tiers[k] for k in sorted(tiers)], "bulk_cap": ti.bulk_cap()}
+
+
+class EnrichReq(BaseModel):
+    kind: str = "ips"
+
+
+@app.post("/api/cases/{cid}/ti/enrich")
+def case_ti_enrich(cid: str, req: EnrichReq, request: Request):
+    """Queue the case's public IPs for VirusTotal + AbuseIPDB (tisync works through them within the limits)."""
+    user = hxapi.need(request, "analyst")
+    if req.kind not in ("ips", "hashes"):
+        raise HTTPException(400, "kind must be ips or hashes")
+    kind = "ip" if req.kind == "ips" else "hash"
+    if not any(ti.api_key(s) for s in ti.sources_for(kind)):
+        raise HTTPException(409, "no threat intel key configured: add one on Administration > Settings, or in .env")
+    cur = need_db(cid)
+    running = ti.active_job(cid, kind)
+    if running:
+        return {"job": running["id"], "existing": True}
+    pool = case_public_ips(cur) if kind == "ip" else [c["value"] for c in tihash.candidates(cid, cur)]
+    todo = [v for v in pool if ti.missing_sources(v, kind)]
+    cap = ti.bulk_cap()
+    skipped = max(0, len(todo) - cap)
+    todo = todo[:cap]
+    jid = ti.new_job(cid, kind, todo, user)
+    hxstore.audit(user, "ti.enrich", None, cid, detail={"job": jid, "kind": kind, "queued": len(todo), "over_cap": skipped})
+    return {"job": jid, "queued": len(todo), "over_cap": skipped}
 
 
 @app.get("/api/cases/{cid}/connections/events")
@@ -1264,11 +1435,12 @@ def conn_graph(cid: str, start: str = "", end: str = "", q: str = "", noise: int
             f"SELECT coalesce({col}, ''), count(*) FROM conn_events {fwhere} GROUP BY 1 ORDER BY 2 DESC LIMIT {lim}",
             fparams).fetchall()]
     rng = cur.execute(f'SELECT min("Event Time"), max("Event Time") FROM conn_events {fwhere}', fparams).fetchone()
+    tmap = ti_compact([r[0] for r in nodes if r[1] == "public"])
     return {"available": True, "host": host.get("hostname") or "this host", "local_ips": local_ips,
             "total_nodes": total_nodes, "events": sum(r[2] for r in nodes),
             "nodes": [dict(id=r[0], scope=r[1], events=r[2], inbound=r[3], outbound=r[4], failed=r[5], flagged=r[6],
                            names=r[7], services=cap(r[8]), accounts=cap(r[9]), processes=cap(r[10]),
-                           ports=cap(r[11], 15), first=jv(r[12]), last=jv(r[13])) for r in nodes],
+                           ports=cap(r[11], 15), first=jv(r[12]), last=jv(r[13]), ti=tmap.get(r[0])) for r in nodes],
             "edges": [dict(remote=r[0], direction=r[1], service=r[2], events=r[3], failed=r[4], flagged=r[5],
                            accounts=cap(r[6], 10), first=jv(r[7]), last=jv(r[8])) for r in edges if r[0] in keep],
             "facets": facets, "first": jv(rng[0]), "last": jv(rng[1])}
@@ -1427,6 +1599,7 @@ def export_report(cid: str):
                      "regback_changes": q("SELECT * EXCLUDE (row_id) FROM reg_regback"),
                      "usb": q("SELECT * EXCLUDE (row_id) FROM reg_usb")},
         "parser_runs": q("SELECT stage, tool, version, status, \"rows\", warnings, message FROM parser_runs"),
+        "threat_intel": ti_report(cid, cur),
     }
     body = json.dumps(rep, ensure_ascii=False, indent=1, default=str)
     return Response(body, media_type="application/json",

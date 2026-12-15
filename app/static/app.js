@@ -79,6 +79,8 @@ async function route() {
       await dashRoute();
     } else if (parts[0] === "hx") {
       await hxRoute(parts.slice(1));
+    } else if (parts[0] === "settings") {
+      await settingsPage();
     } else {
       await home();
     }
@@ -600,6 +602,8 @@ async function openRow(cid, node, rid, label, extra, opts) {
       h("div", { class: "flist" }, d.findings.map((f) => h("div", {}, lvl(f.level), " ", h("span", { class: f.suppressed ? "muted" : "" }, f.title),
         h("span", { class: "muted" }, ` · ${f.source}`))))));
   }
+  const tiSec = tiDrawerSection(cid, d.fields);
+  if (tiSec) head.push(tiSec);
   head.push(h("div", { class: "drawer-actions" },
     node !== view.evNode ? h("button", { onclick: () => { location.hash = `#/case/${cid}/evidence/${node}`; } }, "Open artifact") : null,
     extra || null));
@@ -611,10 +615,10 @@ async function openRow(cid, node, rid, label, extra, opts) {
         h("div", { class: "ekv" }, Object.entries(obj).filter(([, x]) => x != null && x !== "").map(([kk, x]) => {
           const xs = typeof x === "object" ? JSON.stringify(x) : String(x);
           return h("div", { class: "ekr" }, h("span", { class: "ekk" }, kk), h("span", { class: "evv" }, xs),
-            typeof x === "object" ? null : fx({ col: k, key: kk, v: xs }));
+            typeof x === "object" ? null : fx({ col: k, key: kk, v: xs }), tbx(xs));
         })));
     }
-    return h("div", { class: "field" }, h("div", { class: "k" }, k, s.length <= 500 ? fx({ col: k, v: s }) : null), h("div", { class: "v" }, s));
+    return h("div", { class: "field" }, h("div", { class: "k" }, k, s.length <= 500 ? fx({ col: k, v: s }) : null, tbx(s)), h("div", { class: "v" }, s));
   }));
   $("#drawer").hidden = false;
 }
@@ -739,7 +743,7 @@ const LEVELS = ["critical", "high", "medium", "low", "info"];
 const lvl = (l) => h("span", { class: `lv lv-${l}` }, l === "medium" ? "med" : l === "critical" ? "crit" : l);
 const SRC_LABEL = { hayabusa: "Hayabusa", "velociraptor": "Velociraptor (live results)",
   "velociraptor:hayabusa": "Velociraptor (live Hayabusa)", "velociraptor:sigma": "Velociraptor (live Sigma)", chainsaw: "Chainsaw", "tv-rule": "Sungur rules",
-  "list:lolrmm": "LOLRMM", "list:loldrivers": "LOLDrivers", "list:signature-base": "signature-base IOCs", "list:keywords": "ThreatHunting-Keywords", hx: "Trellix HX alerts" };
+  "list:lolrmm": "LOLRMM", "list:loldrivers": "LOLDrivers", "list:signature-base": "signature-base IOCs", "list:keywords": "ThreatHunting-Keywords", hx: "Trellix HX alerts", threatintel: "Threat intel (VirusTotal)" };
 const fState = {};
 
 async function findingsView(cid) {
@@ -748,7 +752,8 @@ async function findingsView(cid) {
   const bar = h("div", { class: "fbar" });
   const marksBox = h("div");
   const list = h("div", { class: "card", style: "padding:0" });
-  main(h("div", { class: "page wide" }, bar, marksBox, list));
+  const tiBox = tiHashBar(cid, () => load());
+  main(h("div", { class: "page wide" }, bar, tiBox, marksBox, list));
   st.mv = st.mv || ""; st.mt = st.mt || "";
   async function loadMarks() {
     const m = await api(`/api/cases/${cid}/marks`);
@@ -891,6 +896,12 @@ function filterLabel(x) {
   return [x.f, x.label || x.v];
 }
 const sameFilter = (a, b) => a.f === b.f && a.v === b.v && (a.col || "") === (b.col || "") && (a.key || "") === (b.key || "") && (a.node || "") === (b.node || "");
+// drawer field -> Investigator Toolbox (toolbox.js); shown on hover like the filter buttons
+function tbx(v) {
+  if (!window.Toolbox || String(v).length < 6) return null;
+  return h("span", { class: "fx" }, h("button", { class: "fxb", title: "Decode this value in the Toolbox (Base64, PowerShell, timestamps…)",
+    onmousedown: (e) => e.stopPropagation(), onclick: (e) => { e.stopPropagation(); window.Toolbox.open(String(v)); } }, "⚒"));
+}
 function fxButtons(add, flt) {
   const b = (neg, sym, tip) => h("button", { class: "fxb", title: tip, onmousedown: (e) => e.stopPropagation(),
     onclick: (e) => { e.stopPropagation(); add({ ...flt, neg }); } }, sym);
@@ -1063,7 +1074,8 @@ async function timelineView(cid, around) {
     if (!t || t.length > 300 || !s.rangeCount || !tableBox.contains(s.anchorNode)) { pop.hidden = true; return; }
     const rc = s.getRangeAt(0).getBoundingClientRect();
     const go = (neg) => { pop.hidden = true; s.removeAllRanges(); addFilter({ f: "summary", v: t, neg }); };
-    pop.replaceChildren(h("button", { onclick: () => go(false) }, "+ contains"), h("button", { onclick: () => go(true) }, "− not contains"));
+    pop.replaceChildren(h("button", { onclick: () => go(false) }, "+ contains"), h("button", { onclick: () => go(true) }, "− not contains"),
+      ...(window.Toolbox ? window.Toolbox.selButtons(t, () => { pop.hidden = true; s.removeAllRanges(); }) : []));
     pop.style.left = `${rc.left + window.scrollX}px`; pop.style.top = `${rc.bottom + window.scrollY + 6}px`; pop.hidden = false;
   }, 0));
   document.addEventListener("mousedown", (e) => { if (!pop.contains(e.target)) pop.hidden = true; });
@@ -1103,7 +1115,8 @@ async function connectionsView(cid, sub) {
 async function connEndpoints(cid, st, s, body) {
   const bar = h("div", { class: "fbar" });
   const box = h("div", { class: "card", style: "padding:0" });
-  body.replaceChildren(bar, box);
+  const tiBar = tiCaseBar(cid, st, () => reload(), () => load());  // filter toggled / enrichment progressed
+  body.replaceChildren(tiBar, bar, box);
   let timer = null;
   function drawBar() {
     const chip = (on, label, fn) => h("span", { class: `chip ${on ? "on" : ""}`, onclick: fn }, label);
@@ -1121,24 +1134,27 @@ async function connEndpoints(cid, st, s, body) {
   }
   const reload = () => { st.offset = 0; drawBar(); load(); };
   async function load() {
-    const qs = new URLSearchParams({ direction: st.direction, scope: [...st.scope].join(","), service: st.service, q: st.q, noise: st.noise ? 1 : 0, sort: st.sort, dir: st.dir, offset: st.offset, limit: 200 });
+    const qs = new URLSearchParams({ direction: st.direction, scope: [...st.scope].join(","), service: st.service, q: st.q, noise: st.noise ? 1 : 0, sort: st.sort, dir: st.dir, offset: st.offset, limit: 200, ti_flag: st.tiFlag ? 1 : 0 });
     const d = await api(`/api/cases/${cid}/connections/endpoints?${qs}`);
     const th = (k, l) => h("th", { onclick: () => { st.dir = st.sort === k && st.dir === "desc" ? "asc" : "desc"; st.sort = k; load(); } }, l, st.sort === k ? h("span", { class: "arr" }, st.dir === "desc" ? "▼" : "▲") : null);
     box.replaceChildren(
-      h("table", { class: "g fg" }, h("tr", {}, th("remote", "Remote"), th("scope", "Scope"), th("services", "Services"), th("inbound", "In"), th("outbound", "Out"),
+      h("table", { class: "g fg" }, h("tr", {}, th("remote", "Remote"), th("scope", "Scope"), h("th", { title: "VirusTotal / AbuseIPDB (cached results)" }, "Threat intel"), th("services", "Services"), th("inbound", "In"), th("outbound", "Out"),
         th("logons_ok", "Logons ok"), th("logons_failed", "Failed"), th("accounts", "Accounts"), th("processes", "Processes"), th("First Seen", "First seen"), th("Last Seen", "Last seen"), th("sources", "Sources")),
         d.rows.map((r) => {
           const open = st.open === r.remote;
           const tr = h("tr", { class: open ? "sel" : "", onclick: () => { st.open = open ? null : r.remote; load(); } },
             h("td", {}, h("b", { class: "mono" }, r.remote), r.names ? h("div", { class: "muted small" }, r.names) : null),
-            h("td", {}, pill(r.scope || "?", SCOPE_CLS[r.scope] || "muted")), h("td", {}, r.services),
+            h("td", {}, pill(r.scope || "?", SCOPE_CLS[r.scope] || "muted")), h("td", { class: "nowrap" }, r.scope === "public" ? tiCell(r.ti) : null), h("td", {}, r.services),
             h("td", { class: "num" }, fmt(r.inbound)), h("td", { class: "num" }, fmt(r.outbound)),
             h("td", { class: "num" }, r.logons_ok ? fmt(r.logons_ok) : ""), h("td", { class: "num", style: r.logons_failed ? "color:var(--warn)" : "" }, r.logons_failed ? fmt(r.logons_failed) : ""),
             h("td", { class: "wrap small" }, r.accounts), h("td", { class: "wrap small" }, r.processes),
             h("td", { class: "ts" }, (r["First Seen"] || "").slice(0, 19)), h("td", { class: "ts" }, (r["Last Seen"] || "").slice(0, 19)), h("td", { class: "muted small" }, r.sources));
           if (!open) return tr;
-          const cell = h("td", { colspan: 12, class: "hits" });
-          connEventsTable(cid, { remote: r.remote, noise: 1 }, cell);
+          const cell = h("td", { colspan: 13, class: "hits" });
+          const evBox = h("div");
+          cell.append(...(r.scope === "public" ? [h("div", { class: "ticard", onclick: (e) => e.stopPropagation() }), evBox] : [evBox]));
+          if (r.scope === "public") tiCard(r.remote, cid, cell.firstChild);
+          connEventsTable(cid, { remote: r.remote, noise: 1 }, evBox);
           return [tr, h("tr", { class: "hitsrow" }, cell)];
         })),
       h("div", { class: "pager" }, h("span", { class: "muted" }, d.total ? `${fmt(st.offset + 1)}–${fmt(Math.min(st.offset + 200, d.total))} of ${fmt(d.total)} endpoints` : "No endpoints match."),

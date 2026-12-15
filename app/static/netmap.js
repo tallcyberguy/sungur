@@ -124,9 +124,10 @@ async function connMap(cid, body) {
     }
     for (const n of data.nodes) {
       const size = 14 + 26 * Math.log10(1 + n.events) / Math.log10(1 + maxE);
-      const show = data.nodes.length <= 60 || labelled.has(n.id) || n.flagged || n.failed || n.scope === "private";
+      const tiv = n.ti && (n.ti.verdict === "malicious" || n.ti.verdict === "suspicious") ? n.ti.verdict : "";
+      const show = data.nodes.length <= 60 || labelled.has(n.id) || n.flagged || n.failed || n.scope === "private" || tiv;
       els.push({ group: "nodes", data: { id: `n:${n.id}`, remote: n.id, label: show ? nmShort(n.names ? `${n.id} (${n.names.split(", ")[0]})` : n.id, 34) : "",
-        kind: n.scope || "other", ring: ringOf[n.id], size, failed: n.failed, flagged: n.flagged, n } });
+        kind: n.scope || "other", ring: ringOf[n.id], size, failed: n.failed, flagged: n.flagged, tiv, n } });
     }
     const maxEdge = Math.max(1, ...data.edges.map((e) => e.events));
     for (const e of data.edges) {
@@ -146,6 +147,9 @@ async function connMap(cid, body) {
         "border-width": 2, "border-color": p.panel, "min-zoomed-font-size": 4 } },
       { selector: "node[kind = 'host']", style: { "background-color": p.host, shape: "round-rectangle", "font-size": 13, "font-weight": 700, "border-color": p.text, "border-width": 2 } },
       { selector: "node[failed > 0]", style: { "border-color": p.failed, "border-width": 3 } },
+      // threat intel: a solid ring for VirusTotal / AbuseIPDB malicious, a dashed one for suspicious
+      { selector: 'node[tiv = "malicious"]', style: { "border-width": 4, "border-color": p.failed, "border-style": "solid" } },
+      { selector: 'node[tiv = "suspicious"]', style: { "border-width": 3, "border-color": nmVar("--warn", "#e0a339"), "border-style": "dashed" } },
       { selector: "node[flagged > 0]", style: { "underlay-color": p.flagged, "underlay-opacity": 0.45, "underlay-padding": 7, "underlay-shape": "ellipse" } },
       { selector: "edge", style: { width: "data(width)", "curve-style": "bezier", "line-color": (e) => p[e.data("kind")] || p.other, "target-arrow-shape": "triangle",
         "target-arrow-color": (e) => p[e.data("kind")] || p.other, "arrow-scale": 0.7, opacity: 0.7 } },
@@ -224,7 +228,8 @@ async function connMap(cid, body) {
       side.replaceChildren(h("div", {}, h("h3", { class: "mono" }, n.id), n.names ? h("div", { class: "muted" }, n.names) : null,
         kvs([["Scope", pill(n.scope || "?", SCOPE_CLS[n.scope] || "muted")], ["Events", fmt(n.events)], ["Inbound / outbound", `${fmt(n.inbound)} / ${fmt(n.outbound)}`],
           ["Failed", n.failed ? h("b", { style: "color:var(--st-critical)" }, fmt(n.failed)) : "0"], ["Rows with findings", n.flagged ? h("b", { style: "color:var(--st-serious)" }, fmt(n.flagged)) : "0"],
-          ["First seen", (n.first || "").slice(0, 19)], ["Last seen", (n.last || "").slice(0, 19)], ["Ports", n.ports.join(", ")]]),
+          ["First seen", (n.first || "").slice(0, 19)], ["Last seen", (n.last || "").slice(0, 19)], ["Ports", n.ports.join(", ")],
+          n.scope === "public" ? ["Threat intel", tiCell(n.ti)] : null].filter(Boolean)),
         h("div", { class: "k nm-k" }, "Services"), list(n.services, "services"),
         n.accounts.length ? [h("div", { class: "k nm-k" }, "Accounts"), list(n.accounts, "accounts")] : null,
         n.processes.length ? [h("div", { class: "k nm-k" }, "Processes"), list(n.processes, "processes")] : null,

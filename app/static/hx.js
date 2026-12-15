@@ -34,7 +34,7 @@ const NAV = [
   ["Trellix HX", [["#/hx", "Overview", "hx"], ["#/hx/alerts", "Alerts", "alerts"], ["#/hx/hosts", "Hosts", "hosts"],
     ["#/hx/acquisitions", "Acquisitions", "acq"], ["#/hx/sweeps", "IOC sweeps", "sweeps"],
     ["#/hx/searches", "Enterprise searches", "searches"], ["#/hx/rules", "Rules", "rules"], ["#/hx/containment", "Containment", "cont"]]],
-  ["Administration", [["#/hx/tenants", "Tenants", "tenants"], ["#/hx/audit", "Audit log", "audit"]]],
+  ["Administration", [["#/hx/tenants", "Tenants", "tenants"], ["#/settings", "Settings", "settings"], ["#/hx/audit", "Audit log", "audit"]]],
 ];
 function navBuild() {
   const nav = $("#sidenav");
@@ -45,7 +45,7 @@ function navBuild() {
 }
 function navMark() {
   const hsh = location.hash || "#/";
-  const key = hsh.startsWith("#/dashboard") ? "dash" : hsh.startsWith("#/case") || hsh === "#/" || hsh === "#" ? "cases"
+  const key = hsh.startsWith("#/settings") ? "settings" : hsh.startsWith("#/dashboard") ? "dash" : hsh.startsWith("#/case") || hsh === "#/" || hsh === "#" ? "cases"
     : { "": "hx", alerts: "alerts", hosts: "hosts", host: "hosts", acquisitions: "acq", sweeps: "sweeps", sweep: "sweeps", searches: "searches", search: "searches", rules: "rules", containment: "cont", tenants: "tenants", audit: "audit" }[(hsh.split("/")[2] || "")];
   document.querySelectorAll("#sidenav a").forEach((a) => a.classList.toggle("active", a.dataset.key === key));
 }
@@ -153,13 +153,14 @@ function alertTable(rows, onChange) {
   if (!rows.length) return h("div", { class: "empty" }, "No alerts match.");
   const multi = !hxTenant();
   return h("table", { class: "t" },
-    h("tr", {}, ["Reported", multi ? "Tenant" : null, "Host", "Source", "Alert", "SOC status", "Assignee"].filter(Boolean).map((x) => h("th", {}, x))),
+    h("tr", {}, ["Reported", multi ? "Tenant" : null, "Host", "Source", "Alert", "Threat intel", "SOC status", "Assignee"].filter(Boolean).map((x) => h("th", {}, x))),
     rows.map((r) => h("tr", { class: `click ${r.soc_status === "new" ? "anew" : ""}`, onclick: () => alertDrawer(r.tenant_id, r.alert_id, onChange) },
       h("td", { class: "mono small", title: r.reported_at }, isoLocal(r.reported_at)),
       multi ? h("td", {}, (HXSUM && (HXSUM.tenants.find((t) => t.id === r.tenant_id) || {}).name) || r.tenant_id) : null,
       h("td", {}, h("b", {}, r.hostname || r.agent_id || ""), " ", contPill(r.containment_state)),
       h("td", {}, pill(r.source || "?", SRC_CLS[r.source] || "muted")),
       h("td", { class: "ellip", style: "max-width:480px" }, r.title),
+      h("td", { class: "nowrap", title: r.ti ? `${r.ti.value} (cached VirusTotal / AbuseIPDB result)` : "No checked IP or hash in this alert" }, r.ti ? tiCell(r.ti) : null),
       h("td", {}, pill(r.soc_status, r.soc_status === "new" ? "bad" : /^closed/.test(r.soc_status) ? "ok" : "info")),
       h("td", { class: "muted" }, r.assignee || ""))));
 }
@@ -185,7 +186,7 @@ async function hxAlerts() {
       [["open", "Open (not closed)"], ["", "All statuses"], ...meta.statuses.map((s) => [s, s])].map(([v, l]) => h("option", { value: v, selected: v === aState.status }, l)));
     const days = h("select", { onchange: (e) => { aState.days = e.target.value; aState.offset = 0; refresh(); } },
       [["", "Any time"], ["1", "Last 24 h"], ["7", "Last 7 days"], ["30", "Last 30 days"]].map(([v, l]) => h("option", { value: v, selected: v === aState.days }, l)));
-    const q = h("input", { type: "search", placeholder: "Search alert, host, IP, assignee…", value: aState.q, style: "width:280px" });
+    const q = h("input", { type: "search", placeholder: "Search alert, host, IP, hash, assignee…", value: aState.q, style: "width:280px" });
     let tm = null;
     q.oninput = () => { clearTimeout(tm); tm = setTimeout(() => { aState.q = q.value; aState.offset = 0; refresh(); }, 300); };
     bar.replaceChildren(st, days,
@@ -219,6 +220,7 @@ async function alertDrawer(tid, aid, onChange) {
       ["Reported", `${isoLocal(a.reported_at)} (${a.reported_at || ""})`], ["Event time", a.event_at],
       ["Host", host.hostname ? `${host.hostname} · ${host.ip || ""}` : a.agent_id], ["OS", host.os], ["Containment", host.containment_state],
       ["Indicator", raw.indicator ? `${raw.indicator.display_name || raw.indicator.name || ""} (${raw.indicator.category || ""})` : null]]),
+    tiDrawerSection("", Object.entries(ev)) || "",
     h("h4", { class: "dsub" }, "Event values"),
     ...Object.entries(ev).map(([k, v]) => h("div", { class: "field" }, h("div", { class: "k" }, k), h("div", { class: "v" }, typeof v === "object" ? JSON.stringify(v, null, 2) : String(v)))),
     h("details", { style: "margin-top:10px" }, h("summary", { class: "muted" }, "Raw alert JSON"), h("pre", { class: "log" }, JSON.stringify(raw, null, 2))));

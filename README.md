@@ -114,6 +114,7 @@ Security notes:
   manages tenants and approves containment and release. The admin account from `.env` is always admin.
 - `hxsync` and `web` need to reach the controllers on 3000/tcp; allow only those addresses on the host firewall.
   The parsing worker still has no network.
+- With threat intel keys, `tisync` and `web` also need HTTPS out to `www.virustotal.com` and `api.abuseipdb.com`.
 - A fetched triage package opens as a case with **Open as case** on the Acquisitions page (the package is copied into
   the new investigation, so removing the job later does not touch the case).
 
@@ -196,6 +197,84 @@ The Timeline tab filters the way Kibana Discover does:
 
 - Histogram: click a bar to zoom into it, or press and drag across bars to select any range (Esc cancels). **Zoom out**
   steps back through earlier ranges; **All time** resets.
+
+## Investigator Toolbox and CyberChef
+
+**⚒ Toolbox** in the top bar (shortcut `T`) opens a floating panel. Decoding runs entirely in the browser and
+sends nothing anywhere. Only the IOC tab asks Sungur for cached threat intel verdicts (see below).
+
+| Tab | Does |
+|---|---|
+| Base64 | Decodes Base64, standard or URL-safe. Peels nested layers on its own: gzip/zlib, UTF-16LE, further Base64. Each layer is shown. |
+| PowerShell | Paste a whole command line: finds `-e/-enc/-EncodedCommand`, decodes the script, unwraps `FromBase64String` + Gzip/Deflate and tidies simple obfuscation. Nothing is executed. |
+| Timestamp | Shows every plausible reading: Unix s/ms/µs/ns, FILETIME (decimal, hex, little-endian bytes), WebKit/Chrome, .NET ticks, Mac absolute, HFS+, date text. Inside a case, **timeline ›** opens the timeline ±30 min around it. |
+| URL, Hex | Encode and decode, plus `\u`, `%u` and `\x` escapes. |
+| Defang / Refang | Converts IOCs in a block of text in either direction. |
+| IOC extract | Pulls IPs, domains, URLs, e-mail addresses and hashes out of any text. Public IPs and hashes show their cached threat intel verdict; click one for the card (live lookup, "Seen in Sungur"). |
+
+Ways in from the data:
+- Select text in the timeline, or in the row drawer, and choose **⚒ Decode** or **CyberChef ↗**.
+- Every drawer field has a ⚒ button on hover.
+
+**CyberChef** (GCHQ, Apache-2.0) is built into the image at a pinned version and served at `/cyberchef/`.
+- Only signed-in users can open it, and it works offline.
+- "Open in CyberChef" passes the input in the URL fragment, which the browser never sends to the server.
+- Some CyberChef operations (for example "HTTP request") do reach the network from the analyst's browser.
+  Use them knowingly.
+
+## Threat intel: VirusTotal and AbuseIPDB
+
+Sungur can look up a case's **public IP addresses** on VirusTotal and AbuseIPDB, and its **file hashes** on
+VirusTotal.
+
+**Keys.** One key per service serves every tenant. Set `SUNGUR_VT_KEY` and `SUNGUR_ABUSEIPDB_KEY` in `.env`, or
+paste them on **Administration > Settings** (admin only). Keys saved there are encrypted with the HX key and take
+precedence over `.env`. Keys never reach the browser, the logs or the audit log. Free keys are enough.
+
+**Where it shows:**
+- **Connections > Endpoints**: a *Threat intel* bar with **Enrich public IPs**, progress, **Cancel**, today's
+  usage and an **only flagged** filter. Each public row gets a verdict with VT detections and the AbuseIPDB score.
+  Expanding a row shows the full card: network owner, reports, Tor, passive DNS and links to both sites.
+- **Network map**: malicious nodes get a solid red ring, suspicious ones a dashed amber ring.
+- **Findings**: a *File hashes* bar checks the case's file hashes on VirusTotal. A file VirusTotal calls
+  malicious (more than 5 engines) **becomes a finding on its own**: every row with that hash (MD5, SHA1 or
+  SHA256) is listed under *Known malicious file (VirusTotal)*, from source *Threat intel*. 15 or more engines
+  make it critical, fewer make it high. These findings also count in the timeline's "only findings" view, and
+  they can be suppressed like any rule. A hash found malicious in one case also flags every other case that has it.
+- **Row drawer**: hashes and public IPs in a row get a *Threat intel* line (cached verdict). Click it for the card.
+- **HX alerts**: the alert list has a *Threat intel* column (the worst cached verdict among the alert's IPs and
+  hashes), and the alert drawer lists each one like the row drawer. Alert search also matches event values, so a
+  hash or an IP finds its alerts.
+- **Seen in Sungur**: every card shows which other cases (connections or file hashes) and which synced HX alerts
+  contain the same IP or hash, including a file's other hashes when VirusTotal gave them. This search is local.
+- **Case report** (`export/report`): a `threat_intel` block with what was checked and every flagged IP and file.
+
+**Which hashes first.** A case can hold tens of thousands of hashes, and a free key allows 500 lookups a day,
+so **Check N hashes** queues the most useful ones first (up to the bulk cap):
+1. Rows that already have a finding.
+2. Running or networked processes (netstat, process lists, HX process events) and agent detections.
+3. Execution and persistence (Amcache, HX persistence).
+4. Other executables (Linux executable hashes, HX file writes of executables).
+
+Within each step, files in user-writable or unusual folders (Users, Temp, AppData, ProgramData, `/tmp`,
+`/dev/shm`, `/home`) come before files in system folders. Empty-file hashes are skipped. Run it again to check the
+next batch; results already cached are not looked up again.
+
+**Verdicts.** Malicious: AbuseIPDB confidence above 50 or more than 3 VirusTotal engines. Suspicious: any VT
+detection or any AbuseIPDB report (reports on an IP AbuseIPDB allow-lists, such as 8.8.8.8, do not count). A "clean" verdict is LOW confidence
+when one service did not answer. VT colours: 15+ red, 5+ amber. AbuseIPDB: 75+ red, 25+ amber.
+
+**What leaves Sungur and how fast:**
+- Only public IP addresses (never private, loopback, link-local, CGNAT or multicast) and file hashes, as
+  lookups. No file is uploaded or submitted.
+- Every live lookup is in the audit log. Viewers see cached results only; analysts start lookups.
+- Bulk enrichment runs in the `tisync` service. A limiter shared by every container keeps within the free tiers
+  (VirusTotal 4 a minute and 500 a day, AbuseIPDB 1,000 a day). Bulk jobs use at most 3 of the 4 VirusTotal
+  lookups a minute, so a single click still goes through. With a paid plan, raise the limits on Settings.
+- Results are cached for a week and shared by all cases and tenants. After that the next lookup or enrichment
+  refreshes them; **Refresh** on a card asks again sooner.
+- If a service refuses a key or says "too many requests", that service pauses and the job says why.
+- The parsing worker stays offline (`network_mode: none`).
 
 ## SOC dashboard and TV mode
 
@@ -299,6 +378,8 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/` and click **Import**.
 | `app/hxstore.py` | HX tenants, encrypted credentials, cached hosts and alerts, jobs, sweeps, containment requests, audit log |
 | `app/hxapi.py` | `/api/hx` routes and role checks |
 | `app/hxsync.py` | HX poller (`hxsync` service) |
+| `app/ti.py`, `app/tiapi.py`, `app/tisync.py`, `app/tihash.py` | Threat intel lookups, API, bulk worker (`tisync` service), case hashes and their findings |
+| `app/static/toolbox.js`, `app/static/ti.js` | Investigator Toolbox; threat intel UI |
 | `app/dashboard.py` | `/api/dashboard`: the dashboard and TV mode summary (read-only, from app.db) |
 | `app/pipeline/` | intake, extract, plaso_stage, mft_stage, usn_stage, gaps, velo_results, registry, connections, detect; `kape_source`, `evtx_source`, `mans_source` adapt the other input formats |
 | `app/rules/` | Own SQL detection rules (YAML) |

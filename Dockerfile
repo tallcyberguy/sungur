@@ -53,6 +53,19 @@ RUN set -eux; mkdir -p /opt/lists; cd /opt/lists; \
 
 COPY --from=masstin /out/ /opt/masstin/
 
+# CyberChef (Apache-2.0, GCHQ): served at /cyberchef/ behind Sungur's login, offline. Pinned release + SHA-256;
+# the pre-compressed .gz/.br copies are dropped (StaticFiles does not use them).
+ARG CYBERCHEF_VERSION=11.7.0
+ARG CYBERCHEF_ZIP=CyberChef_2380912b8dc8bff57db7bee5826f03ce1ea9cbba.zip
+ARG CYBERCHEF_SHA256=8860c4eea8b35e6a1d2ab1ad34a207494787fdce4141f7b60b8b3837fb3a7acd
+RUN set -eux; cd /tmp; \
+    curl -fsSL -o cc.zip "https://github.com/gchq/CyberChef/releases/download/v${CYBERCHEF_VERSION}/${CYBERCHEF_ZIP}"; \
+    echo "${CYBERCHEF_SHA256}  cc.zip" | sha256sum -c -; \
+    mkdir -p /opt/cyberchef; unzip -q cc.zip -d /opt/cyberchef; rm cc.zip; cd /opt/cyberchef; \
+    mv "CyberChef_v${CYBERCHEF_VERSION}.html" index.html; find . \( -name '*.gz' -o -name '*.br' \) -delete; \
+    curl -fsSL -o LICENSE "https://raw.githubusercontent.com/gchq/CyberChef/v${CYBERCHEF_VERSION}/LICENSE"; \
+    chmod -R a+rX /opt/cyberchef; echo "cyberchef ${CYBERCHEF_VERSION}" >> /opt/TOOL_VERSIONS
+
 # 7-Zip: event logs often arrive as .7z (separate layer so the heavy layers above stay cached)
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends 7zip && rm -rf /var/lib/apt/lists/*
 

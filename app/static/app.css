@@ -544,3 +544,48 @@ tr.dim td { opacity: .6; }
 .ch-v-confirmed { fill: var(--bad); } .ch-v-suspicious { fill: var(--warn); } .ch-v-benign { fill: var(--ok); }
 .ch-brush { fill: color-mix(in srgb, var(--accent) 18%, transparent); stroke: var(--accent); pointer-events: none; }
 td.nowrap { white-space: nowrap; }
+
+/* investigator toolbox (toolbox.js): floating, above the drawer so both stay visible */
+.toolbox { position: fixed; top: 58px; left: 200px; width: min(680px, 94vw);  /* left of the row drawer by default */ max-height: calc(100vh - 80px);
+  display: flex; flex-direction: column; z-index: 40; background: var(--panel); border: 1px solid var(--line);
+  border-radius: 10px; box-shadow: 0 14px 44px rgba(0,0,0,.35); }
+.toolbox[hidden] { display: none; }
+.toolbox.max { top: 54px; left: 16px !important; right: 16px !important; width: auto; max-height: none; bottom: 16px; }
+.toolbox.min .tb-tabs, .toolbox.min .tb-body { display: none; }
+.tb-head { display: flex; align-items: center; gap: 6px; padding: 8px 10px 8px 14px; border-bottom: 1px solid var(--line);
+  cursor: move; user-select: none; }
+.tb-head strong { color: var(--accent); }
+.tb-tabs { display: flex; flex-wrap: wrap; gap: 2px; padding: 4px 10px 0; border-bottom: 1px solid var(--line); }
+.tb-tabs button { background: transparent; border: 0; border-bottom: 2px solid transparent; border-radius: 0;
+  color: var(--muted); padding: 7px 10px; }
+.tb-tabs button.on { color: var(--text); border-bottom-color: var(--accent); }
+.tb-body { display: flex; flex-direction: column; gap: 8px; padding: 10px 14px 14px; overflow: auto; min-height: 0; }
+.tb-desc { margin-bottom: 2px; }
+.tb-in { font: 12px/1.4 var(--mono); color: var(--text); background: var(--bg); border: 1px solid var(--line);
+  border-radius: 6px; padding: 8px 10px; min-height: 90px; resize: vertical; outline: none; }
+.tb-in:focus { border-color: var(--accent); }
+.tb-modes { display: flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.tb-modes[hidden] { display: none; }
+.tb-modes button { flex: 1; border: 0; border-radius: 0; background: var(--panel2); }
+.tb-modes button.on { background: var(--accent2); color: #fff; }
+.tb-outhead { display: flex; align-items: center; gap: 6px; margin-top: 4px; }
+.tb-out { display: flex; flex-direction: column; gap: 8px; }
+.tb-layer { border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; background: var(--panel2); }
+.tb-step { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+.tb-pre { margin: 0; font: 12px/1.45 var(--mono); white-space: pre-wrap; word-break: break-word; max-height: 360px;
+  overflow: auto; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
+.toolbox.max .tb-pre { max-height: none; }
+.tb-pre.mono-sm { font-size: 11px; white-space: pre; }
+.tb-ts td { padding: 4px 8px; }
+
+/* threat intel (ti.js) */
+.ticell { display: inline-flex; align-items: center; gap: 2px; white-space: nowrap; }
+.tibar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 8px 12px; margin-bottom: 10px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+.ticard { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin-bottom: 8px; background: var(--panel); cursor: default; }
+.tihead { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+.tikv { display: grid; grid-template-columns: 110px 1fr; gap: 3px 10px; margin-bottom: 6px; }
+.tiline { display: flex; align-items: center; gap: 6px; padding: 2px 0; cursor: pointer; }
+.tiline .ellip { max-width: 300px; }
+.tiline:hover .mono { text-decoration: underline; }
+.tiseen { margin-top: 4px; }
