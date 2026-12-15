@@ -1,0 +1,58 @@
+# CI: lint for real errors, Python tests, Toolbox (JavaScript) tests. Blocking: a failure fails the PR check.
+#
+# Lint uses ruff's F rules only (undefined names, unused imports and variables, broken f-strings).
+# Style rules are left off on purpose so old code is not reformatted.
+#
+# Actions are pinned to commit SHAs (tag in the comment) so a moved tag cannot change what runs.
+
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    name: Python (ruff F + unit tests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"   # the image's Python (Ubuntu 24.04)
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install
+        run: python -m pip install -r requirements.txt ruff==0.17.7
+
+      - name: Ruff (errors only)
+        run: ruff check --select F --output-format github app tests
+
+      - name: Unit tests
+        run: python -m unittest -v tests.test_ti tests.test_tihash
+
+  javascript:
+    name: Toolbox tests (node)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Syntax check (all front-end scripts)
+        run: for f in app/static/*.js; do node --check "$f"; done
+
+      - name: Unit tests
+        run: node --test tests/toolbox.test.js
