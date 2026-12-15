@@ -18,6 +18,8 @@ services:
       - SUNGUR_SECRET=${SUNGUR_SECRET:-}
       - SUNGUR_SESSION_HOURS=${SUNGUR_SESSION_HOURS:-12}
       - SUNGUR_COOKIE_SECURE=${SUNGUR_COOKIE_SECURE:-0}
+      - SUNGUR_VT_KEY=${SUNGUR_VT_KEY:-}                 # threat intel: one key for all tenants (or set it
+      - SUNGUR_ABUSEIPDB_KEY=${SUNGUR_ABUSEIPDB_KEY:-}   # on Administration > Settings, stored encrypted)
     volumes:
       - ./data:/data
       - ./app:/srv/app:ro        # dev: code changes without rebuild
@@ -31,6 +33,21 @@ services:
     user: "${SUNGUR_UID:-1000}:${SUNGUR_GID:-1000}"
     environment:
       - SUNGUR_HX_KEY=${SUNGUR_HX_KEY:-}
+    volumes:
+      - ./data:/data
+      - ./app:/srv/app:ro
+    restart: unless-stopped
+  tisync:
+    # Threat intel bulk lookups (VirusTotal, AbuseIPDB) within the free-tier limits. Needs egress to
+    # www.virustotal.com and api.abuseipdb.com on 443/tcp only; restrict that on the host firewall.
+    build: .
+    image: sungur:dev
+    command: python -m app.tisync
+    user: "${SUNGUR_UID:-1000}:${SUNGUR_GID:-1000}"
+    environment:
+      - SUNGUR_HX_KEY=${SUNGUR_HX_KEY:-}           # decrypts keys saved on the settings page
+      - SUNGUR_VT_KEY=${SUNGUR_VT_KEY:-}
+      - SUNGUR_ABUSEIPDB_KEY=${SUNGUR_ABUSEIPDB_KEY:-}
     volumes:
       - ./data:/data
       - ./app:/srv/app:ro

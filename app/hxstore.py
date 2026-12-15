@@ -324,15 +324,17 @@ def list_alerts(tenant_id=None, status=None, source=None, q=None, days=None, age
         cutoff = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - float(days) * 86400))
         where.append("a.reported_at>=?"); args.append(cutoff)
     if q:
-        where.append("(a.title LIKE ? OR h.hostname LIKE ? OR h.ip LIKE ? OR a.event_type LIKE ? OR a.assignee LIKE ?)")
-        args += [f"%{q}%"] * 5
+        # raw: the event values, so an IP, hash, file or command line finds its alerts
+        where.append("(a.title LIKE ? OR h.hostname LIKE ? OR h.ip LIKE ? OR a.event_type LIKE ? OR a.assignee LIKE ? "
+                     "OR a.raw LIKE ?)")
+        args += [f"%{q}%"] * 6
     sql = ("FROM hx_alerts a LEFT JOIN hx_hosts h ON h.tenant_id=a.tenant_id AND h.agent_id=a.agent_id"
            + (" WHERE " + " AND ".join(where) if where else ""))
     with store.db() as c:
         total = c.execute("SELECT count(*) " + sql, args).fetchone()[0]
         rows = [dict(r) for r in c.execute(
             "SELECT a.tenant_id, a.alert_id, a.agent_id, a.reported_at, a.event_at, a.source, a.event_type, a.title, "
-            "a.resolution, a.soc_status, a.assignee, a.note, h.hostname, h.ip, h.containment_state "
+            "a.resolution, a.soc_status, a.assignee, a.note, h.hostname, h.ip, h.containment_state, a.raw "
             + sql + " ORDER BY a.reported_at DESC, a.alert_id DESC LIMIT ? OFFSET ?", (*args, limit, offset))]
     return {"total": total, "rows": rows}
 

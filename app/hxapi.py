@@ -4,6 +4,7 @@ Roles (auth.role): viewer reads; analyst requests triage, file acquisitions, swe
 admin manages tenants and approves containment and release. Every call that changes something on a
 controller, and every tenant change, is written to the audit log.
 """
+import json
 import os
 import re
 import time
@@ -211,6 +212,18 @@ def summary():
 
 # ---------------- alerts ----------------
 
+def alerts_ti(rows):
+    """Add each alert's most severe cached threat intel verdict (its IPs and hashes); drop the raw JSON. No lookups."""
+    from . import ti
+    for a in rows:
+        try:
+            raw = json.loads(a.pop("raw", None) or "{}")
+            a["ti"] = ti.worst_cached(ti.indicators_in(raw.get("event_values") or {}))
+        except Exception:  # noqa: BLE001  (threat intel never breaks the alert list)
+            a["ti"] = None
+    return rows
+
+
 @router.get("/alerts")
 def alerts(tenant: str = "", status: str = "", source: str = "", q: str = "", days: str = "",
            offset: int = 0, limit: int = 100):
@@ -220,6 +233,7 @@ def alerts(tenant: str = "", status: str = "", source: str = "", q: str = "", da
         raise HTTPException(400, "days must be a number")
     res = hxstore.list_alerts(tenant or None, status or None, source or None, q or None, days_n,
                               offset=max(0, offset), limit=max(1, min(500, limit)))
+    alerts_ti(res["rows"])
     res["statuses"] = hxstore.ALERT_STATUSES
     res["sources"] = hxstore.alert_sources()
     return res
@@ -299,7 +313,7 @@ def host_detail(tid: str, aid: str):
                 out[k + "_error"] = str(e)
     except HXError as e:
         out["error"] = str(e)
-    out["alerts"] = hxstore.list_alerts(tid, agent_id=aid, limit=200)["rows"]
+    out["alerts"] = alerts_ti(hxstore.list_alerts(tid, agent_id=aid, limit=200)["rows"])
     out["jobs"] = hxstore.list_jobs(tid, aid)
     out["requests"] = [r for r in hxstore.list_contain() if r["tenant_id"] == tid and r["agent_id"] == aid]
     return out
