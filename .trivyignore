@@ -1,0 +1,13 @@
+# Trivy ignore list: findings we have decided to accept. Trivy reads this file on every scan.
+#
+# Add an ID only after deciding to accept the risk. Every entry needs, in comments above it:
+#   reason:  why it does not apply or cannot be fixed yet
+#   expires: YYYY-MM-DD, at most 6 months out, when it must be reviewed again
+#
+# Example:
+#   # reason: only reachable through an admin-only endpoint; upstream fix not released yet
+#   # expires: 2027-06-01
+#   CVE-2026-12345
+#
+# When an entry expires, delete it and let the scan report it again. If it still cannot be fixed,
+# write the new reason and expiry. This keeps the list from becoming a dumping ground.
