@@ -8,7 +8,6 @@ Tables
 Trellix HX packages (.mans) add the agent's DNS, IPv4 and URL events and its open-ports snapshot.
 Field codes for firewall events follow EvtxHussar's parameter maps (MIT, yarox24/EvtxHussar).
 """
-import csv
 import json
 import subprocess
 import time

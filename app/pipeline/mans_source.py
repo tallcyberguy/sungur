@@ -21,7 +21,6 @@ import re
 import time
 import xml.etree.ElementTree as ET
 import zipfile
-from pathlib import Path
 
 from .. import store
 from . import qi, slug
@@ -540,7 +539,7 @@ def json_table(ctx, name, rows, times=()):
     if not rows:
         return
     ph = ", ".join(
-        f"try_cast(replace(replace(?, 'T', ' '), 'Z', '') AS TIMESTAMP)" if c in times else "?" for c in cols)
+        "try_cast(replace(replace(?, 'T', ' '), 'Z', '') AS TIMESTAMP)" if c in times else "?" for c in cols)
     con.executemany(f"INSERT INTO {qi(name)} VALUES ({ph})",
                     [[None if r.get(c) is None else (r[c] if c == "row_id" else str(r[c])) for c in cols]
                      for r in rows])

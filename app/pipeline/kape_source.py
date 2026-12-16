@@ -129,7 +129,6 @@ def extract(ctx):
         intake(ctx)
     k = ctx._kape
     prefix, drives = k["prefix"], set(k["drives"])
-    pre = prefix + "/" if prefix else ""
     tmp = ctx.ext / "kape_unpack"
     shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir(parents=True)
