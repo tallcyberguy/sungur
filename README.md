@@ -387,6 +387,17 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/` and click **Import**.
 | `app/nodes.yaml` | Evidence tree: Plaso data_type to group/label/columns |
 | `app/static/` | UI, no external assets or CDN; `dash.js` is the dashboard, its SVG charts and TV mode; `netmap.js` the network map; `chronicle.js` the Chronicle; `vendor/` holds Cytoscape.js (see `THIRD_PARTY.md`) |
 
+## Development
+
+Tests: `python -m unittest tests.test_ti tests.test_tihash` (needs `requirements.txt`) and `node --test tests/toolbox.test.js`.
+CI runs both, plus `ruff check --select F`, on every pull request; the Security workflow adds Trivy and pip-audit.
+
+Commit hook (once per clone): `git config core.hooksPath .githooks`. It blocks files over 1 MB, merge conflict
+markers and, when ruff is installed, ruff errors. It also reads an optional, git-ignored `.opsec-denylist`: one
+regular expression per line (case-insensitive) for strings that must never be published, such as lab addresses,
+host names or customer names. A commit whose added lines or file paths match is blocked. Skip the hook once with
+`git commit --no-verify`.
+
 ## Licence
 
 Sungur is licensed under the GNU Affero General Public License v3.0 (`LICENSE`). The Docker image downloads

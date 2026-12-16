@@ -11,3 +11,6 @@ __pycache__/
 # design notes and prototype scripts stay local
 docs/
 spike/
+
+# local OPSEC denylist for .githooks/pre-commit (it names what must not be published)
+.opsec-denylist
