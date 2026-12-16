@@ -9,7 +9,7 @@ Accounts:
 Session:
   SUNGUR_SECRET          signing key; if empty, a random key is kept in /data/.sungur_secret
   SUNGUR_SESSION_HOURS   cookie lifetime (default 12)
-  SUNGUR_COOKIE_SECURE   1 when served over HTTPS (the SSH tunnel setup uses plain HTTP on 127.0.0.1)
+  SUNGUR_COOKIE_SECURE   1 marks the cookie Secure; app.serve (HTTPS) sets it, plain `uvicorn app.main:app` does not
 
 A session token is "user|expiry|nonce" signed with HMAC-SHA256. The key includes the user's password, so
 changing a password in .env (and restarting web) logs that user out everywhere.
