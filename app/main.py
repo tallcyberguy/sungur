@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import auth, chronicle as chron, dashboard, hxapi, hxstore, store, ti, tiapi, tihash
+from . import auth, chronicle as chron, dashboard, hxapi, hxstore, store, ti, tiapi, tihash, usersapi
 
 STATIC = Path(__file__).parent / "static"
 app = FastAPI(title="Sungur", docs_url=None, redoc_url=None)
@@ -49,6 +49,7 @@ app.include_router(hxapi.router)
 app.include_router(dashboard.router)
 ti.init()
 app.include_router(tiapi.router)
+app.include_router(usersapi.router)
 
 STATE_ORDER = ["not_uploaded", "missing_in_zip", "partial", "sparse", "empty", "complete"]
 
@@ -103,7 +104,7 @@ class LoginReq(BaseModel):
 @app.get("/login")
 def login_page(request: Request):
     from fastapi.responses import RedirectResponse
-    if request.state.user:
+    if request.state.user and not (auth.account(request.state.user) or {}).get("must_change"):
         return RedirectResponse("/", status_code=303)
     return FileResponse(STATIC / "login.html", headers={"Cache-Control": "no-cache"})
 
@@ -120,12 +121,14 @@ async def login(req: LoginReq, request: Request):
     if not await auth.throttle(req.username):
         hxstore.audit(name, "auth.login", result="throttled", detail=_client(request))
         raise HTTPException(429, "Too many failed sign-ins, wait a few minutes")
-    if not auth.check_password(req.username, req.password):
-        hxstore.audit(name, "auth.login", result="failed", detail=_client(request))
+    outcome = auth.verify(req.username, req.password)
+    if outcome != "ok":
+        hxstore.audit(name, "auth.login", result="failed" if outcome == "bad" else outcome, detail=_client(request))
         await auth.failed(req.username)
-        raise HTTPException(401, "Wrong user or password")
+        # "disabled" is only said after a correct password, so it reveals nothing to someone guessing
+        raise HTTPException(401, "Wrong user or password" if outcome == "bad" else "This account is disabled")
     hxstore.audit(req.username, "auth.login", detail=_client(request))
-    r = JSONResponse({"user": req.username})
+    r = JSONResponse({"user": req.username, "must_change": auth.account(req.username)["must_change"]})
     r.set_cookie(value=auth.make_token(req.username), **auth.cookie_args())
     return r
 
@@ -141,8 +144,9 @@ def logout(request: Request):
 
 @app.get("/api/me")
 def me(request: Request):
-    return {"user": request.state.user, "role": auth.role(request.state.user),
-            "default_password": auth.default_password_in_use()}
+    a = auth.account(request.state.user) or {}
+    return {"user": request.state.user, "role": auth.role(request.state.user), "source": a.get("source"),
+            "must_change": bool(a.get("must_change")), "default_password": auth.default_password_in_use()}
 
 
 @app.get("/")

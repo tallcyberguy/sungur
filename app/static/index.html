@@ -15,7 +15,7 @@
   <div class="spacer"></div>
   <label class="tenantsel" id="tenantSel" hidden>Tenant <select id="tenantPick"></select></label>
   <span class="pill warn" id="defpw" hidden title="Set SUNGUR_ADMIN_PASSWORD in .env and restart the web container">default password in use</span>
-  <span class="muted" id="who"></span>
+  <button class="ghost" id="who" title="Your account: change password"></button>
   <button class="ghost" id="toolboxBtn" title="Investigator Toolbox: decode Base64, PowerShell, timestamps… (T)">⚒ Toolbox</button>
   <button class="ghost" id="themeBtn" title="Toggle light/dark">◐</button>
   <button class="ghost" id="logoutBtn" title="Sign out">Sign out</button>
@@ -36,12 +36,13 @@
   </div>
   <div class="drawer-body" id="drawerBody"></div>
 </aside>
-<script src="/static/hx.js?v=52"></script>
+<script src="/static/hx.js?v=53"></script>
 <script src="/static/dash.js?v=51"></script>
 <script src="/static/vendor/cytoscape.min.js?v=3.35.1"></script>
 <script src="/static/chronicle.js?v=51"></script>
 <script src="/static/netmap.js?v=51"></script>
-<script src="/static/app.js?v=51"></script>
+<script src="/static/users.js?v=1"></script>
+<script src="/static/app.js?v=52"></script>
 <script src="/static/ti.js?v=51"></script>
 <script src="/static/toolbox.js?v=51"></script>
 </body>

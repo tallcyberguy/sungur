@@ -39,6 +39,9 @@ CREATE TABLE IF NOT EXISTS investigations(
 CREATE TABLE IF NOT EXISTS stages(
   case_id TEXT, stage TEXT, status TEXT, started REAL, ended REAL, message TEXT,
   PRIMARY KEY(case_id, stage));
+CREATE TABLE IF NOT EXISTS users(
+  username TEXT PRIMARY KEY, display_name TEXT DEFAULT '', pw_hash TEXT NOT NULL, role TEXT NOT NULL,
+  disabled INTEGER DEFAULT 0, must_change INTEGER DEFAULT 1, created REAL, created_by TEXT, changed REAL);
 """
 
 STAGES = ["intake", "extract", "plaso", "mft", "usn", "gaps", "velociraptor", "registry", "connections", "detect", "finalize"]
