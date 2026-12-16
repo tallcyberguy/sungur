@@ -461,14 +461,15 @@ function containTable(rows, onChange) {
       h("td", { class: "muted" }, r.requested_by), h("td", {}, pill(r.state, STATE_CLS(r.state))),
       h("td", { class: "muted small" }, r.decided_by ? `${r.decided_by} · ${when(r.decided_at)}` : "", r.message ? h("div", {}, r.message) : null),
       h("td", { class: "num" }, r.state !== "pending" ? null : [
-        can("admin") && r.requested_by !== ME.user ? h("button", { class: "primary", onclick: async (e) => {
+        can("admin") && !(ME.four_eyes && r.requested_by === ME.user) ? h("button", { class: "primary", onclick: async (e) => {
           if (!confirm(`${r.action === "contain" ? "CONTAIN" : "RELEASE"} ${r.hostname} (${r.tenant}) now?\n\nReason: ${r.reason}`)) return;
           e.target.disabled = true;
           try { await jsend(`/api/hx/containment/${r.id}/approve`); } catch (x) { err(msg, x); }
           onChange(); navBadges();
         } }, "Approve") : null,
         can("admin") && r.requested_by !== ME.user ? h("button", { onclick: async () => { const why = prompt("Reason for rejecting"); if (why === null) return; await jsend(`/api/hx/containment/${r.id}/reject`, { reason: why }); onChange(); navBadges(); } }, "Reject") : null,
-        r.requested_by === ME.user ? h("button", { onclick: async () => { await jsend(`/api/hx/containment/${r.id}/reject`, { reason: "withdrawn" }); onChange(); navBadges(); } }, "Withdraw") : null]))));
+        r.requested_by === ME.user ? h("button", { onclick: async () => { await jsend(`/api/hx/containment/${r.id}/reject`, { reason: "withdrawn" }); onChange(); navBadges(); } }, "Withdraw") : null,
+        can("admin") && ME.four_eyes && r.requested_by === ME.user ? h("div", { class: "muted small" }, "Another admin approves (four-eyes)") : null]))));
   return h("div", {}, msg, t);
 }
 async function hxContain() {
