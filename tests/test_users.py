@@ -207,5 +207,38 @@ class Guards(Base):
         self.assertEqual(through_middleware("/api/cases/x", auth.make_token("viv"), "DELETE").status_code, 403)
 
 
+class ContainmentSelfApproval(Base):
+    """Containment: an admin approves their own request unless four-eyes (SUNGUR_HX_FOUR_EYES=1) is on."""
+    def setUp(self):
+        super().setUp()
+        from app import hxapi
+        self.hxapi = hxapi
+        self.cid = hxstore.new_contain("no-such-tenant", "agent1", "host1", "contain", "test reason", "admin")
+
+    def tearDown(self):
+        os.environ.pop("SUNGUR_HX_FOUR_EYES", None)
+        super().tearDown()
+
+    def approve(self):
+        with self.assertRaises(HTTPException) as e:   # no tenant here, so it never reaches a controller
+            self.hxapi.containment_approve(self.cid, req("admin"))
+        return e.exception
+
+    def test_default_allows_own_request(self):
+        os.environ.pop("SUNGUR_HX_FOUR_EYES", None)
+        self.assertFalse(self.hxapi.four_eyes())
+        self.assertNotEqual(self.approve().status_code, 403)   # passes the check, stops at the missing tenant
+
+    def test_four_eyes_refuses_own_request(self):
+        os.environ["SUNGUR_HX_FOUR_EYES"] = "1"
+        e = self.approve()
+        self.assertEqual(e.status_code, 403)
+        self.assertIn("four-eyes", e.detail)
+
+    def test_me_tells_the_page(self):
+        os.environ["SUNGUR_HX_FOUR_EYES"] = "1"
+        self.assertTrue(main.me(req("admin", "GET"))["four_eyes"])
+
+
 if __name__ == "__main__":
     unittest.main()

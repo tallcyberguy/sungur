@@ -146,7 +146,8 @@ def logout(request: Request):
 def me(request: Request):
     a = auth.account(request.state.user) or {}
     return {"user": request.state.user, "role": auth.role(request.state.user), "source": a.get("source"),
-            "must_change": bool(a.get("must_change")), "default_password": auth.default_password_in_use()}
+            "must_change": bool(a.get("must_change")), "default_password": auth.default_password_in_use(),
+            "four_eyes": hxapi.four_eyes()}
 
 
 @app.get("/")

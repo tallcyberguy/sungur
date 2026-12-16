@@ -513,7 +513,7 @@ class ContainReq(BaseModel):
 
 
 def four_eyes():
-    return os.environ.get("SUNGUR_HX_FOUR_EYES", "1") != "0"
+    return os.environ.get("SUNGUR_HX_FOUR_EYES", "0") == "1"
 
 
 @router.get("/containment")
