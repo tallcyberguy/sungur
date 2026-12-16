@@ -333,14 +333,14 @@ the TV's browser (sign in there once, ideally with a viewer account).
 ```bash
 cp .env.example .env           # then set SUNGUR_ADMIN_PASSWORD (web will not start with admin / admin)
 docker compose up -d --build   # first build pulls Ubuntu + Plaso from the GIFT PPA
-open http://127.0.0.1:8080
+open https://127.0.0.1:8443     # self-signed certificate: accept the browser warning once
 ```
 
 - Sign-in: accounts come from `.env` (`SUNGUR_ADMIN_USER` / `SUNGUR_ADMIN_PASSWORD`, extra accounts in `SUNGUR_USERS`,
   roles in `SUNGUR_ROLES`).
   Every page and API call needs a session. `web` refuses to start while an account is admin / admin
   (`SUNGUR_ALLOW_DEFAULT_PASSWORD=1` allows it for local testing, with a warning in the header).
-  Sessions are signed cookies (HttpOnly, SameSite=Strict, 12 h); changing a password and restarting `web` ends that user's sessions.
+  Sessions are signed cookies (HttpOnly, Secure, SameSite=Strict, 12 h); changing a password and restarting `web` ends that user's sessions.
   Repeated wrong passwords pause sign-in for that user name for up to 5 minutes; other accounts are not affected.
 - Hardening: pages carry a Content-Security-Policy (no outside scripts, no inline scripts, no framing).
   Everything under `data/` is owner-only; on an install from before this, also run `chmod -R go-rwx data` once.
@@ -365,9 +365,32 @@ cp .env.example .env            # set SUNGUR_ADMIN_PASSWORD, SUNGUR_WORKERS, SUN
 docker compose up -d --build    # the build needs internet access; parsing afterwards does not
 ```
 
-The UI listens on 127.0.0.1 only. Reach it from your workstation with an SSH tunnel:
-`ssh -N -L 8080:127.0.0.1:8080 user@host`, then open http://127.0.0.1:8080. To share it with others, put it
-behind an HTTPS reverse proxy, set `SUNGUR_COOKIE_SECURE=1` and give each person an account in `SUNGUR_USERS`.
+By default the UI listens on 127.0.0.1 only. Reach it from your workstation with an SSH tunnel:
+`ssh -N -L 8443:127.0.0.1:8443 user@host`, then open https://127.0.0.1:8443.
+
+### HTTPS and direct access from the network
+
+Sungur always serves HTTPS (port 8443 in the container). For analysts to open it directly, without a tunnel:
+
+```bash
+# .env on the host
+SUNGUR_BIND=10.0.0.5                    # the host's LAN address (example); 0.0.0.0 means every interface
+SUNGUR_TLS_HOSTS=sungur.example.local,10.0.0.5   # what people type in the browser
+```
+
+- On first start `web` creates a self-signed certificate in `data/tls/` for those names plus `localhost` and
+  `127.0.0.1`, and reuses it. Changing `SUNGUR_TLS_HOSTS` makes a new one; so does a certificate with less
+  than 30 days left (it is valid for 2 years).
+- The `web` log prints the certificate's SHA-256 fingerprint (`docker compose logs web | grep fingerprint`).
+  Browsers warn about a self-signed certificate: compare the fingerprint they show with the log before
+  accepting it, or install `data/tls/cert.pem` as trusted on the analysts' machines.
+- Own certificate (for example from the company CA): put the PEM files in `data/tls/` and set
+  `SUNGUR_TLS_CERT=/data/tls/<file>.crt` and `SUNGUR_TLS_KEY=/data/tls/<file>.key`. Nothing is generated then.
+- Anyone who can reach the port can see the sign-in page: give each person their own strong password
+  (`SUNGUR_USERS`). Docker-published ports bypass ufw, so limit who can connect by binding to one interface
+  (`SUNGUR_BIND`) and filtering source addresses in the `DOCKER-USER` iptables chain or on the network firewall.
+- Behind your own HTTPS reverse proxy instead: run `uvicorn app.main:app --host 0.0.0.0 --port 8080` as the
+  `web` command and set `SUNGUR_COOKIE_SECURE=1`.
 
 Large ZIPs: `scp file.zip user@host:sungur/data/inbox/` and click **Import**.
 
@@ -377,6 +400,7 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/` and click **Import**.
 |---|---|
 | `app/main.py` | FastAPI: JSON API + static UI |
 | `app/auth.py` | Sign-in, session cookie, auth middleware |
+| `app/serve.py`, `app/tls.py` | Starts `web` over HTTPS; self-signed or own certificate |
 | `app/worker.py` | Job loop |
 | `app/hxclient.py` | Trellix HX REST client (certificate pinning, token handling, throttle) |
 | `app/hxstore.py` | HX tenants, encrypted credentials, cached hosts and alerts, jobs, sweeps, containment requests, audit log |
@@ -393,7 +417,7 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/` and click **Import**.
 
 ## Development
 
-Tests: `python -m unittest tests.test_ti tests.test_tihash tests.test_security` (needs `requirements.txt`) and `node --test tests/toolbox.test.js`.
+Tests: `python -m unittest tests.test_ti tests.test_tihash tests.test_security tests.test_tls` (needs `requirements.txt`) and `node --test tests/toolbox.test.js`.
 CI runs both, plus `ruff check --select F`, on every pull request; the Security workflow adds Trivy and pip-audit.
 
 Commit hook (once per clone): `git config core.hooksPath .githooks`. It blocks files over 1 MB, merge conflict

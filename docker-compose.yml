@@ -1,13 +1,13 @@
-# Sungur. Local run: docker compose up --build, then open http://127.0.0.1:8080 (sign in: see .env.example)
+# Sungur. Local run: docker compose up --build, then open https://127.0.0.1:8443 (sign in: see .env.example)
 name: sungur
 services:
   web:
     build: .
     image: sungur:dev
-    command: uvicorn app.main:app --host 0.0.0.0 --port 8080
+    command: python -m app.serve   # HTTPS on 8443 (certificate: app/tls.py)
     user: "${SUNGUR_UID:-1000}:${SUNGUR_GID:-1000}"   # match the owner of ./data on Linux hosts
     ports:
-      - "127.0.0.1:8080:8080"   # localhost only
+      - "${SUNGUR_BIND:-127.0.0.1}:${SUNGUR_PORT:-8443}:8443"   # localhost only unless SUNGUR_BIND is set
     environment:
       - SUNGUR_ADMIN_USER=${SUNGUR_ADMIN_USER:-admin}
       - SUNGUR_ADMIN_PASSWORD=${SUNGUR_ADMIN_PASSWORD:-}
@@ -18,7 +18,9 @@ services:
       - SUNGUR_HX_FOUR_EYES=${SUNGUR_HX_FOUR_EYES:-1}
       - SUNGUR_SECRET=${SUNGUR_SECRET:-}
       - SUNGUR_SESSION_HOURS=${SUNGUR_SESSION_HOURS:-12}
-      - SUNGUR_COOKIE_SECURE=${SUNGUR_COOKIE_SECURE:-0}
+      - SUNGUR_TLS_HOSTS=${SUNGUR_TLS_HOSTS:-}
+      - SUNGUR_TLS_CERT=${SUNGUR_TLS_CERT:-}
+      - SUNGUR_TLS_KEY=${SUNGUR_TLS_KEY:-}
       - SUNGUR_VT_KEY=${SUNGUR_VT_KEY:-}                 # threat intel: one key for all tenants (or set it
       - SUNGUR_ABUSEIPDB_KEY=${SUNGUR_ABUSEIPDB_KEY:-}   # on Administration > Settings, stored encrypted)
     volumes:
