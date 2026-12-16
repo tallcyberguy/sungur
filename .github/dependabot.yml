@@ -1,0 +1,57 @@
+# Dependabot: weekly update PRs (Mondays 06:00 Istanbul). Minor and patch bumps are grouped into one PR
+# per ecosystem; major bumps come one PR each so they get a focused review.
+#
+# Security fixes do not wait for this schedule: Dependabot security updates (repo setting) open them
+# as soon as an advisory is published.
+#
+# Not covered: tools the Dockerfile downloads by version (Hayabusa, Chainsaw, masstin commit, CyberChef)
+# and the reference lists. Dependabot cannot see them; bump the ARGs by hand.
+
+version: 2
+updates:
+  # requirements.txt
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Istanbul
+    open-pull-requests-limit: 5
+    labels: [dependencies, python]
+    commit-message:
+      prefix: "deps(py)"
+    groups:
+      python-minor-patch:
+        update-types: [minor, patch]
+
+  # Dockerfile base images
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Istanbul
+    labels: [dependencies, docker]
+    commit-message:
+      prefix: "deps(docker)"
+    ignore:
+      # A new Ubuntu release is a distro upgrade (Plaso PPA, package names), and CI does not build the
+      # image, so it is done by hand. Patches within 24.04 arrive by rebuilding with --pull.
+      - dependency-name: ubuntu
+
+  # Workflow actions (pinned to commit SHAs; Dependabot updates the SHA and the version comment)
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Istanbul
+    labels: [dependencies, ci]
+    commit-message:
+      prefix: "deps(ci)"
+    groups:
+      actions:
+        patterns: ["*"]
