@@ -591,8 +591,8 @@ async function hxAudit() {
   const names = Object.fromEntries(((HXSUM && HXSUM.tenants) || (await api("/api/hx/summary")).tenants).map((t) => [t.id, t.name]));
   const tsel = h("select", { onchange: (e) => { st.tenant = e.target.value; st.offset = 0; refresh(); } }, h("option", { value: "" }, "All tenants"), Object.entries(names).map(([id, n]) => h("option", { value: id }, n)));
   const usr = h("input", { type: "search", placeholder: "User", style: "width:140px", onchange: (e) => { st.user = e.target.value; st.offset = 0; refresh(); } });
-  const act = h("input", { type: "search", placeholder: "Action contains (containment, triage…)", style: "width:260px", onchange: (e) => { st.action = e.target.value; st.offset = 0; refresh(); } });
-  main(h("div", { class: "page wide" }, h("div", { class: "frow fbar" }, tsel, usr, act, h("span", { class: "muted small" }, "Every tenant change and every call that changes something on a controller.")),
+  const act = h("input", { type: "search", placeholder: "Action contains (auth, containment, triage…)", style: "width:260px", onchange: (e) => { st.action = e.target.value; st.offset = 0; refresh(); } });
+  main(h("div", { class: "page wide" }, h("div", { class: "frow fbar" }, tsel, usr, act, h("span", { class: "muted small" }, "Sign-ins and sign-outs, every tenant change and every call that changes something on a controller.")),
     h("div", { class: "card", style: "padding:0" }, box, pager)));
   async function refresh() {
     const d = await api(`/api/hx/audit?${new URLSearchParams({ ...st, limit: 200 })}`);

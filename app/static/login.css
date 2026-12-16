@@ -1,12 +1,62 @@
-body.loginpage { align-items: center; justify-content: center; }
-.loginbox { width: 300px; display: flex; flex-direction: column; align-items: stretch; gap: 10px; padding: 28px 26px 24px;
-  background: var(--panel); border: 1px solid var(--line); border-radius: 12px; text-align: center; }
-.loginbox img { align-self: center; }
-.loginbox h1 { margin: 4px 0 0; font-size: 22px; letter-spacing: .5px; }
-.loginbox .tag { margin-bottom: 8px; }
-.loginbox label { display: flex; flex-direction: column; gap: 4px; text-align: left; color: var(--muted); font-size: 12px; }
-.loginbox input { font: inherit; font-size: 14px; color: var(--text); background: var(--bg); border: 1px solid var(--line);
-  border-radius: 6px; padding: 8px 10px; outline: none; }
-.loginbox input:focus { border-color: var(--accent); }
-.loginbox button { margin-top: 6px; padding: 8px; font-size: 14px; }
-.loginbox .err { color: var(--bad); font-size: 12px; }
+/* Sign-in page. Colours come from app.css (dark default, :root.light). */
+:root { --grid: rgba(74, 163, 255, .07); --glow: rgba(74, 163, 255, .16); --net: #4aa3ff; --card: rgba(22, 27, 35, .82); }
+:root.light { --grid: rgba(31, 111, 209, .07); --glow: rgba(31, 111, 209, .12); --net: #1f6fd1; --card: rgba(255, 255, 255, .88); }
+
+body.loginpage { display: block; height: auto; min-height: 100vh; overflow-x: hidden; position: relative;
+  background-color: var(--bg);
+  background-image: radial-gradient(1100px 700px at 18% 40%, var(--glow), transparent 70%),
+    linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: auto, 56px 56px, 56px 56px; }
+.backdrop { position: fixed; inset: 0; pointer-events: none; z-index: 0; }
+.backdrop .net { width: 100%; height: 100%; }
+.net .edges line { stroke: var(--net); stroke-width: 1; opacity: .22; }
+.net .nodes circle { fill: var(--net); opacity: .45; }
+
+.themebtn { position: fixed; top: 16px; right: 18px; z-index: 2; font-size: 12px; padding: 4px 10px;
+  background: var(--card); color: var(--muted); }
+
+.loginwrap { position: relative; z-index: 1; min-height: 100vh; box-sizing: border-box; display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(340px, 420px); align-items: center; gap: 6vw;
+  padding: 48px 7vw; max-width: 1400px; margin: 0 auto; }
+
+.loginwrap .brand { display: block; font-size: inherit; font-weight: 400; letter-spacing: normal; }
+.brand .mark { display: flex; align-items: center; gap: 20px; }
+.brand .mark img { flex: none; filter: drop-shadow(0 6px 24px var(--glow)); }
+.brand .word { font-size: clamp(44px, 6.4vw, 84px); font-weight: 800; letter-spacing: .06em; line-height: 1; }
+.brand .sub { margin-top: 10px; color: var(--accent); font-size: clamp(13px, 1.5vw, 19px); font-weight: 650;
+  letter-spacing: .14em; text-transform: uppercase; }
+.brand .pitch { max-width: 560px; margin: 28px 0 20px; font-size: 16px; line-height: 1.6; color: var(--text); opacity: .9; }
+.loginwrap .chips { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; margin: 0; padding: 0; }
+.loginwrap .chips li { padding: 5px 13px; border: 1px solid var(--line); border-radius: 999px; font-size: 12px; font-weight: 600;
+  color: var(--accent); background: var(--card); }
+
+.signin { display: flex; flex-direction: column; padding: 34px 32px 26px; border-radius: 16px; background: var(--card);
+  backdrop-filter: blur(6px); box-shadow: 0 0 0 1px var(--line), 0 24px 60px rgba(0, 0, 0, .35), 0 0 80px var(--glow);
+  border: none; }
+:root.light .signin { box-shadow: 0 0 0 1px var(--line), 0 20px 50px rgba(20, 40, 80, .12); }
+.signin h1 { margin: 0; font-size: 26px; }
+.signin .lead { margin: 6px 0 26px; color: var(--muted); }
+.signin label { margin: 0 0 6px; color: var(--muted); font-size: 11.5px; font-weight: 650; letter-spacing: .08em;
+  text-transform: uppercase; }
+.signin input[type=text], .signin input[type=password] { width: 100%; box-sizing: border-box; font-size: 14px;
+  padding: 11px 12px; border-radius: 8px; margin-bottom: 18px; }
+.signin .pw { position: relative; }
+.signin .pw input { padding-right: 64px; }
+.signin .reveal { position: absolute; right: 6px; top: 6px; padding: 5px 9px; font-size: 12px; background: transparent;
+  border-color: transparent; color: var(--muted); }
+.signin .reveal:hover { color: var(--text); border-color: var(--line); }
+.signin .caps { margin: -10px 0 14px; color: var(--warn); font-size: 12px; }
+.signin .err { margin: -6px 0 14px; padding: 8px 10px; border-radius: 6px; font-size: 12.5px; color: var(--bad);
+  background: color-mix(in srgb, var(--bad) 12%, transparent); }
+.signin .go { margin-top: 4px; padding: 11px; font-size: 14px; font-weight: 650; border-radius: 8px; }
+.signin .go:disabled { opacity: .7; cursor: progress; }
+.signin .foot { margin-top: 22px; text-align: center; color: var(--muted); font-size: 11.5px; }
+
+@media (max-width: 860px) {
+  .loginwrap { grid-template-columns: 1fr; gap: 28px; padding: 64px 20px 32px; align-content: center; }
+  .brand .mark { gap: 14px; }
+  .brand .mark img { width: 52px; height: 52px; }
+  .brand .pitch { display: none; }
+  .loginwrap .chips { margin-top: 16px; }
+  .signin { padding: 28px 22px 22px; }
+}

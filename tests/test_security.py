@@ -103,6 +103,70 @@ def headers_for(path):
     return asyncio.run(main.security_headers(req, call_next)).headers
 
 
+def fake_request(user=None, ip="192.0.2.7", agent="test-browser"):
+    r = Request({"type": "http", "method": "POST", "path": "/api/login", "client": (ip, 5555),
+                 "headers": [(b"user-agent", agent.encode())]})
+    r.state.user = user
+    return r
+
+
+class LoginAudit(unittest.TestCase):
+    """Every sign-in outcome and sign-out lands in the audit log; the password never does."""
+    def setUp(self):
+        auth._fails.clear()
+        self._sleep = auth.asyncio.sleep
+
+        async def no_sleep(_):
+            return None
+        auth.asyncio.sleep = no_sleep
+
+    def tearDown(self):
+        auth.asyncio.sleep = self._sleep
+        auth._fails.clear()
+
+    def last(self):
+        from app import hxstore
+        rows = hxstore.list_audit(action="auth.")
+        rows = rows["rows"] if isinstance(rows, dict) else rows
+        return rows[0]
+
+    def login(self, user, pw):
+        return asyncio.run(main.login(main.LoginReq(username=user, password=pw), fake_request()))
+
+    def test_success(self):
+        r = self.login("admin", "test-only-not-default")
+        self.assertEqual(r.status_code, 200)
+        row = self.last()
+        self.assertEqual((row["user"], row["action"], row["result"]), ("admin", "auth.login", "ok"))
+        self.assertIn("192.0.2.7", row["detail"])
+        self.assertNotIn("test-only-not-default", str(row))
+
+    def test_wrong_password(self):
+        with self.assertRaises(main.HTTPException) as e:
+            self.login("admin", "guess-123")
+        self.assertEqual(e.exception.status_code, 401)
+        row = self.last()
+        self.assertEqual((row["user"], row["result"]), ("admin", "failed"))
+        self.assertNotIn("guess-123", str(row))
+
+    def test_unknown_user_is_recorded_as_typed(self):
+        with self.assertRaises(main.HTTPException):
+            self.login("  nobody  ", "x")
+        self.assertEqual((self.last()["user"], self.last()["result"]), ("nobody", "failed"))
+
+    def test_throttled(self):
+        auth._fails["admin"] = [auth.time.time()] * auth.FAIL_LIMIT
+        with self.assertRaises(main.HTTPException) as e:
+            self.login("admin", "test-only-not-default")   # even the right password waits
+        self.assertEqual(e.exception.status_code, 429)
+        self.assertEqual(self.last()["result"], "throttled")
+
+    def test_logout(self):
+        main.logout(fake_request(user="admin"))
+        row = self.last()
+        self.assertEqual((row["user"], row["action"]), ("admin", "auth.logout"))
+
+
 class Headers(unittest.TestCase):
     def test_app_pages(self):
         for path in ("/", "/login", "/api/me", "/static/app.js"):

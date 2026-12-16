@@ -108,20 +108,32 @@ def login_page(request: Request):
     return FileResponse(STATIC / "login.html", headers={"Cache-Control": "no-cache"})
 
 
+def _client(request: Request):
+    """Where a sign-in came from, for the audit log (never the password)."""
+    return {"ip": request.client.host if request.client else None,
+            "agent": (request.headers.get("user-agent") or "")[:200]}
+
+
 @app.post("/api/login")
-async def login(req: LoginReq):
+async def login(req: LoginReq, request: Request):
+    name = req.username.strip()[:100]
     if not await auth.throttle(req.username):
+        hxstore.audit(name, "auth.login", result="throttled", detail=_client(request))
         raise HTTPException(429, "Too many failed sign-ins, wait a few minutes")
     if not auth.check_password(req.username, req.password):
+        hxstore.audit(name, "auth.login", result="failed", detail=_client(request))
         await auth.failed(req.username)
         raise HTTPException(401, "Wrong user or password")
+    hxstore.audit(req.username, "auth.login", detail=_client(request))
     r = JSONResponse({"user": req.username})
     r.set_cookie(value=auth.make_token(req.username), **auth.cookie_args())
     return r
 
 
 @app.post("/api/logout")
-def logout():
+def logout(request: Request):
+    if request.state.user:
+        hxstore.audit(request.state.user, "auth.logout", detail=_client(request))
     r = JSONResponse({"ok": True})
     r.delete_cookie(auth.COOKIE, path="/")
     return r

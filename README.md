@@ -342,6 +342,7 @@ open https://127.0.0.1:8443     # self-signed certificate: accept the browser wa
   (`SUNGUR_ALLOW_DEFAULT_PASSWORD=1` allows it for local testing, with a warning in the header).
   Sessions are signed cookies (HttpOnly, Secure, SameSite=Strict, 12 h); changing a password and restarting `web` ends that user's sessions.
   Repeated wrong passwords pause sign-in for that user name for up to 5 minutes; other accounts are not affected.
+  Every sign-in (successful, failed or paused) and sign-out is recorded in the audit log with the client address.
 - Hardening: pages carry a Content-Security-Policy (no outside scripts, no inline scripts, no framing).
   Everything under `data/` is owner-only; on an install from before this, also run `chmod -R go-rwx data` once.
 
