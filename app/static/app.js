@@ -81,6 +81,8 @@ async function route() {
       await hxRoute(parts.slice(1));
     } else if (parts[0] === "settings") {
       await settingsPage();
+    } else if (parts[0] === "users") {
+      await usersPage();
     } else {
       await home();
     }
@@ -1226,6 +1228,7 @@ async function connHost(cid, body) {
 /* ---------------- boot ---------------- */
 function applyTheme() { document.documentElement.classList.toggle("light", localStorage.getItem("sungur-theme") === "light"); }
 $("#logoutBtn").onclick = async () => { await fetch("/api/logout", { method: "POST" }); location.replace("/login"); };
+$("#who").onclick = () => accountDialog();
 api("/api/me").then((m) => { ME = m; $("#who").textContent = m.user ? `${m.user} · ${m.role}` : ""; $("#defpw").hidden = !m.default_password; navBuild(); }).catch(() => {});
 $("#themeBtn").onclick = () => { localStorage.setItem("sungur-theme", localStorage.getItem("sungur-theme") === "light" ? "dark" : "light"); applyTheme(); };
 applyTheme();

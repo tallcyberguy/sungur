@@ -336,8 +336,13 @@ docker compose up -d --build   # first build pulls Ubuntu + Plaso from the GIFT 
 open https://127.0.0.1:8443     # self-signed certificate: accept the browser warning once
 ```
 
-- Sign-in: accounts come from `.env` (`SUNGUR_ADMIN_USER` / `SUNGUR_ADMIN_PASSWORD`, extra accounts in `SUNGUR_USERS`,
-  roles in `SUNGUR_ROLES`).
+- Sign-in: the admin account comes from `.env` (`SUNGUR_ADMIN_USER` / `SUNGUR_ADMIN_PASSWORD`). It is the break-glass
+  account: always admin, and cannot be changed or disabled from the UI.
+- Users: admins create everyone else on **Administration > Users** (role viewer, analyst or admin). Sungur shows a
+  temporary password once, and the user must set their own (12+ characters) at the first sign-in. Admins can change
+  roles (applies at once), disable accounts (signs them out everywhere) and reset passwords; users change their own
+  password by clicking their name in the header. Passwords are stored as salted scrypt hashes in `app.db`, and every
+  change is in the audit log. `.env` accounts in `SUNGUR_USERS` / `SUNGUR_ROLES` still work and are listed read-only.
   Every page and API call needs a session. `web` refuses to start while an account is admin / admin
   (`SUNGUR_ALLOW_DEFAULT_PASSWORD=1` allows it for local testing, with a warning in the header).
   Sessions are signed cookies (HttpOnly, Secure, SameSite=Strict, 12 h); changing a password and restarting `web` ends that user's sessions.
@@ -401,6 +406,7 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/` and click **Import**.
 |---|---|
 | `app/main.py` | FastAPI: JSON API + static UI |
 | `app/auth.py` | Sign-in, session cookie, auth middleware |
+| `app/users.py`, `app/usersapi.py` | Accounts stored in the app, Administration > Users, own password change |
 | `app/serve.py`, `app/tls.py` | Starts `web` over HTTPS; self-signed or own certificate |
 | `app/worker.py` | Job loop |
 | `app/hxclient.py` | Trellix HX REST client (certificate pinning, token handling, throttle) |
@@ -418,7 +424,7 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/` and click **Import**.
 
 ## Development
 
-Tests: `python -m unittest tests.test_ti tests.test_tihash tests.test_security tests.test_tls` (needs `requirements.txt`) and `node --test tests/toolbox.test.js`.
+Tests: `python -m unittest tests.test_ti tests.test_tihash tests.test_security tests.test_tls tests.test_users` (needs `requirements.txt`) and `node --test tests/toolbox.test.js`.
 CI runs both, plus `ruff check --select F`, on every pull request; the Security workflow adds Trivy and pip-audit.
 
 Commit hook (once per clone): `git config core.hooksPath .githooks`. It blocks files over 1 MB, merge conflict

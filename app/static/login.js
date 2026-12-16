@@ -34,7 +34,11 @@ $("f").onsubmit = async (e) => {
   try {
     const r = await fetch("/api/login", { method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ username: u, password: pw.value }) });
-    if (r.ok) { location.replace("/"); return; }
+    if (r.ok) {
+      const d = await r.json();
+      if (d.must_change) { askNewPassword(u, pw.value); return; }
+      location.replace("/"); return;
+    }
     let m = "Sign-in failed";
     try { m = (await r.json()).detail || m; } catch (x) { /* not json */ }
     fail(m);
@@ -42,3 +46,34 @@ $("f").onsubmit = async (e) => {
   go.disabled = false; go.textContent = "Sign in";
   pw.select();
 };
+
+// Temporary password (new account or reset): a new one must be set before anything else works.
+let tempPw = "";
+function askNewPassword(user, current) {
+  tempPw = current || "";
+  $("f").hidden = true; $("cf").hidden = false;
+  $("cu").value = user;
+  if (!tempPw) $("cfLead").textContent = "Your password was reset. Sign out and sign in again with the temporary password to set a new one.";
+  $("cnew").focus();
+}
+$("cout").onclick = async () => { await fetch("/api/logout", { method: "POST" }); location.replace("/login"); };
+$("cf").onsubmit = async (e) => {
+  e.preventDefault();
+  const cerr = $("cerr"), cgo = $("cgo"), nw = $("cnew").value;
+  const bad = (m) => { cerr.textContent = m; cerr.hidden = false; };
+  cerr.hidden = true;
+  if (!tempPw) { bad("Sign out and sign in again with the temporary password"); return; }
+  if (nw !== $("crep").value) { bad("The new passwords do not match"); return; }
+  cgo.disabled = true;
+  try {
+    const r = await fetch("/api/account/password", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ current: tempPw, new: nw }) });
+    if (r.ok) { location.replace("/"); return; }
+    let m = "Could not change the password";
+    try { m = (await r.json()).detail || m; } catch (x) { /* not json */ }
+    bad(m);
+  } catch (x) { bad("Server not reachable"); }
+  cgo.disabled = false;
+};
+// Arriving here already signed in means the password still has to be changed (the server sends others to /).
+fetch("/api/me").then((r) => (r.ok ? r.json() : null)).then((m) => { if (m && m.must_change) askNewPassword(m.user, ""); }).catch(() => {});

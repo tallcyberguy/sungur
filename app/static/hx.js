@@ -34,18 +34,18 @@ const NAV = [
   ["Trellix HX", [["#/hx", "Overview", "hx"], ["#/hx/alerts", "Alerts", "alerts"], ["#/hx/hosts", "Hosts", "hosts"],
     ["#/hx/acquisitions", "Acquisitions", "acq"], ["#/hx/sweeps", "IOC sweeps", "sweeps"],
     ["#/hx/searches", "Enterprise searches", "searches"], ["#/hx/rules", "Rules", "rules"], ["#/hx/containment", "Containment", "cont"]]],
-  ["Administration", [["#/hx/tenants", "Tenants", "tenants"], ["#/settings", "Settings", "settings"], ["#/hx/audit", "Audit log", "audit"]]],
+  ["Administration", [["#/hx/tenants", "Tenants", "tenants"], ["#/users", "Users", "users", "admin"], ["#/settings", "Settings", "settings"], ["#/hx/audit", "Audit log", "audit"]]],
 ];
 function navBuild() {
   const nav = $("#sidenav");
   nav.replaceChildren(...NAV.map(([sec, items]) => h("div", { class: "navsec" }, h("div", { class: "navhead" }, sec),
-    items.map(([href, label, key]) => h("a", { href, "data-key": key }, h("span", { class: "navlbl" }, label), h("span", { class: "badge", hidden: true }))))));
+    items.filter(([, , , need]) => !need || can(need)).map(([href, label, key]) => h("a", { href, "data-key": key }, h("span", { class: "navlbl" }, label), h("span", { class: "badge", hidden: true }))))));
   navMark();
   navBadges();
 }
 function navMark() {
   const hsh = location.hash || "#/";
-  const key = hsh.startsWith("#/settings") ? "settings" : hsh.startsWith("#/dashboard") ? "dash" : hsh.startsWith("#/case") || hsh === "#/" || hsh === "#" ? "cases"
+  const key = hsh.startsWith("#/settings") ? "settings" : hsh.startsWith("#/users") ? "users" : hsh.startsWith("#/dashboard") ? "dash" : hsh.startsWith("#/case") || hsh === "#/" || hsh === "#" ? "cases"
     : { "": "hx", alerts: "alerts", hosts: "hosts", host: "hosts", acquisitions: "acq", sweeps: "sweeps", sweep: "sweeps", searches: "searches", search: "searches", rules: "rules", containment: "cont", tenants: "tenants", audit: "audit" }[(hsh.split("/")[2] || "")];
   document.querySelectorAll("#sidenav a").forEach((a) => a.classList.toggle("active", a.dataset.key === key));
 }
