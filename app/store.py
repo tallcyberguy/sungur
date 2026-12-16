@@ -17,6 +17,11 @@ import zipfile
 from contextlib import contextmanager
 from pathlib import Path
 
+# Everything Sungur writes (evidence, extracted files, databases, keys) is owner-only: evidence can hold
+# private keys and credentials, and other accounts on the host have no business reading it. Every service
+# imports this module, and the parsers it starts inherit the mask.
+os.umask(0o077)
+
 DATA = Path(os.environ.get("SUNGUR_DATA", "/data"))
 CASES = DATA / "cases"
 INVESTIGATIONS = DATA / "investigations"
@@ -59,6 +64,10 @@ CASE_STATUSES = ("open", "in review", "closed")
 def init():
     for d in (CASES, INVESTIGATIONS, INBOX, TMP):
         d.mkdir(parents=True, exist_ok=True)
+    try:  # owner-only data folder: also shields files written before the umask above existed
+        DATA.chmod(0o700)
+    except OSError:
+        pass  # not the owner (unusual bind-mount setups); the umask still covers new files
     with db() as c:
         c.executescript(SCHEMA)
         have = {r["name"] for r in c.execute("PRAGMA table_info(cases)")}

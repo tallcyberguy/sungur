@@ -331,15 +331,19 @@ the TV's browser (sign in there once, ideally with a viewer account).
 ## Run locally
 
 ```bash
-cp .env.example .env           # then set SUNGUR_ADMIN_PASSWORD (default admin / admin)
+cp .env.example .env           # then set SUNGUR_ADMIN_PASSWORD (web will not start with admin / admin)
 docker compose up -d --build   # first build pulls Ubuntu + Plaso from the GIFT PPA
 open http://127.0.0.1:8080
 ```
 
 - Sign-in: accounts come from `.env` (`SUNGUR_ADMIN_USER` / `SUNGUR_ADMIN_PASSWORD`, extra accounts in `SUNGUR_USERS`,
   roles in `SUNGUR_ROLES`).
-  Every page and API call needs a session; the header shows a warning while admin / admin is in use.
+  Every page and API call needs a session. `web` refuses to start while an account is admin / admin
+  (`SUNGUR_ALLOW_DEFAULT_PASSWORD=1` allows it for local testing, with a warning in the header).
   Sessions are signed cookies (HttpOnly, SameSite=Strict, 12 h); changing a password and restarting `web` ends that user's sessions.
+  Repeated wrong passwords pause sign-in for that user name for up to 5 minutes; other accounts are not affected.
+- Hardening: pages carry a Content-Security-Policy (no outside scripts, no inline scripts, no framing).
+  Everything under `data/` is owner-only; on an install from before this, also run `chmod -R go-rwx data` once.
 
 - Upload a Velociraptor ZIP, a KAPE ZIP / `.7z`, a Trellix HX triage (`.mans`), or EVTX (`.evtx`, ZIP, `.7z`) in the browser, or copy large files into `data/inbox/` and click **Import**.
 - Each ZIP is an investigation (`data/investigations/<id>/original/`); each host in it is a case in
@@ -389,7 +393,7 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/` and click **Import**.
 
 ## Development
 
-Tests: `python -m unittest tests.test_ti tests.test_tihash` (needs `requirements.txt`) and `node --test tests/toolbox.test.js`.
+Tests: `python -m unittest tests.test_ti tests.test_tihash tests.test_security` (needs `requirements.txt`) and `node --test tests/toolbox.test.js`.
 CI runs both, plus `ruff check --select F`, on every pull request; the Security workflow adds Trivy and pip-audit.
 
 Commit hook (once per clone): `git config core.hooksPath .githooks`. It blocks files over 1 MB, merge conflict

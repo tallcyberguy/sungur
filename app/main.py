@@ -21,6 +21,25 @@ from . import auth, chronicle as chron, dashboard, hxapi, hxstore, store, ti, ti
 STATIC = Path(__file__).parent / "static"
 app = FastAPI(title="Sungur", docs_url=None, redoc_url=None)
 app.middleware("http")(auth.middleware)  # every route needs a session except the login page
+
+# Browser-side limits. The UI loads nothing from other hosts and sets inline styles from script, hence
+# 'unsafe-inline' for styles only. CyberChef keeps only the no-framing rule: its own page needs inline code,
+# and a sandbox breaks it (no cookie for its files, no workers). It still shares Sungur's origin.
+CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+       "connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+CSP_CYBERCHEF = "frame-ancestors 'none'"
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    resp = await call_next(request)
+    cyberchef = request.url.path == "/cyberchef" or request.url.path.startswith("/cyberchef/")
+    resp.headers["Content-Security-Policy"] = CSP_CYBERCHEF if cyberchef else CSP
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["X-Frame-Options"] = "DENY"
+    resp.headers["Referrer-Policy"] = "no-referrer"
+    return resp
+
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 CYBERCHEF = Path(os.environ.get("SUNGUR_CYBERCHEF", "/opt/cyberchef"))
 if (CYBERCHEF / "index.html").is_file():  # baked into the image; absent in a bare dev checkout
@@ -91,10 +110,10 @@ def login_page(request: Request):
 
 @app.post("/api/login")
 async def login(req: LoginReq):
-    if not await auth.throttle():
+    if not await auth.throttle(req.username):
         raise HTTPException(429, "Too many failed sign-ins, wait a few minutes")
     if not auth.check_password(req.username, req.password):
-        await auth.failed()
+        await auth.failed(req.username)
         raise HTTPException(401, "Wrong user or password")
     r = JSONResponse({"user": req.username})
     r.set_cookie(value=auth.make_token(req.username), **auth.cookie_args())
