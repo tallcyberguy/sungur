@@ -5,9 +5,11 @@
 # release binaries need glibc 2.43 and Ubuntu 24.04 has 2.39. Pinned to the v1.5.1 commit.
 FROM rust:1-bookworm AS masstin
 ARG MASSTIN_COMMIT=e33cba812cb3aafd68eb2b7c04ec71c1ce86361d
+ARG MASSTIN_SHA256=97c7e5ff9f778d27556ac64259c20840d730e0402d530c4d9d6f6abd89231c84
 WORKDIR /src
 RUN set -eux; \
     curl -fsSL -o m.tgz "https://github.com/jupyterj0nes/masstin/archive/${MASSTIN_COMMIT}.tar.gz"; \
+    echo "${MASSTIN_SHA256}  m.tgz" | sha256sum -c -; \
     tar xzf m.tgz --strip-components=1; \
     cargo build --release --locked --no-default-features; \
     install -D target/release/masstin /out/masstin; cp LICENSE* /out/ 2>/dev/null || true
@@ -22,21 +24,30 @@ RUN apt-get update -qq \
  && apt-get purge -y -qq software-properties-common \
  && apt-get autoremove -y -qq && rm -rf /var/lib/apt/lists/*
 
-# Detection tools, pinned. The worker runs without network, so binaries and rules live in the image.
+# Detection tools, pinned by version and SHA-256 (a changed download fails the build). When bumping a version,
+# take the new digests from the GitHub release page (asset "sha256:") or sha256sum the downloaded files.
 ARG HAYABUSA_VERSION=4.5.2
 ARG CHAINSAW_VERSION=2.18.1
+ARG HAYABUSA_SHA256_AMD64=2e8b61c3ec33bb28648c8449a312a8cf83883052be8994cec6e811a65f12680f
+ARG HAYABUSA_SHA256_ARM64=8a410dc682d3e45b776f00213bdfaee968d8e6ea17df598f43efc1d622dce4a8
+ARG CHAINSAW_SHA256_AMD64=903c993dcf43455992863437b0215e6d79a7746d6a362c50401ed3373073f901
+ARG CHAINSAW_SHA256_ARM64=207b2c2f1533b04f84c5ab337e5bc9c00527be21635106e747e9191f9772a6d0
+ARG CHAINSAW_SRC_SHA256=68b9abf1037ab0460554cfc3fa1d2d79505204fa2fea2b2b0547e39d5a99603e
 RUN set -eux; arch="$(dpkg --print-architecture)"; \
     case "$arch" in \
-      amd64) H=lin-x64-gnu; C=x86_64-unknown-linux-gnu ;; \
-      arm64) H=lin-aarch64-gnu; C=aarch64-unknown-linux-gnu ;; \
+      amd64) H=lin-x64-gnu; C=x86_64-unknown-linux-gnu; HS="$HAYABUSA_SHA256_AMD64"; CS="$CHAINSAW_SHA256_AMD64" ;; \
+      arm64) H=lin-aarch64-gnu; C=aarch64-unknown-linux-gnu; HS="$HAYABUSA_SHA256_ARM64"; CS="$CHAINSAW_SHA256_ARM64" ;; \
       *) echo "unsupported arch $arch"; exit 1 ;; \
     esac; \
     mkdir -p /opt/hayabusa /opt/chainsaw; cd /tmp; \
     curl -fsSL -o h.zip "https://github.com/Yamato-Security/hayabusa/releases/download/v${HAYABUSA_VERSION}/hayabusa-${HAYABUSA_VERSION}-${H}.zip"; \
+    echo "${HS}  h.zip" | sha256sum -c -; \
     unzip -q h.zip -d /opt/hayabusa; mv "/opt/hayabusa/hayabusa-${HAYABUSA_VERSION}-${H}" /opt/hayabusa/hayabusa; \
     curl -fsSL -o c.tgz "https://github.com/WithSecureLabs/chainsaw/releases/download/v${CHAINSAW_VERSION}/chainsaw_${C}.tar.gz"; \
+    echo "${CS}  c.tgz" | sha256sum -c -; \
     tar xzf c.tgz; mv chainsaw/chainsaw /opt/chainsaw/chainsaw; \
     curl -fsSL -o src.tgz "https://github.com/WithSecureLabs/chainsaw/archive/refs/tags/v${CHAINSAW_VERSION}.tar.gz"; \
+    echo "${CHAINSAW_SRC_SHA256}  src.tgz" | sha256sum -c -; \
     tar xzf src.tgz; mv "chainsaw-${CHAINSAW_VERSION}/rules" /opt/chainsaw/rules; cp "chainsaw-${CHAINSAW_VERSION}/LICENCE" /opt/chainsaw/; \
     chmod -R a+rX /opt/hayabusa /opt/chainsaw; rm -rf /tmp/*; \
     printf 'hayabusa %s\nchainsaw %s\nmasstin 1.5.1\n' "$HAYABUSA_VERSION" "$CHAINSAW_VERSION" > /opt/TOOL_VERSIONS

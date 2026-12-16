@@ -1,7 +1,8 @@
 """Login: accounts from the environment, signed session cookie, auth middleware.
 
 Accounts:
-  SUNGUR_ADMIN_USER / SUNGUR_ADMIN_PASSWORD   default admin / admin (the UI warns while the default is in use)
+  SUNGUR_ADMIN_USER / SUNGUR_ADMIN_PASSWORD   the admin account. web refuses to start while any account is
+                                               admin / admin, unless SUNGUR_ALLOW_DEFAULT_PASSWORD=1 (local testing)
   SUNGUR_USERS                                 optional extra accounts: "alice:pass1,bob:pass2"
   SUNGUR_ROLES                                 roles: "alice:admin,bob:viewer" (admin, analyst, viewer);
                                                the admin account is always admin, others default to analyst
@@ -28,7 +29,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from . import store
 
 COOKIE = "sungur_session"
-PUBLIC = {"/login", "/api/login", "/static/app.css", "/static/login.css", "/static/sungur.svg", "/favicon.ico"}
+PUBLIC = {"/login", "/api/login", "/static/app.css", "/static/login.css", "/static/login.js", "/static/sungur.svg", "/favicon.ico"}
 log = logging.getLogger("sungur.auth")
 
 
@@ -122,20 +123,26 @@ def cookie_args():
                 secure=os.environ.get("SUNGUR_COOKIE_SECURE") == "1")
 
 
-# failed logins: short delay each time, then a pause after a burst (all tunnel users share 127.0.0.1)
-_fails = []
+# Failed logins, counted per user name (all tunnel users share 127.0.0.1, so not per address): a short delay
+# each time, then that name is paused after a burst. Someone guessing at one account does not lock out the rest.
+FAIL_WINDOW, FAIL_LIMIT = 300, 20
+_fails = {}
 
 
-async def throttle():
+def _recent(user, now):
+    _fails[user] = [t for t in _fails.get(user, []) if now - t < FAIL_WINDOW]
+    return _fails[user]
+
+
+async def throttle(user=""):
+    return len(_recent(user, time.time())) < FAIL_LIMIT
+
+
+async def failed(user=""):
     now = time.time()
-    _fails[:] = [t for t in _fails if now - t < 300]
-    if len(_fails) >= 50:
-        return False
-    return True
-
-
-async def failed():
-    _fails.append(time.time())
+    _recent(user, now).append(now)
+    for u in [u for u, ts in _fails.items() if not ts or now - ts[-1] >= FAIL_WINDOW]:
+        del _fails[u]  # keep the table small when random names are tried
     await asyncio.sleep(1)
 
 
@@ -154,4 +161,7 @@ async def middleware(request: Request, call_next):
 
 
 if default_password_in_use():
-    log.warning("Sungur: default admin/admin account in use; set SUNGUR_ADMIN_PASSWORD in .env")
+    if os.environ.get("SUNGUR_ALLOW_DEFAULT_PASSWORD") != "1":
+        raise SystemExit("Sungur: refusing to start with the default admin/admin account. Set SUNGUR_ADMIN_PASSWORD "
+                         "in .env (or SUNGUR_ALLOW_DEFAULT_PASSWORD=1 for local testing only).")
+    log.warning("Sungur: default admin/admin account in use (SUNGUR_ALLOW_DEFAULT_PASSWORD=1)")

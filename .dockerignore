@@ -1,0 +1,13 @@
+# Build context: only what the Dockerfile copies (requirements.txt, app/). Evidence never goes to the builder.
+data/
+docs/
+spike/
+tests/
+.git/
+.github/
+.githooks/
+*.zip
+*.7z
+*.mans
+.env
+.opsec-denylist
