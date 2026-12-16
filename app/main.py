@@ -282,7 +282,6 @@ def overview(cid: str):
                          'FROM nodes WHERE parent IS NULL GROUP BY "group"').fetchall()
     top = cur.execute('SELECT id, "group", label, count FROM nodes WHERE parent IS NULL AND count > 0 '
                       'AND "group" <> \'Velociraptor results\' ORDER BY count DESC LIMIT 12').fetchall()
-    runs = cur.execute("SELECT stage, sum(seconds) FROM parser_runs GROUP BY stage").fetchall()
     return {"info": info(cur),
             "groups": [{"group": g, "rows": int(r or 0), "nodes": int(n)} for g, r, n in groups],
             "top": [{"id": i, "group": g, "label": l, "count": c} for i, g, l, c in top],
@@ -523,7 +522,6 @@ def findings_groups(cid: str, levels: str = "", sources: str = "", q: str = "", 
                                        f"THEN ':' || split_part(source, ':', 2) ELSE '' END, count(*) "
                                        f"FROM fx {w_src} GROUP BY 1", p0 + p_src).fetchall())
     n_sup = cur.execute(cte + "SELECT count(*) FROM fx WHERE suppressed", p0).fetchone()[0] if not suppressed else 0
-    a = analyst(cid)
     marks = case_marks(cid, cur)
     gv = {}
     pairs = marked_pairs(marks, verdict="*")
@@ -1090,8 +1088,8 @@ def chronicle_view(cid: str, start: str = "", end: str = "", min_level: str = "m
     out = [L for L in lanes.values() if L["total"]]
 
     if has_c:  # remote access and logons, in and out
-        cw = (f'FROM conn_events WHERE NOT noise AND direction IN (\'in\', \'out\') AND regexp_matches(service, ?) AND "Event Time" >= ? '
-              f'AND "Event Time" <= ?')
+        cw = ('FROM conn_events WHERE NOT noise AND direction IN (\'in\', \'out\') AND regexp_matches(service, ?) AND "Event Time" >= ? '
+              'AND "Event Time" <= ?')
         cp = [REMOTE_SVC, t0, t1]
         cb = bexpr.replace("ts", '"Event Time"')
         L = {"id": "remote", "label": "Remote access & logons", "kind": "logons", "total": 0, "bins": {},

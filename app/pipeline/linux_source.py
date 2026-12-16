@@ -24,7 +24,6 @@ import tarfile
 import time
 from pathlib import Path, PurePosixPath
 
-from . import ql, qi
 
 ROOT = "linux"   # fs/<ROOT>/... holds the host's file system
 UAC_RE = re.compile(r"^uac-.*\.tar(\.gz)?$")
