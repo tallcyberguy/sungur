@@ -3,8 +3,8 @@
 # Warn-only for now: a finding marks its step failed (yellow on the run) but never blocks a PR.
 # To make a scan blocking, remove `continue-on-error: true` from its step.
 #
-# Scope: the repository only. Tools the Dockerfile downloads (Plaso, Hayabusa, Chainsaw, masstin,
-# CyberChef) are inside the built image and are not scanned here.
+# Scope: the repository only. What the Dockerfile installs (Ubuntu packages, Plaso, Hayabusa, Chainsaw,
+# masstin, CyberChef) is inside the built image: image-scan.yml scans that.
 #
 # Actions are pinned to commit SHAs (tag in the comment) so a moved tag cannot change what runs.
 

@@ -37,8 +37,7 @@ updates:
     commit-message:
       prefix: "deps(docker)"
     ignore:
-      # A new Ubuntu release is a distro upgrade (Plaso PPA, package names), and CI does not build the
-      # image, so it is done by hand. Patches within 24.04 arrive by rebuilding with --pull.
+      # A new Ubuntu release is a distro upgrade (Plaso PPA, package names), so it is done by hand. Patches within 24.04 arrive by rebuilding with --pull.
       - dependency-name: ubuntu
 
   # Workflow actions (pinned to commit SHAs; Dependabot updates the SHA and the version comment)
