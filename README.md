@@ -427,6 +427,7 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/` and click **Import**.
 
 Tests: `python -m unittest tests.test_ti tests.test_tihash tests.test_security tests.test_tls tests.test_users` (needs `requirements.txt`) and `node --test tests/toolbox.test.js`.
 CI runs both, plus `ruff check --select F`, on every pull request; the Security workflow adds Trivy and pip-audit.
+The Image scan workflow builds the Docker image and runs Trivy on it weekly and when the Dockerfile or `requirements.txt` changes.
 
 Commit hook (once per clone): `git config core.hooksPath .githooks`. It blocks files over 1 MB, merge conflict
 markers and, when ruff is installed, ruff errors. It also reads an optional, git-ignored `.opsec-denylist`: one

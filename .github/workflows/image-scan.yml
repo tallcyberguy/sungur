@@ -1,0 +1,91 @@
+# Image scan: builds the Docker image and runs Trivy on it, so what the build installs is checked too:
+# Ubuntu packages, Plaso and the Python libraries. Not seen by Trivy: the Hayabusa, Chainsaw and masstin
+# binaries (built without dependency metadata) and CyberChef (a bundled web page). Those are pinned by
+# version and SHA-256 in the Dockerfile; bump them by hand.
+# The Security workflow covers the repository files on every pull request; this one covers the image.
+#
+# Runs weekly (new CVEs land in an unchanged image) and on changes to what goes into the image. Not on
+# every pull request: building the image is slow.
+#
+# Warn-only, like the Security workflow: findings go to the Security tab and mark a step failed, but
+# never block a PR. Only critical and high vulnerabilities that have a fixed version are reported
+# (ignore-unfixed): those are the ones a rebuild or a version bump can clear. Medium ones in Ubuntu
+# packages number over a hundred; their fixes arrive with routine rebuilds (`docker compose build --pull`).
+#
+# Actions are pinned to commit SHAs (tag in the comment) so a moved tag cannot change what runs.
+
+name: Image scan
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - requirements.txt
+      - .github/workflows/image-scan.yml
+  push:
+    branches: [main]
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - requirements.txt
+      - .github/workflows/image-scan.yml
+  schedule:
+    - cron: "0 4 * * 1"   # Mondays 04:00 UTC, an hour after the Security workflow
+  workflow_dispatch:
+
+concurrency:
+  group: image-scan-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  trivy-image:
+    name: Trivy (built image)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      security-events: write   # upload results to the Security tab
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build the image (--pull for the latest Ubuntu 24.04 patches)
+        run: docker build --pull -t sungur:scan .
+
+      - name: Scan to SARIF (critical and high, with a fix available)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: sungur:scan
+          scanners: vuln
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          format: sarif
+          output: trivy-image.sarif
+          exit-code: "0"
+          timeout: 15m
+
+      - name: Upload to the Security tab
+        if: always()
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: trivy-image.sarif
+          category: trivy-image
+
+      - name: Critical and high findings (fails this step when there are any)
+        continue-on-error: true
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: sungur:scan
+          scanners: vuln
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          format: table
+          exit-code: "1"
+          timeout: 15m
+          skip-setup-trivy: true
