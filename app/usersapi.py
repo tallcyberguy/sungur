@@ -32,17 +32,23 @@ def app_user_or_404(name):
 def list_users(request: Request):
     need_admin(request)
     last = users.last_sign_ins()
+    with_mfa = mfa.enrolled_users()
+
+    def mfa_state(name):   # on, off (asked to set it up at the next sign-in) or exempt (the master admin)
+        return "exempt" if name == auth.admin_user() else "on" if name in with_mfa else "off"
     out = []
     for name in auth.accounts():
         out.append({"username": name, "display_name": "", "source": "env", "role": auth.env_role(name),
                     "disabled": False, "must_change": False, "created": None, "created_by": None,
-                    "last_sign_in": last.get(name), "break_glass": name == auth.admin_user()})
+                    "last_sign_in": last.get(name), "break_glass": name == auth.admin_user(),
+                    "mfa": mfa_state(name)})
     for u in users.all_users():
         if u["username"] in auth.accounts():
             continue  # shadowed by .env
         out.append({"username": u["username"], "display_name": u["display_name"], "source": "app", "role": u["role"],
                     "disabled": bool(u["disabled"]), "must_change": bool(u["must_change"]), "created": u["created"],
-                    "created_by": u["created_by"], "last_sign_in": last.get(u["username"]), "break_glass": False})
+                    "created_by": u["created_by"], "last_sign_in": last.get(u["username"]), "break_glass": False,
+                    "mfa": mfa_state(u["username"])})
     return {"users": out, "roles": list(users.ROLES), "min_password": users.MIN_LEN}
 
 
@@ -109,6 +115,20 @@ def reset_password(name: str, request: Request):
     users.set_password(name, pw, must_change=True)   # also ends that user's sessions
     hxstore.audit(admin, "user.reset_password", target=name)
     return {"username": name, "password": pw}
+
+
+@router.post("/users/{name}/mfa-reset")
+def reset_user_mfa(name: str, request: Request):
+    """Lost phone: remove the user's MFA. Their sessions end and they set it up again at the next sign-in."""
+    admin = need_admin(request)
+    if auth.account(name) is None:
+        raise HTTPException(404, "no such user")
+    if name == admin:
+        raise HTTPException(400, "set up your own MFA again from your account menu")
+    if not mfa.reset(name):
+        raise HTTPException(400, f"{name} has no MFA set up")
+    hxstore.audit(admin, "mfa.reset", target=name)
+    return {"ok": True}
 
 
 class PasswordChange(BaseModel):

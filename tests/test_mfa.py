@@ -95,7 +95,8 @@ class Storage(Base):
             mfa.SETUP_TTL = old
 
 
-class Flow(Base):
+class Accounts(Base):
+    """Helpers only (no tests of its own)."""
     def user(self, name="ayse", role="analyst", enrolled=True):
         users.create(name, role, "", "admin", pw=PW)
         users.update(name, must_change=0)
@@ -111,6 +112,9 @@ class Flow(Base):
     def code_step(self, pending, code):
         return asyncio.run(main.login_mfa(main.MfaReq(code=code), request(cookies={auth.MFA_COOKIE: pending})))
 
+
+
+class Flow(Accounts):
     def test_password_alone_gives_no_session(self):
         s = self.user()
         r = self.login("ayse")
@@ -225,6 +229,41 @@ class Flow(Base):
         self.assertIn(("host-cli", "mfa.reset", "ayse"),
                       [(x["user"], x["action"], x["target"]) for x in hxstore.list_audit()["rows"]])
         self.assertEqual(mfa.main(["app.mfa", "reset", "ayse"]), 1)
+
+
+class AdminView(Accounts):
+    def test_users_list_shows_mfa_state(self):
+        self.user("ayse")
+        self.user("bob", enrolled=False)
+        mfa.save("envbob", mfa.new_secret(), 0, "envbob")
+        by = {u["username"]: u["mfa"] for u in usersapi.list_users(request("admin"))["users"]}
+        self.assertEqual(by, {"admin": "exempt", "envbob": "on", "ayse": "on", "bob": "off"})
+
+    def test_admin_resets_mfa(self):
+        self.user("ayse")
+        users.create("boss", "admin", "", "admin", pw=PW)
+        tok = auth.make_token("ayse")
+        self.assertEqual(usersapi.reset_user_mfa("ayse", request("boss")), {"ok": True})
+        self.assertIsNone(mfa.get("ayse"))
+        self.assertIsNone(auth.read_token(tok))                 # sessions end
+        self.assertTrue(auth.account("ayse")["mfa_setup"])      # set up again at the next sign-in
+        self.assertIn(("boss", "mfa.reset", "ayse"),
+                      [(x["user"], x["action"], x["target"]) for x in hxstore.list_audit()["rows"]])
+        mfa.save("envbob", mfa.new_secret(), 0, "envbob")
+        usersapi.reset_user_mfa("envbob", request("admin"))     # .env extra accounts too
+        self.assertIsNone(mfa.get("envbob"))
+
+    def test_admin_reset_guards(self):
+        self.user("ayse")
+        mfa.save("boss", mfa.new_secret(), 0, "boss")
+        users.create("boss", "admin", "", "admin", pw=PW)
+        for who, target in (("ayse", "boss"),    # not an admin
+                            ("boss", "boss"),    # not on yourself
+                            ("boss", "nobody"),  # unknown
+                            ("boss", "admin")):  # master admin has none
+            with self.assertRaises(HTTPException):
+                usersapi.reset_user_mfa(target, request(who))
+        self.assertIsNotNone(mfa.get("boss"))
 
 
 if __name__ == "__main__":
