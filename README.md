@@ -342,8 +342,10 @@ open https://127.0.0.1:8443     # self-signed certificate: accept the browser wa
   (Google Authenticator, Microsoft Authenticator or any TOTP app). An account without it is asked to set it up at its
   next sign-in, by scanning a QR code or typing the setup key, and gets 10 one-time recovery codes for a lost phone.
   Users make new recovery codes or move to a new phone from the account menu (their name in the header). The secret is
-  stored encrypted in `app.db`; the QR code is drawn by Sungur itself. The host's clock must be right (NTP). Lost phone
-  and no recovery codes: `docker compose exec web python -m app.mfa reset <user>`, then the user sets it up again.
+  stored encrypted in `app.db`; the QR code is drawn by Sungur itself. The host's clock must be right (NTP).
+  Administration > Users shows each account's two-step state (on, not set up, password only for the master admin).
+  Lost phone and no recovery codes: an admin clicks **Reset MFA** there (or on the host:
+  `docker compose exec web python -m app.mfa reset <user>`), and the user sets it up again at the next sign-in.
 - Users: admins create everyone else on **Administration > Users** (role viewer, analyst or admin). Sungur shows a
   temporary password once, and the user must set their own (12+ characters) at the first sign-in. Admins can change
   roles (applies at once), disable accounts (signs them out everywhere) and reset passwords; users change their own
