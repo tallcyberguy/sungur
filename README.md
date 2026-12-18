@@ -408,6 +408,7 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/` and click **Import**.
 | `app/auth.py` | Sign-in, session cookie, auth middleware |
 | `app/users.py`, `app/usersapi.py` | Accounts stored in the app, Administration > Users, own password change |
 | `app/serve.py`, `app/tls.py` | Starts `web` over HTTPS; self-signed or own certificate |
+| `app/health.py` | Container health check for `web` (`docker compose ps` shows healthy / unhealthy) |
 | `app/worker.py` | Job loop |
 | `app/hxclient.py` | Trellix HX REST client (certificate pinning, token handling, throttle) |
 | `app/hxstore.py` | HX tenants, encrypted credentials, cached hosts and alerts, jobs, sweeps, containment requests, audit log |

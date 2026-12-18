@@ -88,3 +88,5 @@ ENV PATH=/opt/venv/bin:$PATH PYTHONUNBUFFERED=1 SUNGUR_DATA=/data
 COPY app /srv/app
 WORKDIR /srv
 USER 1000:1000
+# web: the sign-in page answers over HTTPS (app/health.py). worker, hxsync and tisync turn it off in compose.
+HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 CMD ["python", "-m", "app.health"]
