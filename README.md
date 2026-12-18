@@ -337,7 +337,13 @@ open https://127.0.0.1:8443     # self-signed certificate: accept the browser wa
 ```
 
 - Sign-in: the admin account comes from `.env` (`SUNGUR_ADMIN_USER` / `SUNGUR_ADMIN_PASSWORD`). It is the break-glass
-  account: always admin, and cannot be changed or disabled from the UI.
+  account: always admin, cannot be changed or disabled from the UI, and signs in with its password only.
+- Two-step sign-in (MFA): every other account signs in with its password plus a 6-digit code from an authenticator app
+  (Google Authenticator, Microsoft Authenticator or any TOTP app). An account without it is asked to set it up at its
+  next sign-in, by scanning a QR code or typing the setup key, and gets 10 one-time recovery codes for a lost phone.
+  Users make new recovery codes or move to a new phone from the account menu (their name in the header). The secret is
+  stored encrypted in `app.db`; the QR code is drawn by Sungur itself. The host's clock must be right (NTP). Lost phone
+  and no recovery codes: `docker compose exec web python -m app.mfa reset <user>`, then the user sets it up again.
 - Users: admins create everyone else on **Administration > Users** (role viewer, analyst or admin). Sungur shows a
   temporary password once, and the user must set their own (12+ characters) at the first sign-in. Admins can change
   roles (applies at once), disable accounts (signs them out everywhere) and reset passwords; users change their own
@@ -406,6 +412,7 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/` and click **Import**.
 |---|---|
 | `app/main.py` | FastAPI: JSON API + static UI |
 | `app/auth.py` | Sign-in, session cookie, auth middleware |
+| `app/mfa.py` | Two-step sign-in: authenticator codes, recovery codes, QR code, host-side reset |
 | `app/users.py`, `app/usersapi.py` | Accounts stored in the app, Administration > Users, own password change |
 | `app/serve.py`, `app/tls.py` | Starts `web` over HTTPS; self-signed or own certificate |
 | `app/health.py` | Container health check for `web` (`docker compose ps` shows healthy / unhealthy) |
@@ -425,7 +432,7 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/` and click **Import**.
 
 ## Development
 
-Tests: `python -m unittest tests.test_ti tests.test_tihash tests.test_security tests.test_tls tests.test_users` (needs `requirements.txt`) and `node --test tests/toolbox.test.js`.
+Tests: `python -m unittest tests.test_ti tests.test_tihash tests.test_security tests.test_tls tests.test_users tests.test_mfa` (needs `requirements.txt`) and `node --test tests/toolbox.test.js`.
 CI runs both, plus `ruff check --select F`, on every pull request; the Security workflow adds Trivy and pip-audit.
 The Image scan workflow builds the Docker image and runs Trivy on it weekly and when the Dockerfile or `requirements.txt` changes.
 

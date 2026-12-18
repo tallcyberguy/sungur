@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import auth, chronicle as chron, dashboard, hxapi, hxstore, store, ti, tiapi, tihash, usersapi
+from . import auth, chronicle as chron, dashboard, hxapi, hxstore, mfa, store, ti, tiapi, tihash, usersapi
 
 STATIC = Path(__file__).parent / "static"
 app = FastAPI(title="Sungur", docs_url=None, redoc_url=None)
@@ -45,6 +45,7 @@ CYBERCHEF = Path(os.environ.get("SUNGUR_CYBERCHEF", "/opt/cyberchef"))
 if (CYBERCHEF / "index.html").is_file():  # baked into the image; absent in a bare dev checkout
     app.mount("/cyberchef", StaticFiles(directory=CYBERCHEF, html=True), name="cyberchef")
 store.init()
+mfa.init()
 app.include_router(hxapi.router)
 app.include_router(dashboard.router)
 ti.init()
@@ -104,7 +105,8 @@ class LoginReq(BaseModel):
 @app.get("/login")
 def login_page(request: Request):
     from fastapi.responses import RedirectResponse
-    if request.state.user and not (auth.account(request.state.user) or {}).get("must_change"):
+    a = auth.account(request.state.user) or {}
+    if request.state.user and not a.get("must_change") and not a.get("mfa_setup"):
         return RedirectResponse("/", status_code=303)
     return FileResponse(STATIC / "login.html", headers={"Cache-Control": "no-cache"})
 
@@ -127,9 +129,54 @@ async def login(req: LoginReq, request: Request):
         await auth.failed(req.username)
         # "disabled" is only said after a correct password, so it reveals nothing to someone guessing
         raise HTTPException(401, "Wrong user or password" if outcome == "bad" else "This account is disabled")
+    a = auth.account(req.username)
+    if a["mfa"]:   # second step: no session yet, only proof of the password for a few minutes
+        hxstore.audit(req.username, "auth.login", result="mfa_required", detail=_client(request))
+        r = JSONResponse({"user": req.username, "mfa": True})
+        r.set_cookie(value=auth.make_pending(req.username), **auth.pending_cookie_args())
+        return r
     hxstore.audit(req.username, "auth.login", detail=_client(request))
-    r = JSONResponse({"user": req.username, "must_change": auth.account(req.username)["must_change"]})
+    r = JSONResponse({"user": req.username, "must_change": a["must_change"], "mfa_setup": a["mfa_setup"]})
     r.set_cookie(value=auth.make_token(req.username), **auth.cookie_args())
+    return r
+
+
+class MfaReq(BaseModel):
+    code: str
+
+
+_mfa_tries = {}   # pending-cookie nonce -> wrong codes so far (MFA_TRIES ends that pending sign-in)
+
+
+@app.post("/api/login/mfa")
+async def login_mfa(req: MfaReq, request: Request):
+    pend = auth.read_pending(request.cookies.get(auth.MFA_COOKIE, ""))
+    if not pend or _mfa_tries.get(pend[1], 0) >= auth.MFA_TRIES:
+        r = JSONResponse({"detail": "Sign-in expired, enter your password again"}, status_code=401)
+        r.delete_cookie(auth.MFA_COOKIE, path="/")
+        return r
+    user, nonce = pend
+    if not await auth.throttle(user):
+        hxstore.audit(user, "auth.mfa", result="throttled", detail=_client(request))
+        raise HTTPException(429, "Too many failed sign-ins, wait a few minutes")
+    kind = mfa.check(user, req.code)
+    if not kind:
+        _mfa_tries[nonce] = _mfa_tries.get(nonce, 0) + 1
+        hxstore.audit(user, "auth.mfa", result="failed", detail=_client(request))
+        await auth.failed(user)
+        if _mfa_tries[nonce] >= auth.MFA_TRIES:
+            r = JSONResponse({"detail": "Too many wrong codes, enter your password again"}, status_code=401)
+            r.delete_cookie(auth.MFA_COOKIE, path="/")
+            return r
+        raise HTTPException(400, "Wrong or already used code")
+    _mfa_tries.pop(nonce, None)
+    if len(_mfa_tries) > 1000:
+        _mfa_tries.clear()   # nonces of abandoned sign-ins; their cookies expire within minutes anyway
+    hxstore.audit(user, "auth.mfa", result="ok" if kind == "totp" else "recovery_code", detail=_client(request))
+    a = auth.account(user)
+    r = JSONResponse({"user": user, "must_change": a["must_change"], "recovery_left": mfa.remaining_recovery(user)})
+    r.delete_cookie(auth.MFA_COOKIE, path="/")
+    r.set_cookie(value=auth.make_token(user), **auth.cookie_args())
     return r
 
 
@@ -139,6 +186,7 @@ def logout(request: Request):
         hxstore.audit(request.state.user, "auth.logout", detail=_client(request))
     r = JSONResponse({"ok": True})
     r.delete_cookie(auth.COOKIE, path="/")
+    r.delete_cookie(auth.MFA_COOKIE, path="/")
     return r
 
 
@@ -147,6 +195,7 @@ def me(request: Request):
     a = auth.account(request.state.user) or {}
     return {"user": request.state.user, "role": auth.role(request.state.user), "source": a.get("source"),
             "must_change": bool(a.get("must_change")), "default_password": auth.default_password_in_use(),
+            "mfa": bool(a.get("mfa")), "mfa_setup": bool(a.get("mfa_setup")), "mfa_exempt": bool(a.get("mfa_exempt")),
             "four_eyes": hxapi.four_eyes()}
 
 

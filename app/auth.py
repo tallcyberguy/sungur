@@ -14,7 +14,11 @@ Session:
   SUNGUR_COOKIE_SECURE   1 marks the cookie Secure; app.serve (HTTPS) sets it, plain `uvicorn app.main:app` does not
 
 A session token is "user|expiry|nonce" signed with HMAC-SHA256. The key includes the user's password (.env) or
-password hash (app.db), so changing a password logs that user out everywhere; disabling ends every session.
+password hash (app.db) and the MFA setup time, so changing a password or setting up / resetting MFA logs that user
+out everywhere; disabling ends every session.
+MFA (app/mfa.py): every account but the master admin signs in with password + authenticator code. The password
+step alone gives a 5 minute pending cookie, never a session. An account without MFA yet gets a session that only
+reaches the setup screen until it is done.
 """
 import asyncio
 import base64
@@ -28,10 +32,11 @@ import time
 from fastapi import Request
 from fastapi.responses import JSONResponse, RedirectResponse
 
-from . import store, users
+from . import mfa, store, users
 
 COOKIE = "sungur_session"
-PUBLIC = {"/login", "/api/login", "/static/app.css", "/static/login.css", "/static/login.js", "/static/sungur.svg", "/favicon.ico"}
+MFA_COOKIE, MFA_TTL, MFA_TRIES = "sungur_mfa", 300, 5
+PUBLIC = {"/login", "/api/login", "/api/login/mfa", "/static/app.css", "/static/login.css", "/static/login.js", "/static/sungur.svg", "/favicon.ico"}
 log = logging.getLogger("sungur.auth")
 
 
@@ -61,17 +66,27 @@ def env_role(user):
     return "analyst"
 
 
+def _with_mfa(user, a):
+    exempt = user == admin_user()   # the master admin: password only, always the way back in
+    row = None if exempt else mfa.get(user)
+    a["secret"] += "\0" + (repr(row["enrolled"]) if row else "")
+    a.update(mfa_exempt=exempt, mfa=row is not None, mfa_setup=not exempt and row is None)
+    return a
+
+
 def account(user):
-    """{source, secret (session key material), role, disabled, must_change} or None."""
+    """{source, secret (session key material), role, disabled, must_change, mfa_exempt, mfa, mfa_setup} or None.
+    mfa: set up; mfa_setup: must still set it up (held to the setup screen)."""
     if not user:
         return None
     pw = accounts().get(user)
     if pw is not None:
-        return {"source": "env", "secret": pw, "role": env_role(user), "disabled": False, "must_change": False}
+        return _with_mfa(user, {"source": "env", "secret": pw, "role": env_role(user), "disabled": False,
+                                "must_change": False})
     u = users.get(user)
     if u:
-        return {"source": "app", "secret": u["pw_hash"], "role": u["role"], "disabled": bool(u["disabled"]),
-                "must_change": bool(u["must_change"])}
+        return _with_mfa(user, {"source": "app", "secret": u["pw_hash"], "role": u["role"],
+                                "disabled": bool(u["disabled"]), "must_change": bool(u["must_change"])})
     return None
 
 
@@ -151,6 +166,34 @@ def read_token(tok):
     return user if hmac.compare_digest(good, sig) else None
 
 
+def make_pending(user):
+    """After a right password on an account with MFA: proves the password step for MFA_TTL seconds, no more."""
+    body = f"{user}|{int(time.time() + MFA_TTL)}|{secrets.token_hex(8)}".encode()
+    sig = hmac.new(_key(user, "mfa-pending\0" + account(user)["secret"]), body, hashlib.sha256).digest()
+    return base64.urlsafe_b64encode(body).decode() + "." + base64.urlsafe_b64encode(sig).decode()
+
+
+def read_pending(tok):
+    """(user, nonce) from a valid pending cookie, else None."""
+    try:
+        b, s = tok.split(".", 1)
+        body = base64.urlsafe_b64decode(b)
+        sig = base64.urlsafe_b64decode(s)
+        user, exp, nonce = body.decode().split("|", 2)
+    except Exception:
+        return None
+    a = account(user)
+    if a is None or a["disabled"] or not a["mfa"] or int(exp) < time.time():
+        return None
+    good = hmac.new(_key(user, "mfa-pending\0" + a["secret"]), body, hashlib.sha256).digest()
+    return (user, nonce) if hmac.compare_digest(good, sig) else None
+
+
+def pending_cookie_args():
+    return dict(key=MFA_COOKIE, httponly=True, samesite="strict", max_age=MFA_TTL, path="/",
+                secure=os.environ.get("SUNGUR_COOKIE_SECURE") == "1")
+
+
 def cookie_args():
     hours = float(os.environ.get("SUNGUR_SESSION_HOURS") or 12)
     return dict(key=COOKIE, httponly=True, samesite="strict", max_age=int(hours * 3600), path="/",
@@ -183,18 +226,31 @@ async def failed(user=""):
 # What an account with a temporary password may still reach: the sign-in page (which then asks for a new
 # password), who-am-I, signing out and the password change itself.
 CHANGE_ONLY = {"/login", "/api/me", "/api/logout", "/api/account/password"}
+# What an account without MFA yet may reach: the sign-in page (which shows the setup), who-am-I, signing out and
+# the two setup calls.
+SETUP_ONLY = {"/login", "/api/me", "/api/logout", "/api/mfa/setup", "/api/mfa/confirm"}
+# Writes any signed-in account may make, viewers included: its own password and MFA.
+OWN_ACCOUNT = {"/api/login", "/api/login/mfa", "/api/logout", "/api/account/password", "/api/mfa/setup",
+               "/api/mfa/confirm", "/api/mfa/recovery"}
 
 
 async def middleware(request: Request, call_next):
     path = request.url.path
     user = read_token(request.cookies.get(COOKIE, ""))
     request.state.user = user
-    if user and path not in CHANGE_ONLY and path not in PUBLIC and (account(user) or {}).get("must_change"):
+    a = (account(user) or {}) if user else {}
+    if user and path not in CHANGE_ONLY and path not in PUBLIC and a.get("must_change"):
         if path.startswith("/api/"):
             return JSONResponse({"detail": "change your temporary password first"}, status_code=403)
         return RedirectResponse("/login", status_code=303)
+    # a temporary password is changed first (CHANGE_ONLY above), then MFA is set up
+    if user and path not in SETUP_ONLY and path not in PUBLIC and a.get("mfa_setup") \
+            and not (a.get("must_change") and path in CHANGE_ONLY):
+        if path.startswith("/api/"):
+            return JSONResponse({"detail": "set up two-step sign-in first"}, status_code=403)
+        return RedirectResponse("/login", status_code=303)
     if user and request.method not in ("GET", "HEAD") and path.startswith("/api/") \
-            and path not in ("/api/login", "/api/logout", "/api/account/password") and not has_role(user, "analyst"):
+            and path not in OWN_ACCOUNT and not has_role(user, "analyst"):
         return JSONResponse({"detail": "read-only account (viewer role)"}, status_code=403)
     if user or path in PUBLIC:
         return await call_next(request)

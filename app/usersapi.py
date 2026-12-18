@@ -1,4 +1,4 @@
-"""Administration > Users (admin only) and each user's own password change.
+"""Administration > Users (admin only), each user's own password change and two-step sign-in (MFA) setup.
 
 .env accounts are listed read-only: they change in .env. Temporary passwords are returned once and never
 stored or logged in clear. Every change is audited.
@@ -7,7 +7,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from . import auth, hxstore, users
+from . import auth, hxstore, mfa, users
 
 router = APIRouter(prefix="/api")
 
@@ -139,3 +139,93 @@ async def change_own_password(req: PasswordChange, request: Request):
     r = JSONResponse({"ok": True})
     r.set_cookie(value=auth.make_token(user), **auth.cookie_args())   # keep this session signed in
     return r
+
+
+# ---------- two-step sign-in (MFA) for your own account ----------
+
+NO_STORE = {"Cache-Control": "no-store"}
+
+
+def mfa_account(request: Request):
+    user = request.state.user
+    if not user:
+        raise HTTPException(401, "login required")
+    a = auth.account(user)
+    if a["mfa_exempt"]:
+        raise HTTPException(400, "the master admin signs in with its password only")
+    return user, a
+
+
+class MfaSetup(BaseModel):
+    password: str = ""
+    code: str = ""
+
+
+@router.post("/mfa/setup")
+async def mfa_setup(req: MfaSetup, request: Request):
+    """A new secret, shown as a QR code and as a setup key. Nothing is saved until /mfa/confirm."""
+    user, a = mfa_account(request)
+    if a["mfa"]:   # setting up again (new phone): prove both factors
+        if not await auth.throttle(user):
+            raise HTTPException(429, "Too many failed attempts, wait a few minutes")
+        if auth.verify(user, req.password) != "ok" or not mfa.check(user, req.code):
+            hxstore.audit(user, "mfa.setup", result="failed")
+            await auth.failed(user)
+            raise HTTPException(400, "password or code is wrong")
+    secret = mfa.new_secret()
+    uri = mfa.otpauth_uri(user, secret)
+    return JSONResponse({"key": mfa.grouped(secret), "account": f"{mfa.ISSUER} ({user})", "issuer": mfa.ISSUER,
+                         "qr": mfa.qr_data_uri(uri), "token": mfa.setup_token(user, secret)}, headers=NO_STORE)
+
+
+class MfaConfirm(BaseModel):
+    token: str
+    code: str
+
+
+@router.post("/mfa/confirm")
+async def mfa_confirm(req: MfaConfirm, request: Request):
+    """Save the new secret once a code from it is right; returns the recovery codes (shown once)."""
+    user, a = mfa_account(request)
+    secret = mfa.read_setup_token(user, req.token)
+    if not secret:
+        raise HTTPException(400, "setup expired, start again")
+    if not await auth.throttle(user):
+        raise HTTPException(429, "Too many failed attempts, wait a few minutes")
+    step = mfa.match_step(secret, req.code)
+    if step is None:
+        hxstore.audit(user, "mfa.enroll", result="failed")
+        await auth.failed(user)
+        raise HTTPException(400, "wrong code: check that the phone's time is set automatically, then try the next code")
+    codes = mfa.save(user, secret, step, user)   # also ends this user's other sessions (new MFA stamp)
+    hxstore.audit(user, "mfa.enroll", detail={"again": a["mfa"]})
+    r = JSONResponse({"recovery_codes": codes}, headers=NO_STORE)
+    r.set_cookie(value=auth.make_token(user), **auth.cookie_args())   # keep this session signed in
+    return r
+
+
+class MfaCode(BaseModel):
+    code: str
+
+
+@router.post("/mfa/recovery")
+async def mfa_new_recovery(req: MfaCode, request: Request):
+    """New recovery codes (the old ones stop working); needs a current code from the app."""
+    user, a = mfa_account(request)
+    if not a["mfa"]:
+        raise HTTPException(400, "set up two-step sign-in first")
+    if not await auth.throttle(user):
+        raise HTTPException(429, "Too many failed attempts, wait a few minutes")
+    if mfa.check(user, req.code) != "totp":
+        hxstore.audit(user, "mfa.recovery_regenerated", result="failed")
+        await auth.failed(user)
+        raise HTTPException(400, "wrong or already used code")
+    codes = mfa.regenerate_recovery(user)
+    hxstore.audit(user, "mfa.recovery_regenerated")
+    return JSONResponse({"recovery_codes": codes}, headers=NO_STORE)
+
+
+@router.get("/mfa")
+def mfa_status(request: Request):
+    user, a = mfa_account(request)
+    return {"enabled": a["mfa"], "recovery_left": mfa.remaining_recovery(user)}
