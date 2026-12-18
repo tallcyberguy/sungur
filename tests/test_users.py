@@ -15,7 +15,7 @@ from fastapi import HTTPException  # noqa: E402
 from starlette.requests import Request  # noqa: E402
 from starlette.responses import Response  # noqa: E402
 
-from app import auth, hxstore, main, users, usersapi  # noqa: E402,F401  (main: creates the tables)
+from app import auth, hxstore, main, mfa, users, usersapi  # noqa: E402,F401  (main: creates the tables)
 
 
 def req(user=None, method="POST", path="/api/x", cookie=None):
@@ -34,6 +34,7 @@ def through_middleware(path, cookie, method="GET"):
 def wipe():
     with auth.store.db() as c:
         c.execute("DELETE FROM users")
+        c.execute("DELETE FROM mfa")
         c.execute("DELETE FROM audit")
     auth._fails.clear()
 
@@ -97,7 +98,10 @@ class Lifecycle(Base):
         self.assertEqual(r.status_code, 200)
         self.assertFalse(auth.account("ayse")["must_change"])
         new_tok = auth.make_token("ayse")
-        self.assertEqual(through_middleware("/api/cases", new_tok).status_code, 200)
+        # next: two-step sign-in must be set up before anything else (tests/test_mfa.py)
+        self.assertEqual(through_middleware("/api/cases", new_tok).status_code, 403)
+        mfa.save("ayse", mfa.new_secret(), 0, "ayse")
+        self.assertEqual(through_middleware("/api/cases", auth.make_token("ayse")).status_code, 200)
 
     def test_password_change_ends_other_sessions(self):
         pw = self.create()
@@ -204,7 +208,10 @@ class Guards(Base):
         tok = auth.make_token("viv")
         self.assertEqual(through_middleware("/api/account/password", tok, "POST").status_code, 200)
         self.change_pw("viv", pw, "a brand new password")
-        self.assertEqual(through_middleware("/api/cases/x", auth.make_token("viv"), "DELETE").status_code, 403)
+        mfa.save("viv", mfa.new_secret(), 0, "viv")
+        r = through_middleware("/api/cases/x", auth.make_token("viv"), "DELETE")
+        self.assertEqual(r.status_code, 403)
+        self.assertIn(b"read-only", r.body)
 
 
 class ContainmentSelfApproval(Base):

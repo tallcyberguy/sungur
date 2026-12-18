@@ -6,8 +6,8 @@
 <title>Sungur · Sign in</title>
 <link rel="icon" href="/static/sungur.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/app.css?v=13">
-<link rel="stylesheet" href="/static/login.css?v=16">
-<script src="/static/login.js?v=3" defer></script>
+<link rel="stylesheet" href="/static/login.css?v=17">
+<script src="/static/login.js?v=4" defer></script>
 </head>
 <body class="loginpage">
 <div class="backdrop" aria-hidden="true"><svg class="net" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true" focusable="false"><g class="edges"><line x1="703" y1="194" x2="896" y2="111"/><line x1="703" y1="194" x2="532" y2="132"/><line x1="703" y1="194" x2="852" y2="90"/><line x1="848" y1="706" x2="788" y2="636"/><line x1="848" y1="706" x2="671" y2="613"/><line x1="138" y1="114" x2="293" y2="268"/><line x1="138" y1="114" x2="410" y2="145"/><line x1="1137" y1="136" x2="1233" y2="103"/><line x1="1137" y1="136" x2="1180" y2="176"/><line x1="788" y1="636" x2="633" y2="469"/><line x1="788" y1="636" x2="671" y2="613"/><line x1="158" y1="559" x2="216" y2="484"/><line x1="158" y1="559" x2="161" y2="619"/><line x1="479" y1="78" x2="532" y2="132"/><line x1="479" y1="78" x2="492" y2="87"/><line x1="479" y1="78" x2="410" y2="145"/><line x1="216" y1="484" x2="161" y2="619"/><line x1="216" y1="484" x2="335" y2="593"/><line x1="896" y1="111" x2="852" y2="90"/><line x1="532" y1="132" x2="492" y2="87"/><line x1="1168" y1="474" x2="1221" y2="639"/><line x1="1168" y1="474" x2="1231" y2="624"/><line x1="161" y1="619" x2="281" y2="624"/><line x1="293" y1="268" x2="410" y2="145"/><line x1="1331" y1="682" x2="1221" y2="639"/><line x1="1331" y1="682" x2="1231" y2="624"/><line x1="1233" y1="103" x2="1180" y2="176"/><line x1="1233" y1="103" x2="1348" y2="232"/><line x1="1221" y1="639" x2="1231" y2="624"/><line x1="492" y1="87" x2="410" y2="145"/><line x1="1180" y1="176" x2="1348" y2="232"/><line x1="633" y1="469" x2="671" y2="613"/><line x1="335" y1="593" x2="281" y2="624"/></g><g class="nodes"><circle cx="703" cy="194" r="4.5"/><circle cx="848" cy="706" r="3"/><circle cx="138" cy="114" r="3"/><circle cx="1137" cy="136" r="3"/><circle cx="788" cy="636" r="4.5"/><circle cx="158" cy="559" r="3"/><circle cx="479" cy="78" r="3"/><circle cx="216" cy="484" r="3"/><circle cx="896" cy="111" r="4.5"/><circle cx="532" cy="132" r="3"/><circle cx="1168" cy="474" r="3"/><circle cx="161" cy="619" r="3"/><circle cx="293" cy="268" r="4.5"/><circle cx="1331" cy="682" r="3"/><circle cx="1233" cy="103" r="3"/><circle cx="1221" cy="639" r="3"/><circle cx="852" cy="90" r="4.5"/><circle cx="492" cy="87" r="3"/><circle cx="1180" cy="176" r="3"/><circle cx="633" cy="469" r="3"/><circle cx="335" cy="593" r="4.5"/><circle cx="281" cy="624" r="3"/><circle cx="671" cy="613" r="3"/><circle cx="410" cy="145" r="3"/><circle cx="1231" cy="624" r="4.5"/><circle cx="1348" cy="232" r="3"/></g></svg></div>
@@ -57,6 +57,38 @@
     <button class="primary go" type="submit" id="cgo">Save and continue</button>
     <button class="ghost other" type="button" id="cout">Sign out</button>
   </form>
+  <form class="card signin" id="mf" autocomplete="off" novalidate hidden>
+    <h1>Two-step sign-in</h1>
+    <div class="lead" id="mfLead">Enter the 6-digit code from your authenticator app.</div>
+    <label for="mcode" id="mLabel">Code</label>
+    <input type="text" id="mcode" inputmode="numeric" autocomplete="one-time-code" autocapitalize="none" spellcheck="false" maxlength="11" required>
+    <div class="err" id="merr" role="alert" hidden></div>
+    <button class="primary go" type="submit" id="mgo">Verify</button>
+    <button class="ghost other" type="button" id="mswap">Use a recovery code</button>
+    <button class="ghost other" type="button" id="mback">Back to password</button>
+  </form>
+  <form class="card signin wide" id="sf" autocomplete="off" novalidate hidden>
+    <h1>Set up two-step sign-in</h1>
+    <div class="lead">Your account needs a code from an authenticator app at every sign-in, such as Google Authenticator or Microsoft Authenticator.</div>
+    <ol class="steps">
+      <li>In the app, tap <b>+</b>, then scan this QR code:
+        <div class="qr"><img id="sqr" alt="QR code for the authenticator app" width="200" height="200"></div></li>
+      <li>Or choose <b>Enter a setup key</b>: account <b id="sacct"></b>, key below, type <b>Time based</b>.
+        <div class="key"><code id="skey"></code><button type="button" class="reveal" id="scopy">Copy</button></div></li>
+      <li>Enter the 6-digit code the app now shows:</li>
+    </ol>
+    <input type="text" id="scode" inputmode="numeric" autocomplete="one-time-code" maxlength="7" aria-label="Code from the app" required>
+    <div class="err" id="serr" role="alert" hidden></div>
+    <button class="primary go" type="submit" id="sgo">Turn on</button>
+    <button class="ghost other" type="button" id="sout">Sign out</button>
+  </form>
+  <div class="card signin wide" id="rf" hidden>
+    <h1>Save your recovery codes</h1>
+    <div class="lead">If you lose your phone, each code signs you in once instead of the app. They are shown only now: keep them somewhere safe, not on the same phone.</div>
+    <ul class="codes" id="rcodes"></ul>
+    <div class="frow"><button type="button" id="rcopy">Copy</button><button type="button" id="rdown">Download</button></div>
+    <button class="primary go" type="button" id="rgo">I saved them, continue</button>
+  </div>
 </main>
 </body>
 </html>

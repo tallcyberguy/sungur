@@ -62,4 +62,17 @@ body.loginpage { display: block; height: auto; min-height: 100vh; overflow-x: hi
   .loginwrap .chips { margin-top: 16px; }
   .signin { padding: 28px 22px 22px; }
 }
+.signin.wide { max-width: 460px; }
+.signin .steps { margin: 0 0 14px; padding-left: 20px; color: var(--text); font-size: 13px; line-height: 1.5; }
+.signin .steps li { margin-bottom: 12px; }
+.signin .qr { margin: 10px 0 2px; }
+.signin .qr img { display: block; width: 200px; height: 200px; border-radius: 8px; background: #fff; }
+.signin .key { position: relative; margin-top: 8px; padding: 9px 64px 9px 10px; border: 1px solid var(--line);
+  border-radius: 8px; background: var(--bg); }
+.signin .key code { font: 13.5px/1.4 var(--mono); letter-spacing: .04em; word-break: break-word; }
+.signin .key .reveal { top: 5px; }
+.signin #scode, .signin #mcode { margin-bottom: 14px; font: 18px var(--mono); letter-spacing: .15em; }
+.signin .codes { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 18px; margin: 0 0 14px; padding: 12px 16px;
+  list-style: none; border: 1px solid var(--line); border-radius: 8px; font: 14px/1.6 var(--mono); }
+.signin .frow { display: flex; gap: 8px; margin-bottom: 14px; }
 .signin[hidden], .signin [hidden] { display: none !important; }
