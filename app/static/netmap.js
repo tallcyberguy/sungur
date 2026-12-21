@@ -55,7 +55,7 @@ async function connMap(cid, body) {
       oninput: (e) => { const t = e.target.value.toLowerCase(); list.querySelectorAll("label").forEach((l) => { l.hidden = !l.textContent.toLowerCase().includes(t); }); } });
     const list = h("div", { class: "subslist" }, items.map((x) => h("label", {}, h("input", { type: "checkbox", checked: set.has(x.name),
       onchange: (e) => { e.target.checked ? set.add(x.name) : set.delete(x.name); drawBar(); load(); } }), ` ${fmtName ? fmtName(x.name) : (x.name || "(none)")} `, h("span", { class: "muted" }, fmt(x.count)))));
-    const d = h("details", { class: "subs" }, h("summary", { class: set.size ? "on" : "" }, set.size ? `${label}: ${set.size}` : label), h("div", {}, items.length > 8 ? search : null, list));
+    const d = h("details", { class: "subs", "data-menu": key }, h("summary", { class: set.size ? "on" : "" }, set.size ? `${label}: ${set.size}` : label), h("div", {}, items.length > 8 ? search : null, list));
     return d;
   }
   function chips(key, items, names) {
@@ -63,8 +63,8 @@ async function connMap(cid, body) {
     return h("div", { class: "chips", style: "margin:0" }, items.map((x) => h("span", { class: `chip ${set.has(x.name) ? "on" : ""}`,
       onclick: () => { set.has(x.name) ? set.delete(x.name) : set.add(x.name); drawBar(); load(); } }, (names && names[x.name]) || x.name || "(none)", h("span", { class: "muted" }, ` ${fmt(x.count)}`))));
   }
-  function drawBar() {
-    if (!data) return;
+  const drawBar = () => { if (data) keepMenu(bar, drawFilters); };
+  function drawFilters() {
     const f = data.facets;
     const active = ["services", "directions", "results", "scopes", "accounts", "processes"].some((k) => st[k].size) || st.q || st.start || st.end;
     const inp = (k, ph) => h("input", { type: "text", class: "mono", placeholder: ph, value: st[k], style: "width:160px", onchange: (e) => { st[k] = e.target.value.trim(); load(); } });

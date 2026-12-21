@@ -191,8 +191,9 @@ td.ellip { max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-sp
 select { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 6px; }
 details.subs { position: relative; }
 details.subs summary { cursor: pointer; color: var(--muted); padding: 5px 9px; border: 1px solid var(--line); border-radius: 6px; list-style: none; }
-.subslist { position: absolute; z-index: 5; top: 34px; right: 0; width: 520px; max-height: 420px; overflow: auto; background: var(--panel);
+.subslist { position: absolute; z-index: 5; top: 34px; left: 0; width: min(520px, calc(100vw - 48px)); max-height: 420px; overflow: auto; background: var(--panel);
   border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; box-shadow: 0 8px 30px rgba(0,0,0,.35); }
+.subslist::-webkit-scrollbar-corner { background: transparent; }
 .subslist label { display: block; padding: 2px 0; white-space: nowrap; }
 .hist { display: flex; align-items: flex-end; gap: 1px; height: 90px; margin-bottom: 6px; }
 .hb { flex: 1; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; position: relative; cursor: pointer; }
