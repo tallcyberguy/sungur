@@ -5,7 +5,7 @@ with the investigations list). The API key is never returned."""
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
-from . import hxclient, hxstore, iris, irisclient, store
+from . import hxclient, hxstore, ioc, iris, irisclient, store
 from .hxapi import need, user_of
 from .irisclient import IrisError
 
@@ -108,12 +108,16 @@ def preview(iid: str, request: Request):
         if i["key"] in no:
             i["tick"] = False
         # an IOC is shared with other cases, so Sungur never updates one: once sent it stays sent
-        i["state"] = "new" if not old else "sent" if old["hash"] == i["hash"] or i["kind"] == "ioc" else "changed"
+        same = old and (old["hash"] == i["hash"] or i["kind"] == "ioc") and not iris.link_missing(i, sent)
+        i["state"] = "new" if not old else "sent" if same else "changed"
     here = {i["key"] for i in items}
     unmarked = sorted(r["iris_id"] for k, r in sent.items() if k not in here and k.startswith("event:")
                       and k.split(":", 2)[1] in inv["hosts"])
-    out = {"name": inv["name"], "items": items, "pending": pending, "iris": linked, "job": iris.last_job(iid),
-           "compromise": list(iris.COMPROMISE), "tlps": iris.TLPS, "ip_types": iris.IP_TYPES, "unmarked": unmarked}
+    # not for a case that also belongs to another investigation: its IOCs would look like leftovers
+    alone = linked and sum(x["id"] == linked["id"] for x in iris.links().values()) == 1
+    off_list = sorted(k[4:] for k in sent if alone and k.startswith("ioc:") and k not in here)
+    out = {"off_list": off_list, "name": inv["name"], "items": items, "pending": pending, "iris": linked, "job": iris.last_job(iid),
+           "compromise": list(iris.COMPROMISE), "tlps": ioc.TLPS, "ip_types": iris.IP_TYPES, "unmarked": unmarked}
 
     def lists():
         cl = iris.client()
@@ -173,16 +177,24 @@ def send(iid: str, req: SendReq, request: Request):
             it["body"].update({k: v for k, v in (("type", p.type), ("compromise", p.compromise)) if v})
         elif it["kind"] == "ioc":
             is_ip = it["body"]["type"] in iris.IP_TYPES
-            if (p.tlp and p.tlp not in iris.TLPS) or (p.type and p.type not in (iris.IP_TYPES if is_ip else [it["body"]["type"]])):
+            if (p.tlp and p.tlp not in ioc.TLPS) or (p.type and p.type not in (iris.IP_TYPES if is_ip else [it["body"]["type"]])):
                 raise HTTPException(400, "unknown IOC type or TLP")
             it["body"].update({k: v for k, v in (("type", p.type), ("tlp", p.tlp)) if v})
         elif it["kind"] == "event" and p.category:
             it["body"].update(category=p.category[:100], chosen=True)
         out.append(it)
+    linked, target = iris.links().get(iid), {}
+    sent, chosen = iris.sent_items(linked["id"]) if linked else {}, {i["key"] for i in out}
+    fresh = {k[4:] for k in chosen if k.startswith("ioc:") and k not in sent}
+    for it in items:  # an IOC that goes only now is also linked to the events that are already there
+        if it["kind"] == "event" and it["key"] in sent and (iris.link_missing(it, sent) or fresh & set(it["body"]["iocs"])):
+            if it["key"] in chosen:
+                it["relink"] = True
+            elif sent[it["key"]]["hash"] == it["hash"]:
+                out.append({**it, "relink": True})
     out.sort(key=lambda i: iris.KINDS.index(i["kind"]))  # events link to assets and IOCs, so those go first
     if not out:
         raise HTTPException(400, "nothing selected")
-    linked, target = iris.links().get(iid), {}
     if not linked:
         if bool(req.case) == bool(req.new):
             raise HTTPException(400, "choose an IRIS case or a new one")
@@ -203,7 +215,6 @@ def send(iid: str, req: SendReq, request: Request):
                 raise HTTPException(400, "this case template is no longer in IRIS")
             target = {"new": {"name": name, "customer": customer["id"], "customer_name": customer["name"],
                               "template": req.new.template, "ticket": iris.clean(req.new.ticket).strip()[:100]}}
-    chosen, sent = {i["key"] for i in out}, iris.sent_items(linked["id"]) if linked else {}
     iris.set_declined(iid, [i["key"] for i in items if i["key"] not in chosen
                             and (i["key"] not in sent or sent[i["key"]]["hash"] != i["hash"])])
     jid = iris.queue(iid, target, out, user)

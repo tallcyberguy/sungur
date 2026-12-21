@@ -596,3 +596,4 @@ td.nowrap { white-space: nowrap; }
 .tiline .ellip { max-width: 300px; }
 .tiline:hover .mono { text-decoration: underline; }
 .tiseen { margin-top: 4px; }
+.toast { position: fixed; right: 20px; bottom: 20px; z-index: 60; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; }

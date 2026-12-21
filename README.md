@@ -292,6 +292,19 @@ when one service did not answer. VT colours: 15+ red, 5+ amber. AbuseIPDB: 75+ r
 - If a service refuses a key or says "too many requests", that service pauses and the job says why.
 - The parsing worker stays offline (`network_mode: none`).
 
+## IOC list
+
+**IOCs** on an investigation opens its list: one for all hosts, with verdict, TLP, note, hosts and the rows each value
+comes from.
+
+- **Found by itself:** file hashes, public IPs and domains in rows marked suspicious or confirmed. The list follows the
+  marks. Set a harmless one to **not an IOC**: it stays out, also when it is found again.
+- **Added by you:** with **Add as IOC** in the panel of an evidence row, **+ IOC** on selected text there, the IOC tab of
+  the Toolbox, or **Add IOCs** to paste many at once. Defanged text (`hxxp`, `[.]`) is read as it is meant.
+- **Types:** IP, domain, URL, MD5, SHA-1, SHA-256, file name, file path, registry key, e-mail address.
+- **Copy** gives a value defanged. Values with `<`, `>`, `"` or control characters are refused.
+- Viewers can read the list; adding and changing needs the analyst role and is in the audit log.
+
 ## DFIR-IRIS
 
 **Send to IRIS** on an investigation puts its results into a [DFIR-IRIS](https://dfir-iris.org) case, new or existing.
@@ -303,8 +316,8 @@ Works with IRIS 2.4 (tested with 2.4.29); IRIS 3 has other endpoints and is refu
 | Host | Asset with OS, IP and domain. Type and compromise status are chosen in the preview |
 | Evidence file | Evidence entry: name, size, SHA-256, collection time. Never the file itself |
 | Item marked suspicious or confirmed | Timeline event: time in UTC, title, analyst note, evidence row, category from its ATT&CK tactic, linked to the host and its IOCs |
-| File hashes, public IPs and domains in those items | IOC with type and TLP (amber unless you change it) |
-| Notes and finding counts | One note per host and a summary, in a folder "Sungur" |
+| [IOC list](#ioc-list) of the investigation | IOC with type and TLP, linked to the events that contain it |
+| Notes, finding counts, the IOC list with verdicts and notes | One note per host and a summary, in a folder "Sungur" |
 
 - The preview shows every item with its full text. Nothing leaves Sungur before **Send to IRIS** is clicked, and raw
   findings are never sent: mark an item to include it.
@@ -313,11 +326,14 @@ Works with IRIS 2.4 (tested with 2.4.29); IRIS 3 has other endpoints and is refu
 - **Update IRIS** sends what is new or changed; what you left unticked before stays unticked. Nothing is created twice, also after an interrupted send. A note or an
   event that someone edited or deleted in IRIS is left alone, and Sungur never deletes anything there: an event whose
   item is no longer marked is named in the preview, so you can remove it in IRIS.
-- **Check the IOCs before you send them.** A marked row can also name harmless files and addresses. Those that
-  VirusTotal or AbuseIPDB already answered for without a hit are not ticked. IRIS keeps one record per IOC for the
-  cases of all customers, so its text never names a host, a case or a customer, and Sungur never changes an IOC that
-  IRIS already has. IRIS modules (VirusTotal, MISP, IntelOwl) may look up new IOCs on the internet: private addresses
-  and internal names are left out.
+- **IOCs go with every send and update.** An IOC you add later is also linked to the events that are already in IRIS.
+  One you take off the list is named in the preview, but stays in IRIS until you remove it there.
+- **Check the IOCs before you send them.** A marked row can also name harmless files and addresses: set those to "not
+  an IOC". Not ticked by themselves are: values found in a row that VirusTotal or AbuseIPDB already answered for without
+  a hit, internal addresses and names, and URLs with a query or a user name (they can contain a secret). IRIS modules
+  (VirusTotal, MISP, IntelOwl) may look up new IOCs on the internet.
+- IRIS keeps one record per IOC for the cases of all customers. Its text therefore never names a host, a case or a
+  customer, and Sungur never changes an IOC that IRIS already has. Your notes on an IOC go into the summary note only.
 - Text from evidence is always inside code blocks, so HTML, links or images in a command line stay plain text. In
   titles and event text a space is added after the `<` of a tag, because some IRIS pages show these fields as HTML; in
   notes only for `<pre>` and `<code>`. The evidence row of an event is unchanged.
@@ -485,6 +501,7 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/`, tick it and click **Imp
 | `app/irisclient.py`, `app/iris.py`, `app/irisapi.py` | DFIR-IRIS: every call to it, what is sent and the send job (runs in `hxsync`), API |
 | `app/ti.py`, `app/tiapi.py`, `app/tisync.py`, `app/tihash.py` | Threat intel lookups, API, bulk worker (`tisync` service), case hashes and their findings |
 | `app/static/evidence.js` | Upload queue, inbox, moving collections |
+| `app/ioc.py`, `app/iocapi.py`, `app/static/ioc.js` | IOC list: reading values, finding them in rows, storage; API; page and dialog |
 | `app/static/iris.js` | Send to IRIS page and its settings card |
 | `app/static/toolbox.js`, `app/static/ti.js` | Investigator Toolbox; threat intel UI |
 | `app/dashboard.py` | `/api/dashboard`: the dashboard and TV mode summary (read-only, from app.db) |

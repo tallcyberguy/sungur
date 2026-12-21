@@ -43,7 +43,7 @@ async function irisSettingsCard(msg) {
 }
 
 /* ---------------- send an investigation ---------------- */
-const IRIS_KIND = { asset: "Assets (hosts)", event: "Timeline events (marked suspicious or confirmed)", ioc: "IOCs found in the marked items", evidence: "Evidence entries", note: "Notes, folder \"Sungur\"" };
+const IRIS_KIND = { asset: "Assets (hosts)", event: "Timeline events (marked suspicious or confirmed)", ioc: "IOCs of the investigation", evidence: "Evidence entries", note: "Notes, folder \"Sungur\"" };
 const IRIS_STATE = { new: ["new", "info"], changed: ["changed", "warn"], sent: ["sent", "ok"] };
 const IRIS_RESULT = { created: ["created", "ok"], updated: ["updated", "ok"], exists: ["already in IRIS", "muted"], unchanged: ["unchanged", "muted"], skipped: ["left alone", "warn"], failed: ["not accepted", "bad"] };
 const irisBusy = (job) => job && ["queued", "running"].includes(job.state);
@@ -100,7 +100,7 @@ async function irisPage(iid) {
         const ip = d.ip_types.includes(it.body.type);
         if (ip) pick.type = h("select", { disabled: sent, title: "IOC type in IRIS" }, d.ip_types.map((t) => h("option", { value: t, selected: t === it.body.type }, t)));
         pick.tlp = h("select", { disabled: sent, title: "TLP: who may see it" }, d.tlps.map((t) => h("option", { value: t, selected: t === it.body.tlp }, `TLP:${t}`)));
-        more = h("div", { class: "frow", style: "gap:8px;flex-wrap:wrap;margin-top:4px" }, ip ? pick.type : h("span", { class: "muted small" }, it.body.type), pick.tlp, h("span", { class: "muted small" }, it.body.ioc_description));
+        more = h("div", { class: "frow", style: "gap:8px;flex-wrap:wrap;margin-top:4px" }, ip ? pick.type : h("span", { class: "muted small" }, it.body.type), pick.tlp, h("span", { class: "muted small" }, it.body.ioc_description), it.warning ? h("span", { class: "small", style: "color:var(--warn)" }, it.warning) : null);
       } else if (it.kind === "event") {
         pick.category = h("select", { disabled: sent, title: "Event category in IRIS" }, it.state === "changed" ? h("option", { value: "" }, "category as in IRIS") : null,
           d.categories.map((c) => h("option", { value: c, selected: it.state !== "changed" && c === it.body.category }, c)));
@@ -114,8 +114,9 @@ async function irisPage(iid) {
     };
     const preview = h("div", { class: "card", style: "margin-bottom:14px" }, h("h3", {}, "What is sent"),
       h("p", { class: "muted" }, "Only what is listed and ticked here leaves Sungur. Findings are not sent, except the items you marked suspicious or confirmed: they become timeline events. Marked items without a time are in the host notes. The evidence files stay in Sungur."),
-      d.items.some((i) => i.kind === "ioc" && i.state === "new") ? h("p", { class: "muted" }, "Check the IOCs before you send them: a row can also name harmless files and addresses. IRIS shares an IOC between the cases of all customers, and its modules may look it up on the internet. Private addresses and internal names are left out.") : null,
+      d.items.some((i) => i.kind === "ioc" && i.state === "new") ? h("p", { class: "muted" }, "Check the IOCs before you send them: a row can also name harmless files and addresses. Set those to \"not an IOC\" on the ", h("a", { href: `#/iocs/${iid}` }, "IOC list"), ". IRIS shares an IOC between the cases of all customers, and its modules may look it up on the internet, so internal addresses and names are not ticked.") : null,
       d.unmarked.length ? h("div", { class: "banner warn" }, `Still in the IRIS timeline, but no longer marked in Sungur: event ${d.unmarked.map((n) => `#${n}`).join(", ")}. Sungur does not delete in IRIS: remove them there if they are wrong.`) : null,
+      d.off_list.length ? h("div", { class: "banner warn", style: "overflow-wrap:anywhere" }, `Still in the IRIS case, but no longer on the IOC list: ${d.off_list.join(", ")}. Sungur does not delete in IRIS: remove them there if they are wrong.`) : null,
       d.pending.length ? h("div", { class: "banner warn" }, `Still processing, not included: ${d.pending.join(", ")}`) : null,
       Object.entries(IRIS_KIND).map(([k, title]) => { const list = d.items.filter((i) => i.kind === k); return list.length ? h("div", { style: "margin-top:12px" }, h("div", { class: "muted small" }, title), h("table", { class: "t" }, list.map(row))) : null; }));
 

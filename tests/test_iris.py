@@ -15,7 +15,7 @@ os.environ.setdefault("SUNGUR_ADMIN_PASSWORD", "test-only-not-default")
 import duckdb  # noqa: E402
 from fastapi import HTTPException  # noqa: E402
 
-from app import auth, hxstore, iris, irisapi, irisclient, main, store, ti  # noqa: E402
+from app import auth, hxstore, ioc, iris, irisapi, irisclient, main, store, ti  # noqa: E402
 from app.irisclient import IrisError  # noqa: E402
 
 KEY = "k" * 40
@@ -76,7 +76,7 @@ class FakeIris:
         self.db[cid]["ev"].append({**body, "id": len(self.db[cid]["ev"]) + 1})
         return len(self.db[cid]["ev"])
 
-    def ioc_types(self): return {"md5": 90, "sha1": 111, "sha256": 113, "ip-any": 76, "ip-dst": 77, "ip-src": 79, "domain": 20}
+    def ioc_types(self): return {"md5": 90, "sha1": 111, "sha256": 113, "ip-any": 76, "ip-dst": 77, "ip-src": 79, "domain": 20, "url": 141, "filename": 37, "file-path": 36, "regkey": 109, "email": 22}
     def tlps(self): return {"red": 1, "amber": 2, "green": 3, "clear": 4, "amber+strict": 5}
     def categories(self): return {"Unspecified": 1, "Execution": 5, "Persistence": 6, "Command and Control": 13}
     def iocs(self, cid): return [{**i, "ioc_type": "x"} for i in self.all_iocs.values() if i["ioc_id"] in self.db[cid]["iocs"]]
@@ -125,9 +125,9 @@ class FakeIris:
 
 class Base(unittest.TestCase):
     def setUp(self):
-        store.init(), hxstore.init(), iris.init(), ti.init()
+        store.init(), hxstore.init(), iris.init(), ioc.init(), ti.init()
         with store.db() as c:
-            for t in ("cases", "investigations", "audit", "iris_settings", "iris_links", "iris_items", "iris_jobs", "iris_declined", "ti_cache"):
+            for t in ("cases", "investigations", "audit", "iris_settings", "iris_links", "iris_items", "iris_jobs", "iris_declined", "iocs", "ti_cache"):
                 c.execute(f"DELETE FROM {t}")
         iris.save_settings(url="https://iris.example.com", pin=PIN, key=KEY)
         self.iris, self.filled = FakeIris(), set()
@@ -169,9 +169,9 @@ class Base(unittest.TestCase):
 
     def fill(self, cid, rows):
         con = duckdb.connect(str(store.case_dir(cid) / "case.duckdb"))
-        con.execute('CREATE TABLE IF NOT EXISTS nodes(id VARCHAR, "table" VARCHAR)')
+        con.execute('CREATE TABLE IF NOT EXISTS nodes(id VARCHAR, "table" VARCHAR, label VARCHAR, "group" VARCHAR, hide VARCHAR, status VARCHAR, note VARCHAR, count BIGINT)')
         con.execute("DELETE FROM nodes")
-        con.execute("INSERT INTO nodes VALUES('n', 'rows')")
+        con.execute("INSERT INTO nodes(id, \"table\", label) VALUES('n', 'rows', 'Commands')")
         con.execute("CREATE OR REPLACE TABLE rows(row_id BIGINT, cmd VARCHAR, extra VARCHAR)")
         con.execute("CREATE OR REPLACE TABLE findings(node VARCHAR, row_id BIGINT, mitre VARCHAR, level VARCHAR, suppressed BOOLEAN)")
         for i, (_, _, mitre, row) in enumerate(rows):
@@ -284,7 +284,7 @@ class Events(Base):
         self.assertIn("a.zip, b.zip", e["body"]["source"])
 
     def test_indicators(self):
-        get = iris.indicators
+        get = ioc.indicators
         self.assertEqual(get({"a": '["x", {"b": "\\n8.8.4.4:443"}]'}), {"8.8.4.4": "ip"})  # inside stored JSON
         self.assertEqual(get({"QueryName": "evil.example.com."}), {"evil.example.com": "domain"})
         self.assertEqual(get({"hostname": "evil.example.com"}, "hx_dnslookup"), {"evil.example.com": "domain"})
