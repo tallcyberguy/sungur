@@ -116,7 +116,7 @@ def preview(iid: str, request: Request):
     # not for a case that also belongs to another investigation: its IOCs would look like leftovers
     alone = linked and sum(x["id"] == linked["id"] for x in iris.links().values()) == 1
     off_list = sorted(k[4:] for k in sent if alone and k.startswith("ioc:") and k not in here)
-    out = {"off_list": off_list, "name": inv["name"], "items": items, "pending": pending, "iris": linked, "job": iris.last_job(iid),
+    out = {"off_list": off_list, "searching": inv["searching"], "name": inv["name"], "items": items, "pending": pending, "iris": linked, "job": iris.last_job(iid),
            "compromise": list(iris.COMPROMISE), "tlps": ioc.TLPS, "ip_types": iris.IP_TYPES, "unmarked": unmarked}
 
     def lists():

@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import auth, chronicle as chron, dashboard, hxapi, hxstore, ioc, iocapi, iris, irisapi, mfa, store, ti, tiapi, tihash, usersapi
+from . import auth, chronicle as chron, dashboard, hxapi, hxstore, ioc, iocapi, iocseen, iris, irisapi, mfa, store, ti, tiapi, tihash, usersapi
 
 STATIC = Path(__file__).parent / "static"
 app = FastAPI(title="Sungur", docs_url=None, redoc_url=None)
@@ -443,7 +443,7 @@ def node_meta(cur, node):
 
 @app.get("/api/cases/{cid}/nodes/{node}/rows")
 def rows(cid: str, node: str, offset: int = 0, limit: int = 100, sort: str = "", dir: str = "asc",
-         q: str = ""):
+         q: str = "", ioc: str = ""):
     cur = need_db(cid)
     table, label, group, hide, status, note, count = node_meta(cur, node)
     if not table:
@@ -458,11 +458,14 @@ def rows(cid: str, node: str, offset: int = 0, limit: int = 100, sort: str = "",
         where = ("WHERE concat_ws(' | ', " + ", ".join(f"CAST({qi(c)} AS VARCHAR)" for c in names)
                  + ") ILIKE ?")
         params.append(f"%{q}%")
+    if ioc:  # the rows that count for this IOC on the list
+        cond, p = iocseen.where(cur, table, ioc[:1000])
+        where, params = (f"{where} AND {cond}" if where else f"WHERE {cond}"), params + p
     order = "row_id" if "row_id" in names else "1"
     if sort and sort in names:
         order = f"{qi(sort)} {'DESC' if dir == 'desc' else 'ASC'} NULLS LAST, {order}"
     limit = max(1, min(limit, 500))
-    total = count if not q else cur.execute(f"SELECT count(*) FROM {qi(table)} {where}", params).fetchone()[0]
+    total = count if not where else cur.execute(f"SELECT count(*) FROM {qi(table)} {where}", params).fetchone()[0]
     data = cur.execute(f"SELECT {', '.join(qi(c) for c in names)} FROM {qi(table)} {where} "
                        f"ORDER BY {order} LIMIT {limit} OFFSET {max(0, offset)}", params).fetchall()
     return {"label": label, "group": group, "status": status, "note": note,
@@ -743,7 +746,7 @@ def db_stamp(cid):
     return p.stat().st_mtime if p.exists() else 0
 
 
-def case_marks(cid, cur=None):
+def case_marks(cid, cur=None, save=True):
     """The case's marks as {"node:row_id": mark}; re-checked against the rows when the database was rebuilt."""
     with _alock:
         a = analyst(cid)
@@ -761,7 +764,8 @@ def case_marks(cid, cur=None):
                                   at=p.get("created") or time.time(), created=p.get("created") or time.time(),
                                   lost=False)
             a["marks"], a["promoted"] = marks, []
-            save_analyst(cid, a)
+            if save:
+                save_analyst(cid, a)
         stamp = db_stamp(cid)
         stale = [k for k, m in marks.items() if m.get("db") != stamp]
         if not stale or cur is None:
@@ -784,7 +788,8 @@ def case_marks(cid, cur=None):
             m["db"] = stamp
             fixed[f"{m['node']}:{m['row_id']}"] = m
         a["marks"] = fixed
-        save_analyst(cid, a)
+        if save:
+            save_analyst(cid, a)
         return fixed
 
 

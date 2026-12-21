@@ -20,6 +20,11 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS iocs(id INTEGER PRIMARY KEY, investigation TEXT, key TEXT, value TEXT, type TEXT,
   verdict TEXT, tlp TEXT, note TEXT DEFAULT '', source TEXT DEFAULT '[]', created_by TEXT, created REAL,
   updated_by TEXT, updated REAL, UNIQUE(investigation, key));
+CREATE TABLE IF NOT EXISTS ioc_searched(case_id TEXT, key TEXT, db REAL, at REAL, PRIMARY KEY(case_id, key));
+CREATE TABLE IF NOT EXISTS ioc_seen(case_id TEXT, key TEXT, node TEXT, label TEXT, rows INTEGER, row INTEGER, first TEXT, last TEXT,
+  PRIMARY KEY(case_id, key, node));
+CREATE TRIGGER IF NOT EXISTS ioc_case_gone AFTER DELETE ON cases BEGIN
+  DELETE FROM ioc_searched WHERE case_id = OLD.id; DELETE FROM ioc_seen WHERE case_id = OLD.id; END;
 """
 TYPES = ("ip", "domain", "url", "md5", "sha1", "sha256", "filename", "file-path", "regkey", "email")
 VERDICTS = ("suspicious", "confirmed", "benign")
@@ -253,10 +258,20 @@ def row_text(row):
     return "\n".join(text for _, text in _strings(row)).lower()
 
 
+_HIVES = {"hklm": "hkey_local_machine", "hkcu": "hkey_current_user", "hkcr": "hkey_classes_root", "hku": "hkey_users", "hkcc": "hkey_current_config"}
+
+
+def spellings(value):
+    """How evidence can write this value, in lower case: HKLM is also HKEY_LOCAL_MACHINE."""
+    v = value.lower()
+    hive, _, rest = v.partition("\\")
+    other = _HIVES.get(hive) or next((k for k, long in _HIVES.items() if long == hive), None)
+    return [v, f"{other}\\{rest}"] if other and rest else [v]
+
+
 def mentions(value, text):
     """Is this value in the text (row_text()) as a whole? evil.com is not in notevil.com, 1.2.3.4 not in 1.2.3.40."""
-    v = value.lower()
-    return v in text and re.search(r"(?<![\w.-])" + re.escape(v) + r"(?![\w-]|\.\w)", text) is not None
+    return any(v in text and re.search(r"(?<![\w.-])" + re.escape(v) + r"(?![\w-]|\.\w)", text) for v in spellings(value))
 
 
 def of_row(row, node="", own_domain=""):
@@ -328,6 +343,43 @@ def remove(iid, ioc_id):
         r = c.execute("SELECT value FROM iocs WHERE investigation=? AND id=?", (iid, ioc_id)).fetchone()
         c.execute("DELETE FROM iocs WHERE investigation=? AND id=?", (iid, ioc_id))
     return r["value"] if r else None
+
+
+# ---------------- where they appear (filled by iocseen.py) ----------------
+
+def searched(case_ids):
+    """{case id: {key: state of the case database when it was searched}}"""
+    out = {}
+    with store.db() as c:
+        for r in c.execute("SELECT * FROM ioc_searched WHERE case_id IN (SELECT value FROM json_each(?))", (json.dumps(case_ids),)):
+            out.setdefault(r["case_id"], {})[r["key"]] = r["db"]
+    return out
+
+
+def save_seen(cid, stamp, keys, hits):
+    with store.db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        if c.execute("SELECT 1 FROM cases WHERE id=?", (cid,)).fetchone():  # not deleted meanwhile
+            c.executemany("DELETE FROM ioc_seen WHERE case_id=? AND key=?", [(cid, k) for k in keys])
+            c.executemany("INSERT INTO ioc_seen(case_id,key,node,label,rows,row,first,last) VALUES(?,?,?,?,?,?,?,?)", [(cid, *h) for h in hits])
+            c.executemany("INSERT OR REPLACE INTO ioc_searched VALUES(?,?,?,?)", [(cid, k, stamp, time.time()) for k in keys])
+        c.execute("COMMIT")
+
+
+def add_seen(iocs, hosts, stamps):
+    """Give each entry its "seen": [{case, host, node, label, rows, row, first, last}], and add these hosts to it.
+    hosts, stamps: by case id. Returns how many collections are not searched for all entries yet."""
+    done, seen = searched(list(hosts)), {}
+    with store.db() as c:
+        for r in c.execute("SELECT * FROM ioc_seen WHERE case_id IN (SELECT value FROM json_each(?)) ORDER BY rows DESC", (json.dumps(list(hosts)),)):
+            if done.get(r["case_id"], {}).get(r["key"]) == stamps[r["case_id"]]:  # row numbers change with a new parse
+                seen.setdefault(r["key"], []).append({"case": r["case_id"], "host": hosts[r["case_id"]],
+                                                      **{k: r[k] for k in ("node", "label", "rows", "row", "first", "last")}})
+    for e in iocs:
+        e["seen"] = sorted(seen.get(e["key"], []), key=lambda s: s["host"])  # most rows first within a host
+        e["hosts"] = e["hosts"] + sorted({s["host"] for s in e["seen"]} - set(e["hosts"]))
+    wanted = [e["key"] for e in iocs if e["verdict"] != "benign"]
+    return sum(1 for cid in hosts if any(done.get(cid, {}).get(k) != stamps[cid] for k in wanted))
 
 
 def forget(iid):

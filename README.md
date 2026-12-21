@@ -302,6 +302,10 @@ all investigations together, with a search and filters for case, host, type and 
   marks. Set a harmless one to **not an IOC**: it stays out, also when it is found again.
 - **Added by you:** with **Add as IOC** in the panel of an evidence row, **+ IOC** on selected text there, the IOC tab of
   the Toolbox, or **Add IOCs** to paste many at once. Defanged text (`hxxp`, `[.]`) is read as it is meant.
+- **Seen on which hosts:** the worker searches every table of every collection of the investigation for the IOCs on its
+  list, also when an IOC or a collection is added later or a case is parsed again. **Show where** lists artifacts, rows,
+  first and last time; a click opens exactly these rows. Only whole values count: `evil.com` is not found in
+  `notevil.com`. `HKLM` and `HKEY_LOCAL_MACHINE` are the same. Values marked "not an IOC" are not searched.
 - **Types:** IP, domain, URL, MD5, SHA-1, SHA-256, file name, file path, registry key, e-mail address.
 - **Copy** gives a value defanged. Values with `<`, `>`, `"` or control characters are refused.
 - Viewers can read the list; adding and changing needs the analyst role and is in the audit log.
@@ -503,6 +507,7 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/`, tick it and click **Imp
 | `app/ti.py`, `app/tiapi.py`, `app/tisync.py`, `app/tihash.py` | Threat intel lookups, API, bulk worker (`tisync` service), case hashes and their findings |
 | `app/static/evidence.js` | Upload queue, inbox, moving collections |
 | `app/ioc.py`, `app/iocapi.py`, `app/static/ioc.js` | IOC list: reading values, finding them in rows, storage; API; page and dialog |
+| `app/iocseen.py` | Searches all collections for the IOCs on the lists; started by the worker at low priority |
 | `app/static/iris.js` | Send to IRIS page and its settings card |
 | `app/static/toolbox.js`, `app/static/ti.js` | Investigator Toolbox; threat intel UI |
 | `app/dashboard.py` | `/api/dashboard`: the dashboard and TV mode summary (read-only, from app.db) |
