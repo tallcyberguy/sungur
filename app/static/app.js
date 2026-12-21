@@ -137,7 +137,7 @@ async function home() {
         h("div", { class: "spacer" }),
         can("analyst") ? h("button", { class: "ghost", title: "Add files to this investigation", onclick: () => panel.target(inv.id) }, "Add evidence") : null,
         inv.iris ? h("a", { class: "pill info", href: inv.iris.url, target: "_blank", rel: "noopener noreferrer", title: `${inv.iris.name} · ${inv.iris.customer}` }, `IRIS #${inv.iris.id} ↗`) : null,
-        irisOn && can("analyst") ? h("a", { class: "btn ghost", href: `#/iris/${inv.id}`, title: "Preview, then send hosts, evidence entries and notes to a DFIR-IRIS case" }, inv.iris ? "Update IRIS" : "Send to IRIS") : null,
+        irisOn && can("analyst") ? h("a", { class: "btn ghost", href: `#/iris/${inv.id}`, title: "Preview, then send hosts, marked items, IOCs, evidence entries and notes to a DFIR-IRIS case" }, inv.iris ? "Update IRIS" : "Send to IRIS") : null,
         statusSel,
         h("button", { class: "ghost", title: "Notes", onclick: () => { notes.hidden = !notes.hidden; if (!notes.hidden) notes.focus(); } }, "Notes"),
         h("button", { class: "ghost", title: "Rename", onclick: async () => {

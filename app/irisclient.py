@@ -115,6 +115,15 @@ class Client:
     def evidence_types(self):
         return {t["name"]: t["id"] for t in self.call("GET", "/manage/evidence-types/list")}
 
+    def ioc_types(self):
+        return {t["type_name"]: t["type_id"] for t in self.call("GET", "/manage/ioc-types/list")}
+
+    def tlps(self):
+        return {t["tlp_name"]: t["tlp_id"] for t in self.call("GET", "/manage/tlp/list")}
+
+    def categories(self):
+        return {c["name"]: c["id"] for c in self.call("GET", "/manage/event-categories/list")}
+
     # -- one case
     def add_case(self, name, description, soc_id, customer, template=None):
         body = {"case_name": name, "case_description": description, "case_soc_id": soc_id, "case_customer": int(customer)}
@@ -133,6 +142,27 @@ class Client:
 
     def add_evidence(self, cid, body):
         return self.call("POST", "/case/evidences/add", cid, body)["id"]
+
+    def iocs(self, cid):
+        return self.call("GET", "/case/ioc/list", cid)["ioc"]
+
+    def add_ioc(self, cid, body):
+        """IRIS keeps one record per value and type for all cases: a known one is only linked and comes back as it is.
+        There is no update call here, because it would change the text in every case, also other customers'."""
+        return self.call("POST", "/case/ioc/add", cid, body)
+
+    def events(self, cid):
+        return self.call("GET", "/case/timeline/events/list", cid)["timeline"]
+
+    def event(self, cid, event_id):
+        """One event with its asset and IOC ids and its category id, which the list does not have."""
+        return self.call("GET", f"/case/timeline/events/{int(event_id)}", cid)
+
+    def add_event(self, cid, body):
+        return self.call("POST", "/case/timeline/events/add", cid, body)["event_id"]
+
+    def update_event(self, cid, event_id, body):
+        self.call("POST", f"/case/timeline/events/update/{int(event_id)}", cid, body)
 
     def folders(self, cid):
         """Note folders with their notes: [{id, name, notes: [{id, title}]}]."""

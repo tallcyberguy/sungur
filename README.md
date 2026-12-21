@@ -302,14 +302,25 @@ Works with IRIS 2.4 (tested with 2.4.29); IRIS 3 has other endpoints and is refu
 | Investigation | Case: name, customer, case template (its tasks and notes stay as they are), ticket number |
 | Host | Asset with OS, IP and domain. Type and compromise status are chosen in the preview |
 | Evidence file | Evidence entry: name, size, SHA-256, collection time. Never the file itself |
-| Notes, finding counts, items marked suspicious or confirmed | One note per host and a summary, in a folder "Sungur" |
+| Item marked suspicious or confirmed | Timeline event: time in UTC, title, analyst note, evidence row, category from its ATT&CK tactic, linked to the host and its IOCs |
+| File hashes, public IPs and domains in those items | IOC with type and TLP (amber unless you change it) |
+| Notes and finding counts | One note per host and a summary, in a folder "Sungur" |
 
-- The preview shows every item and the full text of the notes. Nothing leaves Sungur before **Send to IRIS** is clicked,
-  and raw findings are never sent: mark an item to include it.
-- **Update IRIS** sends what is new or changed. Nothing is created twice, also after an interrupted send. A note that
-  someone edited or deleted in IRIS is left alone, and Sungur never deletes anything there.
-- Text from evidence is always inside code blocks, so HTML, links or images in a command line stay plain text.
-  A space is added inside `<pre>` and `<code>` tags, because the Markdown renderer of IRIS would act on them.
+- The preview shows every item with its full text. Nothing leaves Sungur before **Send to IRIS** is clicked, and raw
+  findings are never sent: mark an item to include it.
+- An IRIS event needs a time. Marked items without one (for example shell history) are listed in the host note instead.
+- The same row in two collections of one host becomes one event.
+- **Update IRIS** sends what is new or changed; what you left unticked before stays unticked. Nothing is created twice, also after an interrupted send. A note or an
+  event that someone edited or deleted in IRIS is left alone, and Sungur never deletes anything there: an event whose
+  item is no longer marked is named in the preview, so you can remove it in IRIS.
+- **Check the IOCs before you send them.** A marked row can also name harmless files and addresses. Those that
+  VirusTotal or AbuseIPDB already answered for without a hit are not ticked. IRIS keeps one record per IOC for the
+  cases of all customers, so its text never names a host, a case or a customer, and Sungur never changes an IOC that
+  IRIS already has. IRIS modules (VirusTotal, MISP, IntelOwl) may look up new IOCs on the internet: private addresses
+  and internal names are left out.
+- Text from evidence is always inside code blocks, so HTML, links or images in a command line stay plain text. In
+  titles and event text a space is added after the `<` of a tag, because some IRIS pages show these fields as HTML; in
+  notes only for `<pre>` and `<code>`. The evidence row of an event is unchanged.
 
 Setup, once:
 
