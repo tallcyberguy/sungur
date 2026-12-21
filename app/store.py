@@ -4,7 +4,9 @@ app.db is a small SQLite file shared by web and worker (rollback journal, no WAL
 because the data folder is a bind mount). Each case keeps its parsed data in its
 own DuckDB file, written only by the worker and swapped in atomically when done.
 """
+import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -22,11 +24,15 @@ from pathlib import Path
 # imports this module, and the parsers it starts inherit the mask.
 os.umask(0o077)
 
+log = logging.getLogger("sungur.store")
+
 DATA = Path(os.environ.get("SUNGUR_DATA", "/data"))
 CASES = DATA / "cases"
 INVESTIGATIONS = DATA / "investigations"
 INBOX = DATA / "inbox"
+EVIDENCE = DATA / "evidence"   # one folder per added file: <id>/<name> (before 2026-12: investigations/<id>/original/)
 TMP = DATA / "tmp"
+STAGE = TMP / "stage"          # uploaded, not yet added to an investigation
 APP_DB = DATA / "app.db"
 
 SCHEMA = """
@@ -60,12 +66,15 @@ def db():
 # columns added after phase 2 (case management); added to older app.db files on start
 CASE_COLUMNS = {"investigation": "TEXT", "host_dir": "TEXT", "zip_path": "TEXT", "notes": "TEXT DEFAULT ''",
                 "case_status": "TEXT DEFAULT 'open'", "summary": "TEXT",
-                "source_format": "TEXT DEFAULT 'velociraptor'"}
+                "source_format": "TEXT DEFAULT 'velociraptor'",
+                # several collections in one investigation: which file a case came from, and which host it is
+                "evidence_sha256": "TEXT", "evidence_size": "INTEGER", "uploaded_by": "TEXT",
+                "facts": "TEXT", "host_id": "TEXT", "host_manual": "INTEGER DEFAULT 0"}
 CASE_STATUSES = ("open", "in review", "closed")
 
 
 def init():
-    for d in (CASES, INVESTIGATIONS, INBOX, TMP):
+    for d in (CASES, INVESTIGATIONS, INBOX, EVIDENCE, TMP, STAGE):
         d.mkdir(parents=True, exist_ok=True)
     try:  # owner-only data folder: also shields files written before the umask above existed
         DATA.chmod(0o700)
@@ -85,7 +94,7 @@ def init():
             c.execute("UPDATE cases SET investigation=? WHERE id=?", (iid, r["id"]))
 
 
-# ---------- investigations (one per uploaded ZIP; one case per host inside it) ----------
+# ---------- investigations (any number of evidence files; one case per host in each file) ----------
 
 def inv_dir(iid: str) -> Path:
     if not iid or not iid.isalnum():
@@ -136,7 +145,7 @@ def is_7z(path) -> bool:
         return f.read(6) == SEVENZIP_MAGIC
 
 
-NEEDS_PASSWORD = "password-protected archive: enter its password in the upload form"
+NEEDS_PASSWORD = "password-protected archive: enter its password"
 WRONG_PASSWORD = "wrong password for the archive"
 
 
@@ -325,40 +334,280 @@ def evidence_kind(path, password=None) -> str:
     return inspect_evidence(path, password)[0]
 
 
-def cases_for_evidence(iid: str, path: Path, name: str, password=None) -> list:
-    """Create and queue the cases for one upload; returns the case ids.
+def cases_for_evidence(iid: str, path: Path, kind: str, layout, **evidence) -> list:
+    """Create and queue the cases for one evidence file; returns the case ids.
     Velociraptor: one case per host in the ZIP. KAPE: one case per wrapper folder holding a drive tree.
-    EVTX: one case (host read from the events)."""
-    kind, encrypted, layout = _inspect(path, password)
-    if encrypted:
-        save_password(path, password)
-    out = []
-    if kind == "evtx":
-        cid = new_case(Path(name).stem, name, investigation=iid, host_dir="", zip_path=str(path),
-                       source_format="evtx")
-        queue_case(cid)
-        return [cid]
-    if kind == "mans":
-        cid = new_case(Path(name).stem, name, investigation=iid, host_dir="", zip_path=str(path),
-                       source_format="mans")
-        queue_case(cid)
-        return [cid]
+    EVTX: one case (the worker adds one per further computer, see evtx_source.py). HX triage: one case.
+    evidence: sha256, size and uploader, kept on every case."""
     if kind == "kape":
-        for prefix in sorted(layout):
-            cid = new_case(Path(name).stem, name, investigation=iid, host_dir=prefix, zip_path=str(path),
-                           source_format="kape")
-            if prefix:
-                update_case(cid, host=prefix.rsplit("/", 1)[-1])
-            queue_case(cid)
-            out.append(cid)
-        return out
-    for hd in zip_hosts(path):
-        cid = new_case(Path(name).stem, name, investigation=iid, host_dir=hd, zip_path=str(path))
-        if hd:
-            update_case(cid, host=host_label(hd))
+        hosts = [(prefix, prefix.rsplit("/", 1)[-1]) for prefix in sorted(layout)]
+    elif kind == "velociraptor":
+        hosts = [(hd, host_label(hd)) for hd in zip_hosts(path)]
+    else:
+        hosts = [("", "")]
+    out = []
+    for host_dir, label in hosts:
+        cid = new_case(path.stem, path.name, investigation=iid, host_dir=host_dir, zip_path=str(path),
+                       source_format=kind)
+        update_case(cid, **evidence, **({"host": label} if label else {}))
         queue_case(cid)
         out.append(cid)
     return out
+
+
+# ---------- evidence files ----------
+# Upload and "add" are two steps: a file that needs a password, or that is already in another investigation,
+# waits in tmp/stage for the analyst's answer instead of being sent again.
+
+STAGE_HOURS = 24
+DISK_FACTOR = 6           # case data grows to about this many times the evidence (measured on six cases)
+DISK_RESERVE = 2 << 30    # an upload must leave this much free
+
+
+class DuplicateEvidence(ValueError):
+    def __init__(self, cases):
+        self.cases = cases
+        where = ", ".join(sorted({f"{c['investigation_name'] or 'another investigation'}" for c in cases}))
+        super().__init__(f"This file is already in: {where}")
+
+
+def safe_filename(name: str) -> str:
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", Path(name).name)
+    if not safe.lower().endswith(EVIDENCE_SUFFIXES):
+        raise ValueError("only .zip, .7z, .evtx or .mans files")
+    return safe
+
+
+def sha256_file(path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(8 << 20):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def new_stage() -> str:
+    """Folder for one upload. Uploads nobody finished within a day are removed here."""
+    for d in STAGE.iterdir():
+        if d.is_dir() and time.time() - d.stat().st_mtime > STAGE_HOURS * 3600:
+            shutil.rmtree(d, ignore_errors=True)
+    sid = uuid.uuid4().hex
+    (STAGE / sid).mkdir()
+    return sid
+
+
+def staged_file(sid: str):
+    """The uploaded file of a stage, or None."""
+    if not sid or not sid.isalnum() or not (STAGE / sid).is_dir():
+        return None
+    return next((p for p in (STAGE / sid).iterdir() if p.is_file()), None)
+
+
+def drop_stage(sid: str):
+    if sid and sid.isalnum():
+        shutil.rmtree(STAGE / sid, ignore_errors=True)
+
+
+def find_evidence(sha256: str) -> list:
+    """Cases made from a file with this hash, with their investigation's name."""
+    with db() as c:
+        return [dict(r) for r in c.execute(
+            "SELECT c.id, c.host, c.name, c.investigation, i.name AS investigation_name FROM cases c "
+            "LEFT JOIN investigations i ON i.id = c.investigation WHERE c.evidence_sha256=? ORDER BY c.created",
+            (sha256,))]
+
+
+def _is_evtx(path) -> bool:
+    with open(path, "rb") as f:
+        return f.read(8) == EVTX_MAGIC
+
+
+def _evtx_set(files) -> Path:
+    """Several loose .evtx files as one ZIP. Order and dates are fixed, so the same files give the same hash."""
+    bad = [f.name for f in files if not _is_evtx(f)]
+    if bad:
+        raise ValueError(f"not an EVTX file (bad header): {', '.join(bad[:5])}")
+    out = STAGE / new_stage() / f"event_logs_{len(files)}_files.zip"
+    hashed = sorted((f.name, sha256_file(f), f) for f in files)
+    names = [n for n, _, _ in hashed]
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED, allowZip64=True) as zf:
+        for i, (name, _, f) in enumerate(hashed):
+            member = name if names.count(name) == 1 else f"{i + 1}/{name}"
+            info = zipfile.ZipInfo(member, date_time=(1980, 1, 1, 0, 0, 0))
+            with open(f, "rb") as src, zf.open(info, "w", force_zip64=True) as dst:
+                shutil.copyfileobj(src, dst, 8 << 20)
+    return out
+
+
+def add_evidence(files, investigation="", title="", password=None, user=None, force=False):
+    """Move one file (or several loose .evtx, kept as one set) into an investigation and queue its cases.
+    investigation: id of an existing one, or "" for a new one called title. Returns (investigation id, case ids).
+    Nothing is moved or created unless the file is readable and new: ValueError, zipfile.BadZipFile or
+    DuplicateEvidence leave everything as it was, so the analyst can answer and try again."""
+    files = [Path(f) for f in files]
+    if investigation and not get_investigation(investigation):
+        raise ValueError("investigation not found")
+    made = _evtx_set(files) if len(files) > 1 else None
+    src = made or files[0]
+    try:
+        kind, encrypted, layout = _inspect(src, password)
+        sha = sha256_file(src)
+        if not force and (dup := find_evidence(sha)):
+            raise DuplicateEvidence(dup)
+        folder = EVIDENCE / uuid.uuid4().hex[:12]
+        folder.mkdir()
+        path = folder / src.name
+        os.replace(src, path)
+    finally:
+        if made:
+            shutil.rmtree(made.parent, ignore_errors=True)
+    for f in files if made else ():
+        f.unlink()
+    if encrypted:
+        save_password(path, password)
+    iid = investigation or new_investigation((title or "").strip()[:200] or path.stem, path.name)
+    return iid, cases_for_evidence(iid, path, kind, layout, evidence_sha256=sha, evidence_size=path.stat().st_size,
+                                   uploaded_by=user)
+
+
+def low_disk(size: int):
+    """A sentence when processing this much evidence may fill the disk, else None."""
+    free = shutil.disk_usage(DATA).free
+    if size * DISK_FACTOR <= free:
+        return None
+    return (f"Low disk space: processing may need about {size * DISK_FACTOR / 2**30:.1f} GB and "
+            f"{free / 2**30:.1f} GB is free.")
+
+
+def drop_unused_evidence(zip_path):
+    """Remove an evidence file's folder once no case uses it (a hunt ZIP belongs to several hosts)."""
+    if not zip_path:
+        return
+    with db() as c:
+        if c.execute("SELECT 1 FROM cases WHERE zip_path=? LIMIT 1", (zip_path,)).fetchone():
+            return
+    folder = Path(zip_path).parent
+    if any(root.resolve() in folder.resolve().parents for root in (EVIDENCE, INVESTIGATIONS)):
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+# ---------- hosts: collections of one computer inside an investigation ----------
+# host_id groups cases; it is only a label, so moving a case back undoes a wrong match.
+
+# Addresses that many computers share: VMware and VirtualBox host-only adapters, Docker bridges.
+SHARED_MACS = ("005056c0", "0a0027", "0242")
+NOT_A_NAME = {"", "localhost", "unknown"}
+# Velociraptor's offline collector writes no collection time, only this in its file name
+COLLECTOR_TIME = re.compile(r"(\d{4}-\d\d-\d\d)T(\d\d)_(\d\d)_(\d\d)Z")
+
+
+def norm_name(name) -> str:
+    return str(name or "").strip().split(".")[0].lower()
+
+
+def read_facts(cid: str):
+    """What identifies the host and the evidence, from the finished case database (None if there is none)."""
+    import duckdb
+    path = case_dir(cid) / "case.duckdb"
+    if not path.exists():
+        return None
+    con = duckdb.connect(str(path), read_only=True)
+    try:
+        inf = {k: json.loads(v) for k, v in con.execute(
+            "SELECT key, value FROM case_info WHERE key IN ('host', 'zip', 'collection', 'source')").fetchall()}
+    finally:
+        con.close()
+    host, col, src = (inf.get(k) or {} for k in ("host", "collection", "source"))
+    at = COLLECTOR_TIME.search((inf.get("zip") or {}).get("name") or "")
+    macs = {re.sub(r"[^0-9a-f]", "", str(m).lower()) for m in host.get("mac_addresses") or []}
+    names = {norm_name(n) for n in [host.get("hostname"), host.get("fqdn"), *(host.get("computers") or [])]}
+    if host.get("computers") == [] or host.get("hostname_source") == "file name":
+        names = set()  # the evidence names no computer: the host is called after the file, which identifies nothing
+    return {"names": sorted(names - NOT_A_NAME),
+            "macs": sorted(m for m in macs if len(m) == 12 and m.strip("0") and m.strip("f")
+                           and not m.startswith(SHARED_MACS)),
+            "collected": col.get("started") or col.get("created") or src.get("created") or col.get("last_active")
+            or (f"{at[1]} {at[2]}:{at[3]}:{at[4]} UTC" if at else None),
+            "zip": inf.get("zip") or {}}
+
+
+def _host_groups(rows) -> dict:
+    out = {}
+    for r in rows:
+        f = json.loads(r["facts"]) if r["facts"] else {}
+        g = out.setdefault(r["host_id"], {"names": set(), "macs": set()})
+        g["names"] |= set(f.get("names") or [])
+        g["macs"] |= set(f.get("macs") or [])
+    return out
+
+
+def match_host(facts: dict, groups: dict):
+    """The one group this host belongs to, or None. The same network card decides; else the same computer name,
+    unless both sides have network cards and none is shared (cloned machines keep their name)."""
+    names, macs = set(facts.get("names") or []), set(facts.get("macs") or [])
+    hits = [h for h, g in groups.items() if macs & g["macs"]] or \
+           [h for h, g in groups.items() if names & g["names"] and not (macs and g["macs"])]
+    return hits[0] if len(hits) == 1 else None
+
+
+def finish_case(cid: str):
+    """After processing: keep the host facts on the case and put it under its host."""
+    facts = read_facts(cid)
+    if facts is None:
+        return
+    z = facts.pop("zip")
+    with db() as c:
+        c.execute("UPDATE cases SET facts=?, evidence_sha256=COALESCE(evidence_sha256, ?), "
+                  "evidence_size=COALESCE(evidence_size, ?) WHERE id=?",
+                  (json.dumps(facts), z.get("sha256"), z.get("size"), cid))
+        me = c.execute("SELECT * FROM cases WHERE id=?", (cid,)).fetchone()
+        if me["host_id"]:
+            return
+        others = c.execute("SELECT host_id, facts FROM cases WHERE investigation=? AND id<>? AND host_id IS NOT NULL",
+                           (me["investigation"], cid)).fetchall()
+        c.execute("UPDATE cases SET host_id=? WHERE id=?", (match_host(facts, _host_groups(others)) or cid, cid))
+
+
+def backfill_facts():
+    """Cases processed before hosts were grouped: read their facts once."""
+    with db() as c:
+        ids = [r["id"] for r in c.execute("SELECT id FROM cases WHERE facts IS NULL AND status IN ('done','failed') "
+                                          "ORDER BY created")]
+    for cid in ids:
+        try:
+            finish_case(cid)
+        except Exception as e:  # noqa: BLE001  (an unreadable old case must not stop the start)
+            log.warning("case %s: could not read its host: %s", cid, e)
+
+
+def set_host(cid: str, host_id: str):
+    """Put a case under another host of its investigation, or on its own ("new"). Kept on later re-runs."""
+    c = get_case(cid)
+    if host_id == "new":
+        host_id = uuid.uuid4().hex[:12]
+    else:
+        with db() as d:
+            if not d.execute("SELECT 1 FROM cases WHERE investigation=? AND host_id=? AND id<>?",
+                             (c["investigation"], host_id, cid)).fetchone():
+                raise ValueError("host not found in this investigation")
+    update_case(cid, host_id=host_id, host_manual=1)
+
+
+def move_case(cid: str, investigation: str, title=""):
+    """Move a case (its evidence, marks and notes stay with it) to another investigation, or a new one ("new")."""
+    c = get_case(cid)
+    if investigation == "new":
+        investigation = new_investigation((title or "").strip()[:200] or c["host"] or c["name"], c["zip_name"])
+    elif not get_investigation(investigation):
+        raise ValueError("investigation not found")
+    if investigation == c["investigation"]:
+        return investigation
+    update_case(cid, investigation=investigation, host_id=None, host_manual=0)
+    finish_case(cid)
+    old = get_investigation(c["investigation"])
+    if old and not investigation_case_count(old["id"]) and not (old["notes"] or "").strip():
+        delete_investigation(old["id"])  # nothing left in it, not even notes
+    return investigation
 
 
 def get_investigation(iid: str):
@@ -373,10 +622,17 @@ def list_investigations():
         cases = [dict(r) for r in c.execute("SELECT * FROM cases ORDER BY host, created")]
     by = {}
     for k in cases:
-        k["summary"] = json.loads(k["summary"]) if k.get("summary") else None
         by.setdefault(k["investigation"], []).append(k)
     for i in invs:
         i["cases"] = by.get(i["id"], [])
+        groups = _host_groups(k for k in i["cases"] if k["host_id"])
+        decided = {k["host_id"] for k in i["cases"] if k["host_manual"]}  # the analyst put these apart on purpose
+        for k in i["cases"]:  # same name, but not grouped (another network card, or several candidates): say so
+            mine = groups.get(k["host_id"], {}).get("names", set())
+            k["same_name"] = None if k["host_id"] in decided else \
+                next((h for h, g in groups.items() if h != k["host_id"] and h not in decided and mine & g["names"]), None)
+            k["summary"] = json.loads(k["summary"]) if k.get("summary") else None
+            k["facts"] = json.loads(k["facts"]) if k.get("facts") else None
     return invs
 
 
@@ -388,9 +644,12 @@ def update_investigation(iid: str, **fields):
 
 
 def delete_investigation(iid: str):
+    folder = inv_dir(iid)
     with db() as c:
         c.execute("DELETE FROM investigations WHERE id=?", (iid,))
-    shutil.rmtree(inv_dir(iid), ignore_errors=True)
+        paths = [r["zip_path"] for r in c.execute("SELECT DISTINCT zip_path FROM cases WHERE zip_path IS NOT NULL")]
+    if not any(folder in Path(p).parents for p in paths):  # older evidence lives here; its case may have moved
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 def investigation_case_count(iid: str) -> int:
@@ -455,9 +714,27 @@ def list_cases():
 
 
 def delete_case(cid: str):
-    with db() as c:
-        c.execute("DELETE FROM stages WHERE case_id=?", (cid,))
-        c.execute("DELETE FROM cases WHERE id=?", (cid,))
+    """Remove a case, its parsed data, and its evidence file if no other host uses it."""
+    c = get_case(cid)
+    close_case_db(cid)
+    shutil.rmtree(case_dir(cid), ignore_errors=True)
+    with db() as d:
+        d.execute("DELETE FROM stages WHERE case_id=?", (cid,))
+        d.execute("DELETE FROM cases WHERE id=?", (cid,))
+    drop_unused_evidence((c or {}).get("zip_path"))
+
+
+def same_host(c: dict) -> list:
+    """Every collection of this case's host, oldest first (the case itself included)."""
+    if not c.get("host_id"):
+        return []
+    with db() as d:
+        rows = [dict(r) for r in d.execute(
+            "SELECT id, zip_name, source_format, status, created, facts FROM cases WHERE investigation=? AND host_id=?",
+            (c["investigation"], c["host_id"]))]
+    for r in rows:
+        r["collected"] = (json.loads(r.pop("facts") or "{}")).get("collected")
+    return sorted(rows, key=lambda r: (str(r["collected"] or ""), r["created"]))
 
 
 def claim_next():

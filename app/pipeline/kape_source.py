@@ -20,7 +20,8 @@ import shutil
 from pathlib import Path
 
 from .. import store
-from .evtx_source import computers, sha256_file
+from ..store import sha256_file
+from .evtx_source import newest_name
 
 NTFS_ROOT = {"$mft": "$MFT", "$logfile": "$LogFile", "$boot": "$Boot", "$mftmirr": "$MFTMirr",
              "$volume": "$Volume", "$bitmap": "$Bitmap", "$secure_$sds": "$Secure:$SDS",
@@ -114,9 +115,9 @@ def hostname(ctx):
                 pass
     for log in ("Security.evtx", "System.evtx"):
         for p in ctx.fs.glob(f"*/Windows/System32/winevt/Logs/{log}"):
-            c = computers(p)
-            if c:
-                return c.most_common(1)[0][0], "event logs"
+            name = newest_name(p)
+            if name:
+                return name, "event logs"
     prefix = ctx._kape["prefix"]
     if prefix:
         return prefix.rsplit("/", 1)[-1], "folder name"

@@ -8,7 +8,6 @@ import re
 import shutil
 import uuid
 import zipfile
-from urllib.parse import unquote
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
@@ -45,6 +44,7 @@ CYBERCHEF = Path(os.environ.get("SUNGUR_CYBERCHEF", "/opt/cyberchef"))
 if (CYBERCHEF / "index.html").is_file():  # baked into the image; absent in a bare dev checkout
     app.mount("/cyberchef", StaticFiles(directory=CYBERCHEF, html=True), name="cyberchef")
 store.init()
+store.backfill_facts()
 mfa.init()
 app.include_router(hxapi.router)
 app.include_router(dashboard.router)
@@ -217,34 +217,38 @@ def case(cid: str):
     c["ready"] = (store.case_dir(cid) / "case.duckdb").exists()
     inv = store.get_investigation(c.get("investigation") or "") if c.get("investigation") else None
     c["investigation_name"] = inv["name"] if inv else None
+    c["collections"] = store.same_host(c)
     c["statuses"] = store.CASE_STATUSES
     return c
 
 
-@app.put("/api/upload")
-async def upload(request: Request, name: str):
-    safe = re.sub(r"[^A-Za-z0-9._-]", "_", Path(name).name)
-    if not safe.lower().endswith(store.EVIDENCE_SUFFIXES):
-        raise HTTPException(400, "only .zip, .7z, .evtx or .mans files")
-    # archive password in a header, URL-encoded: never in the URL, which the access log prints
-    password = unquote(request.headers.get("x-archive-password", "")) or None
-    iid = store.new_investigation(Path(safe).stem, safe)
-    dest = store.inv_dir(iid) / "original"
-    dest.mkdir(parents=True)
-    target = dest / safe
+@app.put("/api/evidence")
+async def stage_evidence(request: Request, name: str):
+    """Step 1 of adding evidence: receive one file. It waits in tmp/stage until /api/evidence/add uses it."""
     try:
-        with open(target, "wb") as f:
+        safe = store.safe_filename(name)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    size = int(request.headers.get("content-length") or 0)
+    free = shutil.disk_usage(store.DATA).free
+    if size + store.DISK_RESERVE > free:
+        raise HTTPException(507, f"Not enough disk space: the file has {size / 2**30:.1f} GB, "
+                                 f"{free / 2**30:.1f} GB is free")
+    sid = store.new_stage()
+    try:
+        with open(store.STAGE / sid / safe, "wb") as f:
             async for chunk in request.stream():
                 f.write(chunk)
-        cids = store.cases_for_evidence(iid, target, safe, password)
-    except (ValueError, zipfile.BadZipFile) as e:
-        msg = store.evidence_error(target, e)
-        store.delete_investigation(iid)
-        raise HTTPException(400, msg)
     except BaseException:
-        store.delete_investigation(iid)
+        store.drop_stage(sid)
         raise
-    return {"investigation": iid, "cases": cids, "id": cids[0]}
+    return {"id": sid, "name": safe}
+
+
+@app.delete("/api/evidence/{sid}")
+def drop_staged(sid: str):
+    store.drop_stage(sid)
+    return {"ok": True}
 
 
 @app.get("/api/inbox")
@@ -253,26 +257,43 @@ def inbox():
             for p in sorted(store.INBOX.iterdir()) if p.is_file() and p.suffix.lower() in store.EVIDENCE_SUFFIXES]
 
 
-class ImportReq(BaseModel):
-    name: str
+class AddReq(BaseModel):
+    staged: list[str] = []      # ids from PUT /api/evidence
+    inbox: list[str] = []       # or file names in data/inbox
+    investigation: str = ""     # "" = a new one, called title
+    title: str = ""
     password: str = ""
+    force: bool = False         # add a file that is already in an investigation
 
 
-@app.post("/api/import")
-def import_zip(req: ImportReq):
-    src = store.INBOX / Path(req.name).name
-    if not src.is_file() or src.suffix.lower() not in store.EVIDENCE_SUFFIXES:
-        raise HTTPException(404, "file not in inbox")
+@app.post("/api/evidence/add")
+def add_evidence(req: AddReq, request: Request):
+    """Step 2: one evidence file, or several loose .evtx files as one set, into a new or existing investigation."""
+    files = [store.staged_file(s) for s in req.staged]
+    for n in req.inbox:
+        p = store.INBOX / Path(n).name
+        files.append(p if p.is_file() and p.suffix.lower() in store.EVIDENCE_SUFFIXES else None)
+    if not files or None in files:
+        raise HTTPException(404, "file not found: upload it again" if req.staged else "file not in inbox")
+    if req.investigation and not store.get_investigation(req.investigation):
+        raise HTTPException(404, "investigation not found")
+    names, size = [f.name for f in files], sum(f.stat().st_size for f in files)
+    warning = store.low_disk(size)
     try:
-        store.evidence_kind(src, req.password or None)
+        iid, cids = store.add_evidence(files, req.investigation, req.title, req.password or None,
+                                       request.state.user, req.force)
+    except store.DuplicateEvidence as e:
+        return JSONResponse({"detail": str(e), "duplicate": e.cases}, status_code=409)
     except (ValueError, zipfile.BadZipFile) as e:
-        raise HTTPException(400, store.evidence_error(src, e))
-    iid = store.new_investigation(src.stem, src.name)
-    dest = store.inv_dir(iid) / "original"
-    dest.mkdir(parents=True)
-    os.replace(src, dest / src.name)
-    cids = store.cases_for_evidence(iid, dest / src.name, src.name, req.password or None)
-    return {"investigation": iid, "cases": cids, "id": cids[0]}
+        msg = store.evidence_error(files[0], e)
+        return JSONResponse({"detail": msg, "password": msg in (store.NEEDS_PASSWORD, store.WRONG_PASSWORD)},
+                            status_code=400)
+    for s in req.staged:
+        store.drop_stage(s)
+    inv = store.get_investigation(iid)
+    hxstore.audit(request.state.user, "evidence.add", None, inv["name"],
+                  detail={"investigation": iid, "files": names[:50], "bytes": size, "cases": cids})
+    return {"investigation": iid, "name": inv["name"], "cases": cids, "warning": warning}
 
 
 @app.post("/api/cases/{cid}/rerun")
@@ -293,12 +314,35 @@ def delete(cid: str):
     c = need_case(cid)
     if c["status"] == "running":
         raise HTTPException(409, "case is running")
-    store.close_case_db(cid)
-    shutil.rmtree(store.case_dir(cid), ignore_errors=True)
     store.delete_case(cid)
     if c.get("investigation") and store.investigation_case_count(c["investigation"]) == 0:
-        store.delete_investigation(c["investigation"])  # last host gone: drop the stored ZIP too
+        store.delete_investigation(c["investigation"])
     return {"ok": True}
+
+
+class MoveReq(BaseModel):
+    investigation: str = ""     # another investigation's id, or "new"
+    title: str = ""             # name for "new"
+    host: str = ""              # or: another host_id of the same investigation, or "new" = a host of its own
+
+
+@app.post("/api/cases/{cid}/move")
+def move(cid: str, req: MoveReq, request: Request):
+    c = need_case(cid)
+    if bool(req.investigation) == bool(req.host):
+        raise HTTPException(400, "give either investigation or host")
+    try:
+        if req.host:
+            store.set_host(cid, req.host)
+        else:
+            store.move_case(cid, req.investigation, req.title)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+    n = store.get_case(cid)
+    hxstore.audit(request.state.user, "case.move", None, c.get("host") or c["name"],
+                  detail={"case": cid, "from": {"investigation": c["investigation"], "host": c["host_id"]},
+                          "to": {"investigation": n["investigation"], "host": n["host_id"]}})
+    return {"ok": True, "investigation": n["investigation"], "host": n["host_id"]}
 
 
 # ---------------- case management ----------------
@@ -351,8 +395,6 @@ def delete_investigation(iid: str):
     if any(c["status"] == "running" for c in inv["cases"]):
         raise HTTPException(409, "a host in this investigation is running")
     for c in inv["cases"]:
-        store.close_case_db(c["id"])
-        shutil.rmtree(store.case_dir(c["id"]), ignore_errors=True)
         store.delete_case(c["id"])
     store.delete_investigation(iid)
     return {"ok": True}

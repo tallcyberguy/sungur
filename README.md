@@ -7,7 +7,23 @@ Self-hosted web app for Velociraptor `Windows.Triage.Targets` collections: uploa
 it parses the uploads (Plaso, record-based `$MFT`, own gap parsers, Velociraptor results) and shows an
 evidence tree with counts, a grid per artifact, findings (Hayabusa, Chainsaw, own SQL rules, reference
 lists), a deduplicated timeline, connections, collection health and the parser log.
-A hunt ZIP with several hosts becomes one investigation with one case per host; findings export as CSV or JSON.
+An investigation holds any number of evidence files; findings export as CSV or JSON.
+
+## Several files in one investigation
+
+- **Add evidence** on the Cases page takes many files at once, into a new or an existing investigation. Each file has its
+  own progress and result: one bad file does not stop the others, and a missing password can be typed without sending the
+  file again. `data/inbox/` files are ticked and imported the same way.
+- Every collection stays its own case with its own database, marks and notes. A hunt ZIP gives one case per host.
+- Collections of one computer are shown under one host: the same network card (MAC), or the same computer name when that
+  does not contradict it. The host page then has a switch between them. If only the name matches and the network cards
+  differ (cloned machines), Sungur says so and leaves them apart.
+- **Move** puts a collection under another host, on its own, or into another investigation, and back. It is also how an HX
+  triage opened from the Acquisitions page joins an investigation.
+- Loose `.evtx` files added together are one set. A computer that was renamed keeps all its names, the newest one is shown.
+  Logs of several computers become one case each. `ForwardedEvents` never names the host.
+- A file that is already in an investigation (same SHA-256) is reported with its place, and added only on request.
+- Processing needs about 6 times the size of the evidence on disk; Sungur warns when that may not fit.
 
 KAPE target output (KapeTriage, `!SANS_Triage` or any other target) is accepted as a ZIP or `.7z` of the `--tdest`
 folder: the `C/` (or `VSS<n>/`) tree is mapped onto the same layout as a Velociraptor collection, so every parser and
@@ -18,8 +34,8 @@ are not read: upload the `--tdest` folder or `--zip` output instead. KAPE suppor
 rebuild of a Velociraptor collection, not yet on real KAPE output: please open an issue if your layout is not recognised.
 
 Windows event logs on their own are accepted too: one `.evtx` file, or a ZIP or `.7z` of `.evtx` files (any folder layout). For a password-protected
-archive, type the password in the upload form before choosing the file (or before **Import**); it is checked
-at upload and kept only as `original/.archive_password` (mode 600) next to the evidence, for re-runs.
+archive, type the password before choosing the file, or when Sungur asks for it; it is checked
+at upload and kept only as `.archive_password` (mode 600) next to the evidence, for re-runs.
 They run through the same pipeline (Plaso, Hayabusa, Chainsaw, connections); the host name comes from the events.
 Such a case has no registry, file system or collection health, so its findings cover event logs only.
 A ZIP that holds `collection_context.json` is always treated as a Velociraptor export.
@@ -359,8 +375,9 @@ open https://127.0.0.1:8443     # self-signed certificate: accept the browser wa
 - Hardening: pages carry a Content-Security-Policy (no outside scripts, no inline scripts, no framing).
   Everything under `data/` is owner-only; on an install from before this, also run `chmod -R go-rwx data` once.
 
-- Upload a Velociraptor ZIP, a KAPE ZIP / `.7z`, a Trellix HX triage (`.mans`), or EVTX (`.evtx`, ZIP, `.7z`) in the browser, or copy large files into `data/inbox/` and click **Import**.
-- Each ZIP is an investigation (`data/investigations/<id>/original/`); each host in it is a case in
+- Upload a Velociraptor ZIP, a KAPE ZIP / `.7z`, a Trellix HX triage (`.mans`), or EVTX (`.evtx`, ZIP, `.7z`) in the browser, or copy large files into `data/inbox/`, tick them and click **Import selected**.
+- Evidence files are kept in `data/evidence/<id>/` (before December 2026: `data/investigations/<id>/original/`); each
+  host in a file is a case in
   `data/cases/<id>/` (`extracted/`, `logs/`, `case.duckdb`). Hosts are processed one after the other.
 - Export: Findings tab or Case card (CSV / JSON, report JSON per host), home page (all hosts of an investigation).
 - The worker container has no network (`network_mode: none`); the web UI binds to 127.0.0.1 only.
@@ -406,7 +423,7 @@ SUNGUR_TLS_HOSTS=sungur.example.local,10.0.0.5   # what people type in the brows
 - Behind your own HTTPS reverse proxy instead: run `uvicorn app.main:app --host 0.0.0.0 --port 8080` as the
   `web` command and set `SUNGUR_COOKIE_SECURE=1`.
 
-Large ZIPs: `scp file.zip user@host:sungur/data/inbox/` and click **Import**.
+Large ZIPs: `scp file.zip user@host:sungur/data/inbox/`, tick it and click **Import selected**.
 
 ## Layout
 
@@ -418,12 +435,14 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/` and click **Import**.
 | `app/users.py`, `app/usersapi.py` | Accounts stored in the app, Administration > Users, own password change |
 | `app/serve.py`, `app/tls.py` | Starts `web` over HTTPS; self-signed or own certificate |
 | `app/health.py` | Container health check for `web` (`docker compose ps` shows healthy / unhealthy) |
+| `app/store.py` | app.db, evidence files, investigations, cases and the hosts they belong to |
 | `app/worker.py` | Job loop |
 | `app/hxclient.py` | Trellix HX REST client (certificate pinning, token handling, throttle) |
 | `app/hxstore.py` | HX tenants, encrypted credentials, cached hosts and alerts, jobs, sweeps, containment requests, audit log |
 | `app/hxapi.py` | `/api/hx` routes and role checks |
 | `app/hxsync.py` | HX poller (`hxsync` service) |
 | `app/ti.py`, `app/tiapi.py`, `app/tisync.py`, `app/tihash.py` | Threat intel lookups, API, bulk worker (`tisync` service), case hashes and their findings |
+| `app/static/evidence.js` | Upload queue, inbox, moving collections |
 | `app/static/toolbox.js`, `app/static/ti.js` | Investigator Toolbox; threat intel UI |
 | `app/dashboard.py` | `/api/dashboard`: the dashboard and TV mode summary (read-only, from app.db) |
 | `app/pipeline/` | intake, extract, plaso_stage, mft_stage, usn_stage, gaps, velo_results, registry, connections, detect; `kape_source`, `evtx_source`, `mans_source` adapt the other input formats |
@@ -434,7 +453,7 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/` and click **Import**.
 
 ## Development
 
-Tests: `python -m unittest tests.test_ti tests.test_tihash tests.test_security tests.test_tls tests.test_users tests.test_mfa` (needs `requirements.txt`) and `node --test tests/toolbox.test.js`.
+Tests: `python -m unittest tests.test_ti tests.test_tihash tests.test_security tests.test_tls tests.test_users tests.test_mfa tests.test_evidence` (needs `requirements.txt`) and `node --test tests/toolbox.test.js`.
 CI runs both, plus `ruff check --select F`, on every pull request; the Security workflow adds Trivy and pip-audit.
 The Image scan workflow builds the Docker image and runs Trivy on it weekly and when the Dockerfile or `requirements.txt` changes.
 

@@ -4,24 +4,17 @@ The files go to fs/C/Windows/System32/winevt/Logs/, the same place the Velocirap
 them, so Plaso, Hayabusa, Chainsaw and every later stage run unchanged. The C: path is synthetic:
 the original names and SHA-256 of every file are kept in case_info "source".
 """
-import collections
-import hashlib
+import datetime as dt
 import shutil
 import zipfile
 from pathlib import Path
 
 from .. import store
+from ..store import sha256_file
 
 LOGS = ("C", "Windows", "System32", "winevt", "Logs")
 MAGIC = store.EVTX_MAGIC
-
-
-def sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        while chunk := f.read(8 << 20):
-            h.update(chunk)
-    return h.hexdigest()
+COMPUTER = "computer:"   # host_dir of a case that holds one computer out of an upload with several
 
 
 def safe_name(member: str) -> str:
@@ -41,9 +34,11 @@ def unique(dest_dir: Path, name: str) -> Path:
     return dest
 
 
-def computers(path: Path, sample=5) -> collections.Counter:
-    """Computer names from the first records of a log (pyevtx ships with Plaso)."""
-    out = collections.Counter()
+def samples(path: Path, spread=40, edge=5) -> list:
+    """(computer name, written time) of the first and last records and of some in between, in record order.
+    A log keeps every name the computer ever had, so the first records alone give the oldest one
+    (pyevtx ships with Plaso)."""
+    out = []
     try:
         import pyevtx
     except ImportError:
@@ -51,13 +46,17 @@ def computers(path: Path, sample=5) -> collections.Counter:
     f = pyevtx.file()
     try:
         f.open(str(path))
-        for i in range(min(sample, f.number_of_records)):
-            try:
-                name = f.get_record(i).computer_name
-            except Exception:
-                continue
-            if name:
-                out[name] += 1
+        n = f.number_of_records
+        if n:
+            picks = {*range(min(edge, n)), *range(max(0, n - edge), n), *(i * (n - 1) // spread for i in range(spread + 1))}
+            for i in sorted(picks):
+                try:
+                    r = f.get_record(i)
+                    name, at = r.computer_name, r.get_written_time()
+                except Exception:
+                    continue
+                if name and at:
+                    out.append((name, at))
     except Exception:
         pass
     finally:
@@ -66,6 +65,90 @@ def computers(path: Path, sample=5) -> collections.Counter:
         except Exception:
             pass
     return out
+
+
+def newest_name(path: Path):
+    """The computer name of the latest sampled record, or None."""
+    s = samples(path)
+    return max(s, key=lambda x: x[1])[0] if s else None
+
+
+SLACK = dt.timedelta(hours=1)  # names may overlap this long around a rename (reboot, buffered writes)
+
+
+def machines(logs: list) -> tuple:
+    """Which computers a set of event logs came from.
+    logs: [{"key", "log" (file name in the upload), "records", "samples"}].
+    Returns ([{"name" (newest), "names" (oldest first), "keys"}], [keys of collected logs]), most records first.
+
+    One computer that was renamed and several computers both show up as several names. They are one computer when
+    a log carries on from one name to the next, or when their periods follow each other and no log exists twice.
+    ForwardedEvents (and any log where names alternate) holds other computers' events: it names nobody."""
+    spans, forwarded, parent = {}, [], {}
+
+    def root(x):
+        while parent[x] != x:
+            x = parent[x]
+        return x
+
+    for log in logs:
+        per = {}
+        for name, at in log["samples"]:
+            k = store.norm_name(name)
+            lo, hi = per.get(k, (at, at))
+            per[k] = (min(lo, at), max(hi, at))
+        order = sorted(per.values())
+        if log["log"].lower().startswith("forwardedevents") or \
+                any(b[0] + SLACK < a[1] for a, b in zip(order, order[1:])):
+            forwarded.append(log["key"])
+            continue
+        for k, (lo, hi) in per.items():
+            parent.setdefault(k, k)
+            s = spans.setdefault(k, {"lo": lo, "hi": hi})
+            s["lo"], s["hi"] = min(s["lo"], lo), max(s["hi"], hi)
+            parent[root(k)] = root(next(iter(per)))
+        log["_names"] = list(per)
+
+    def groups():
+        out = {}
+        for k, s in spans.items():
+            g = out.setdefault(root(k), {"lo": s["lo"], "hi": s["hi"], "logs": set()})
+            g["lo"], g["hi"] = min(g["lo"], s["lo"]), max(g["hi"], s["hi"])
+        for log in logs:
+            if log.get("_names"):
+                out[root(log["_names"][0])]["logs"].add(log["log"].lower())
+        return out
+
+    def follows(a, b):
+        return (a["hi"] <= b["lo"] + SLACK or b["hi"] <= a["lo"] + SLACK) and not a["logs"] & b["logs"]
+
+    gs, done = groups(), set()
+    for r in gs:  # names that all follow each other are one computer; if any two clash, which one an older name
+        if r in done:  # belongs to is a guess: keep them apart (the analyst can group hosts, not split a case)
+            continue
+        linked, todo = {r}, [r]
+        while todo:
+            x = todo.pop()
+            new = {o for o in gs if o not in linked and follows(gs[x], gs[o])}
+            linked |= new
+            todo += new
+        done |= linked
+        if all(follows(gs[x], gs[y]) for x in linked for y in linked if x < y):
+            for x in linked:
+                parent[x] = r
+
+    out = []
+    for r in groups():
+        seen, keys, count = {}, [], 0
+        for log in logs:
+            if log.get("_names") and root(log["_names"][0]) == r:
+                keys.append(log["key"])
+                count += log["records"] or 0
+                for name, at in log["samples"]:
+                    seen[name] = max(at, seen.get(name, at))
+        names = sorted(seen, key=seen.get)
+        out.append({"name": names[-1], "names": names, "keys": keys, "records": count})
+    return sorted(out, key=lambda m: (-m["records"], m["name"])), forwarded
 
 
 def records(path: Path):
@@ -120,11 +203,11 @@ def extract(ctx):
     """Stage 2 for EVTX: copy the files into the Logs folder, check the header, read host names."""
     dest_dir = ctx.fs.joinpath(*LOGS)
     dest_dir.mkdir(parents=True, exist_ok=True)
-    files, health, hosts, seen, seen_records = [], [], collections.Counter(), {}, {}
-    placed = skipped = 0
+    files, logs, seen, seen_records = [], [], {}, {}
+    skipped = 0
 
     def take(member, size, open_src):
-        nonlocal placed, skipped
+        nonlocal skipped
         row = {"original": member, "size": size}
         try:
             dest = unique(dest_dir, safe_name(member))
@@ -156,13 +239,11 @@ def extract(ctx):
             return
         seen[digest] = member
         seen_records[digest] = n = records(dest)
-        c = computers(dest)
-        hosts.update(c)
+        found = samples(dest)
         row.update(state="complete", placed_as=dest.name, sha256=digest, records=n,
-                   computers=sorted(c))
+                   computers=sorted({name for name, _ in found}))
         files.append(row)
-        placed += 1
-        health.append(("C:\\" + "\\".join(LOGS[1:]) + "\\" + dest.name, "evtx", size, size, "complete"))
+        logs.append({"key": len(files) - 1, "log": safe_name(member), "records": n, "samples": found})
 
     members = getattr(ctx, "_evtx_members", None)
     if members is None:  # extract re-run without intake in the same process
@@ -203,19 +284,19 @@ def extract(ctx):
             shutil.rmtree(tmp, ignore_errors=True)
     else:
         take(members[0][0], members[0][1], lambda: open(ctx.zip, "rb"))
-    if not placed:
+    if not logs:
         raise RuntimeError("no readable .evtx files in the upload")
 
-    # host: the Computer name seen most; several names = logs from several machines in one upload
-    hostname = hosts.most_common(1)[0][0] if hosts else Path(ctx.info["zip"]["name"]).stem
-    if len(hosts) > 1:
-        ctx.warnings.append(f"EVTX files name {len(hosts)} computers ({', '.join(sorted(hosts))}); "
-                            f"processed as one case under {hostname}")
-    ctx.info["host"] = {"hostname": hostname, "computers": sorted(hosts)}
-    ctx.info["layout"]["hosts"] = sorted(hosts)
+    hostname, names = pick_machine(ctx, logs, files, dest_dir)
+    ctx.info["host"] = {"hostname": hostname, "computers": names}
+    ctx.info["layout"]["hosts"] = names
     ctx.info["source"]["files"] = files
     store.update_case(ctx.cid, host=hostname)
 
+    kept = [f for f in files if f["state"] == "complete"]
+    health = [("C:\\" + "\\".join(LOGS[1:]) + "\\" + f["placed_as"], "evtx", f["size"], f["size"], "complete")
+              for f in kept]
+    placed = len(kept)
     con = ctx.con
     con.execute("CREATE TABLE health_files(path VARCHAR, accessor VARCHAR, file_size BIGINT, "
                 "uploaded_size BIGINT, state VARCHAR)")
@@ -225,3 +306,48 @@ def extract(ctx):
     ctx.info["extract"] = {"files": placed, "skipped": skipped, "ntfs": 0, "excluded": 0,
                            "sparse_rebuilt": 0, "results": 0, "bytes": sum(r[2] for r in health)}
     return f"{placed} .evtx files placed, {skipped} skipped, host {hostname}"
+
+
+def pick_machine(ctx, logs, files, dest_dir):
+    """This case's computer and its names. An upload with logs of several computers becomes one case each: the
+    first run queues a case per further computer, and every case keeps only its own computer's logs."""
+    found, forwarded = machines(logs)
+    mine = (ctx.host_dir or "")[len(COMPUTER):]
+    if mine:
+        me = next((m for m in found if mine in {store.norm_name(n) for n in m["names"]}), None)
+        if me is None:
+            raise RuntimeError(f"no logs of {mine} in this upload")
+    else:
+        me = found[0] if found else None
+        if len(found) > 1:
+            row = store.get_case(ctx.cid)
+            for m in found:
+                key = COMPUTER + store.norm_name(m["name"])
+                if m is me:
+                    store.update_case(ctx.cid, host_dir=key)
+                    continue
+                cid = store.new_case(row["name"], row["zip_name"], investigation=row["investigation"], host_dir=key,
+                                     zip_path=row["zip_path"], source_format="evtx")
+                store.update_case(cid, host=m["name"], evidence_sha256=row["evidence_sha256"],
+                                  evidence_size=row["evidence_size"], uploaded_by=row["uploaded_by"])
+                store.queue_case(cid)
+    others = {k: m["name"] for m in found if m is not me for k in m["keys"]}
+    if mine and found and me is not found[0]:  # logs that name nobody stay with the first case
+        others.update({log["key"]: found[0]["name"] for log in logs if log["key"] not in me["keys"]
+                       and log["key"] not in others})
+    for key, name in others.items():
+        (dest_dir / files[key].pop("placed_as")).unlink()
+        files[key].update(state="skipped", reason=f"from {name}: in that computer's own case")
+    for log in logs:  # give the usual name back to logs that were only renamed because of another computer's
+        f = files[log["key"]]
+        if f["state"] == "complete" and f["placed_as"] != log["log"] and not (dest_dir / log["log"]).exists():
+            (dest_dir / f["placed_as"]).rename(dest_dir / log["log"])
+            f["placed_as"] = log["log"]
+    if len(found) > 1:
+        ctx.log(f"event logs of {len(found)} computers: {', '.join(m['name'] for m in found)}; this case: {me['name']}")
+    kept = [files[k]["original"] for k in forwarded if k not in others]
+    if kept:
+        ctx.warnings.append(f"{', '.join(kept)}: events collected from other computers, shown under this host")
+    if me is None:  # only collected logs, or no names at all
+        return Path(ctx.info["zip"]["name"]).stem, []
+    return me["name"], me["names"]

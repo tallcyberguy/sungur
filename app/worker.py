@@ -26,6 +26,7 @@ def main():
             msg = f"Complete in {int(time.time() - t)} s"
             if warnings:
                 msg += f" ({warnings} stage warning{'s' if warnings > 1 else ''})"
+            store.finish_case(cid)
             store.update_case(cid, status="done", stage="", message=msg)
             log.info("case %s: %s", cid, msg)
         except Exception as e:  # fatal stage failure
