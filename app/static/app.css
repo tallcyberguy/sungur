@@ -552,8 +552,6 @@ tr.dim td { opacity: .6; }
 .ch-v-confirmed { fill: var(--bad); } .ch-v-suspicious { fill: var(--warn); } .ch-v-benign { fill: var(--ok); }
 .ch-brush { fill: color-mix(in srgb, var(--accent) 18%, transparent); stroke: var(--accent); pointer-events: none; }
 td.nowrap { white-space: nowrap; }
-table.tl.inv td:nth-child(2), table.tl.inv td:nth-child(4) { max-width: 150px; overflow: hidden; text-overflow: ellipsis; }
-table.tl.inv td.wrap { min-width: 300px; }
 
 /* investigator toolbox (toolbox.js): floating, above the drawer so both stay visible */
 .toolbox { position: fixed; top: 58px; left: 200px; width: min(680px, 94vw);  /* left of the row drawer by default */ max-height: calc(100vh - 80px);
@@ -607,6 +605,8 @@ button .ticell { flex-wrap: wrap; }
 .nowrap { white-space: nowrap; }
 table.tl.inv td:nth-child(2), table.tl.inv td:nth-child(4) { max-width: 150px; overflow: hidden; text-overflow: ellipsis; }
 table.tl.inv td.wrap { min-width: 300px; }
+.spread { white-space: nowrap; }
+.ellip2 { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .invname { color: var(--text); }
 .jumpwrap { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 12px; align-items: start; }
 .jumpusers { max-height: 400px; overflow: auto; padding: 12px 10px; }

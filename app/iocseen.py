@@ -95,11 +95,15 @@ def _whole(spellings):
     return r"(?:^|[^\pL\pN_.-])(?:" + "|".join(map(re.escape, spellings)) + r")(?:$|[^\pL\pN_.-]|\.(?:$|[^\pL\pN_]))"
 
 
-def where(cur, table, value):
-    """(condition, parameters) for the rows of a table that contain this value."""
+def where(cur, table, value, part=False):
+    """(condition, parameters) for the rows of a table that contain this value. part: also inside a longer word."""
     columns, names = _columns(cur, table), ioc.spellings(value)
     if not columns:
         return "false", []
+    if part:  # as it is, or as JSON writes it
+        forms = sorted({f for s in names for f in (s, s.replace("\\", "\\\\"))})
+        like = ["%" + re.sub(r"([!%_])", r"!\1", f) + "%" for f in forms]
+        return "(" + " OR ".join(f"{c} ILIKE ? ESCAPE '!'" for c in columns for _ in like) + ")", like * len(columns)
     return f"regexp_matches({_raw(columns)}, ?) AND regexp_matches({_plain(columns)}, ?)", [_any(names), _whole(names)]
 
 
