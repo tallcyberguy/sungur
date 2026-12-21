@@ -99,6 +99,14 @@ async function iocPage(iid) {
 const IOC_SHOWN = 200, IOC_NO_HOST = "\n";  // no host has this name
 const IOC_COMMON = 1000;  // rows; a value this common is often no indicator
 
+/** The HX search term for an IOC: [field, value, operator]. HX writes registry hives in full, HKCU as HKEY_USERS and the user. */
+const IOC_HX = {
+  ip: (v) => ["Remote IP Address", v], domain: (v) => ["DNS Hostname", v], url: (v) => ["URL", v], md5: (v) => ["File MD5 Hash", v], sha1: (v) => ["File SHA1 Hash", v],
+  sha256: (v) => ["File SHA256 Hash", v], filename: (v) => ["File Name", v], "file-path": (v) => ["File Full Path", v],
+  regkey: (v) => ["Registry Key Full Path", v.replace(/^HKLM\\/i, "HKEY_LOCAL_MACHINE\\").replace(/^HKU\\/i, "HKEY_USERS\\").replace(/^(HKCU|HKEY_CURRENT_USER)\\/i, ""), "contains"],
+};
+const IOC_HX_MAX = 50;  // terms in one sweep, as in hxapi.py
+
 /** Open the rows that contain an IOC: the one row, or the artifact filtered by this value. */
 function iocOpen(e, s) {
   if (s.rows === 1) return openRow(s.case, s.node, s.row, s.label);
@@ -112,6 +120,8 @@ async function iocView(iid) {
   const mine = view, edit = can("analyst"), f = iid ? {} : iocAll;
   const msg = h("div"), box = h("div", {}, h("div", { class: "muted" }, h("span", { class: "spin" }), " Reading the marked items…"));
   main(h("div", { class: "page" }, h("h2", {}, "IOCs"), msg, box));
+  const ticked = new Set(), id = (e) => `${e.investigation} ${e.key}`;
+  const acts = h("div", { class: "frow", style: "gap:8px;flex-wrap:wrap;margin-bottom:10px" }), span = (iid ? 5 : 6) + (edit ? 1 : 0);
   const irisOn = iid && edit && (await api("/api/iris/settings").catch(() => ({}))).configured;
   const bar = h("div", { class: "frow", style: "gap:8px;flex-wrap:wrap;margin-bottom:10px" }), on = h("div"), off = h("div"), count = h("span", { class: "muted" });
   const busy = h("span", { class: "muted small", hidden: true }, h("span", { class: "spin" }), h("span", {}));
@@ -122,25 +132,30 @@ async function iocView(iid) {
     const change = (g) => async () => {
       try { await jsend(url, { iocs: [{ value: e.value, type: e.type }], ...g() }); msg.replaceChildren(); await load(); } catch (x) { err(msg, x); }
     };
-    const card = h("tr", { class: "iocmore", hidden: true }, h("td", { colspan: iid ? 5 : 6 }));
+    const card = h("tr", { class: "iocmore", hidden: true }, h("td", { colspan: span }));
     const v = edit ? iocSelect(Object.entries(IOC_VERDICT).filter(([k]) => k || !e.verdict), e.verdict, "Verdict") : h("span", {}, IOC_VERDICT[e.verdict]);
     v.onchange = change(() => ({ verdict: v.value }));
     const t = edit ? iocTlp(d.tlps, e.tlp) : h("span", {}, `TLP:${e.tlp}`);
+    t.style.maxWidth = "130px";
     t.onchange = change(() => ({ tlp: t.value, verdict: e.verdict || null }));
-    const n = edit ? h("input", { type: "text", maxlength: 2000, value: e.note, placeholder: "note", style: "width:100%;min-width:100px" }) : h("span", {}, e.note);
+    const n = edit ? h("input", { type: "text", maxlength: 2000, value: e.note, placeholder: "note", style: "width:100%;min-width:80px" }) : h("span", {}, e.note);
     n.onchange = change(() => ({ note: n.value, verdict: e.verdict || null }));
     const rowsText = (k) => `${fmt(k)} row${k === 1 ? "" : "s"}`, total = e.seen.reduce((a, s) => a + s.rows, 0);
     const per = new Map(e.hosts.map((x) => [x, 0]));
     e.seen.forEach((s) => per.set(s.host, per.get(s.host) + s.rows));
-    const where = h("tr", { class: "iocmore", hidden: true }, h("td", { colspan: iid ? 5 : 6 }, h("table", { class: "t" },
+    const where = h("tr", { class: "iocmore", hidden: true }, h("td", { colspan: span }, h("table", { class: "t" },
       h("tr", {}, ["Host", "Where", "Rows", "First (UTC)", "Last (UTC)"].map((x) => h("th", {}, x))),
       e.seen.map((s) => h("tr", {}, h("td", {}, s.host), h("td", {}, h("a", { href: `#/case/${s.case}/evidence/${encodeURIComponent(s.node)}`, onclick: (ev) => { ev.preventDefault(); iocOpen(e, s); } }, s.label)),
         h("td", { class: "num" }, fmt(s.rows)), h("td", { style: "white-space:nowrap" }, s.first || ""), h("td", { style: "white-space:nowrap" }, s.last || ""))))));
     const lookup = ["ip", "md5", "sha1", "sha256"].includes(e.type);
     return [h("tr", {},
-      h("td", { style: iid ? "min-width:220px" : "min-width:180px" }, h("div", { class: "mono", style: "overflow-wrap:anywhere" }, e.value), h("span", { class: "muted small" }, e.type), " ",
+      edit ? h("td", { style: "width:20px;padding-right:0" }, e.verdict === "benign" ? null : h("input", { type: "checkbox", checked: ticked.has(id(e)), "aria-label": `Choose ${e.value}`,
+        onchange: (ev) => { ticked[ev.target.checked ? "add" : "delete"](id(e)); buttons(); } })) : null,
+      h("td", { style: iid ? "min-width:200px" : "min-width:150px" }, h("div", { class: "mono", style: "overflow-wrap:anywhere" }, e.value), h("span", { class: "muted small" }, e.type), " ",
         h("button", { class: "ghost small", title: "Copy, defanged", onclick: () => navigator.clipboard && navigator.clipboard.writeText(["ip", "domain", "url", "email"].includes(e.type) ? TB.defang(e.value) : e.value) }, "Copy"),
-        e.warning ? h("div", { class: "small", style: "color:var(--warn)" }, `${e.warning}: not sent to IRIS unless you tick it`) : null),
+        e.warning ? h("div", { class: "small", style: "color:var(--warn)" }, `${e.warning}: not sent to IRIS unless you tick it`) : null,
+        e.also.length ? h("div", { class: "muted small" }, "also in ", e.also.slice(0, 5).map((x, i) => [i ? ", " : "", h("a", { href: `#/iocs/${x.id}` }, x.name), x.verdict === "suspicious" || !x.verdict ? "" : ` (${IOC_VERDICT[x.verdict]})`]),
+          e.also.length > 5 ? ` and ${e.also.length - 5} more` : "") : null),
       iid ? null : h("td", { style: "min-width:90px" }, h("a", { href: `#/iocs/${e.investigation}`, title: "The IOC list of this case" }, e.case)),
       h("td", {}, h("div", { style: "margin-bottom:4px" }, v), t),
       h("td", { class: "small", style: "min-width:120px" }, [...per].slice(0, 5).map(([x, k]) => h("div", {}, x, k ? h("span", { class: "muted" }, ` ${rowsText(k)}`) : null)),
@@ -151,26 +166,61 @@ async function iocView(iid) {
         e.source.slice(0, 5).map((s) => h("div", { class: "muted" }, "from ", s.open ? h("a", { href: `#/case/${s.case}/evidence/${encodeURIComponent(s.node)}`, onclick: (ev) => { ev.preventDefault(); openRow(s.case, s.node, s.row, s.label); } }, `${s.label}, row ${s.row}`) : `${s.label}, row ${s.row}`)),
         e.source.length > 5 ? h("div", { class: "muted" }, `and ${e.source.length - 5} more rows`) : null),
       h("td", {}, n),
-      h("td", {}, lookup ? h("button", { class: "ghost small", title: "Threat intel, and where else Sungur has seen it", onclick: () => { card.hidden = !card.hidden; if (!card.hidden && !card.firstChild.firstChild) tiCard(e.value, "", (() => { const b = h("div", { class: "ticard" }); card.firstChild.append(b); return b; })()); } }, e.ti ? tiCell(e.ti) : "Threat intel") : null,
+      h("td", {}, lookup ? h("button", { class: "ghost small", style: "text-align:left;max-width:140px", title: "Threat intel, and where else Sungur has seen it", onclick: () => { card.hidden = !card.hidden; if (!card.hidden && !card.firstChild.firstChild) tiCard(e.value, "", (() => { const b = h("div", { class: "ticard" }); card.firstChild.append(b); return b; })()); } }, e.ti ? tiCell(e.ti) : "Threat intel") : null,
         edit && e.id ? h("button", { class: "ghost danger small", title: e.found ? "Back to what was found: it stays on the list, because a marked item has it" : "Remove from the list", onclick: async () => {
           try { await api(`${url}/${e.id}`, { method: "DELETE" }); await load(); } catch (x) { err(msg, x); }
         } }, e.found ? "Reset" : "Remove") : null)), where, card];
   };
   const table = (list) => h("div", { style: "overflow-x:auto" }, h("table", { class: "t" },
-    h("tr", {}, ["Value", ...(iid ? [] : ["Case"]), "Verdict and TLP", "Seen in", "Note", ""].map((x) => h("th", {}, x))), list.slice(0, limit).map(row)),
+    h("tr", {}, [...(edit ? [""] : []), "Value", ...(iid ? [] : ["Case"]), "Verdict and TLP", "Seen in", "Note", ""].map((x) => h("th", {}, x))), list.slice(0, limit).map(row)),
   list.length > limit ? h("button", { onclick: () => { limit += IOC_SHOWN; rows(); } }, `Show more (${(list.length - limit).toLocaleString("en-US")} left)`) : null);
 
   const filters = { case: (e) => [[e.investigation, e.case]], host: (e) => (e.hosts.length ? e.hosts.map((x) => [x, x]) : [[IOC_NO_HOST, "not found on a host"]]),
     type: (e) => [[e.type, e.type]], verdict: (e) => (e.verdict === "benign" ? [] : [[e.verdict || "marked", IOC_VERDICT[e.verdict]]]) };
+  const text = (n) => `${n.toLocaleString("en-US")} IOC${n === 1 ? "" : "s"}`;
+  let good = [];
+  /** The buttons work on the ticked IOCs that the filters show, or on all of them when none is ticked. */
+  function buttons() {
+    const some = good.filter((e) => ticked.has(id(e))), use = some.length ? some : good;
+    const look = use.filter((e) => ["ip", "md5", "sha1", "sha256"].includes(e.type) && !e.warning && e.tlp !== "red");
+    const terms = new Map(use.filter((e) => IOC_HX[e.type]).map((e) => { const t = IOC_HX[e.type](e.value); return [t.join("\n"), t]; }));
+    const all = h("input", { type: "checkbox", checked: some.length > 0 && some.length === good.length, onchange: (ev) => { good.forEach((e) => ticked[ev.target.checked ? "add" : "delete"](id(e))); rows(); } });
+    all.indeterminate = some.length > 0 && some.length < good.length;
+    acts.replaceChildren(...(!good.length ? [] : [
+      edit ? h("label", { class: "small" }, all, some.length ? `${some.length} ticked` : "Tick all") : null,
+      edit ? h("button", { class: "small", disabled: !d.keyed || !!d.job || !look.length, onclick: async (ev) => {
+        ev.target.disabled = true;
+        try {
+          const r = await jsend("/api/iocs/lookup", { investigation: iid || "", values: look.map((e) => e.value) });
+          await load();
+          flash(msg, r.existing ? "A lookup is running already." : !r.queued ? "All of them were looked up less than a week ago." : `${text(r.queued)} queued for lookup.${r.recent ? ` ${text(r.recent)} answered less than a week ago.` : ""}${r.over_cap ? ` ${text(r.over_cap)} over the bulk limit in Settings: start again when this is done.` : ""}`);
+        } catch (x) { err(msg, x); buttons(); }
+      }, title: !d.keyed ? "Add a key on Administration > Settings first" : `Asks VirusTotal and AbuseIPDB. Only public IPs and hashes are sent, nothing with TLP:red.${look.length < use.length ? ` ${use.length - look.length} of ${use.length} are left out.` : ""}` }, `Look up threat intel (${look.length})`) : null,
+      edit && d.hx ? h("button", { class: "small", disabled: !terms.size, title: "Opens a new HX sweep with these IOCs. You choose the tenants and start it there.", onclick: () => {
+        if (terms.size > IOC_HX_MAX) { flash(msg, `One sweep takes ${IOC_HX_MAX} IOCs at most, these are ${terms.size}. Tick or filter fewer.`, "warn"); return; }
+        const cases = [...new Set(use.map((e) => e.case))];
+        hxSweepWith = { name: `IOCs: ${cases.length === 1 ? cases[0] : `${cases.length} cases`}`, terms: [...terms.values()] };
+        location.hash = "#/hx/sweeps";
+      } }, `Sweep in HX (${terms.size})`) : null,
+      h("button", { class: "small", title: "The IOCs with verdict, hosts, times and threat intel. Values are not defanged.", onclick: () => {
+        const times = (e, k) => e.seen.map((s) => s[k]).filter(Boolean).sort();
+        csvSave(`iocs_${iid ? d.name : "all_cases"}`, ["value", "type", "verdict", "tlp", "case", "hosts", "rows", "first_utc", "last_utc", "threat_intel", "virustotal", "abuseipdb_percent", "also_in", "note", "added_by"],
+          use.map((e) => [e.value, e.type, IOC_VERDICT[e.verdict], e.tlp, e.case, e.hosts.join(" | "), e.seen.reduce((a, s) => a + s.rows, 0), times(e, "first")[0], times(e, "last").pop(),
+            e.ti && TI_VLBL[e.ti.verdict], e.ti && e.ti.vt, e.ti && e.ti.abuse, e.also.map((x) => x.name).join(" | "), e.note, e.created_by]));
+      } }, `Export CSV (${use.length})`)]).filter(Boolean));
+  }
+
   function rows() {
     const q = (f.q || "").trim().toLowerCase(), raw = TB.refang(q);  // a defanged value finds the real one
     const hits = d.iocs.filter((e) => Object.entries(filters).every(([k, of]) => !f[k] || of(e).some(([x]) => x === f[k]))
       && (!q || [e.value, e.note, e.case, ...e.hosts].some((x) => { const s = x.toLowerCase(); return s.includes(q) || s.includes(raw); })));
-    const good = hits.filter((e) => e.verdict !== "benign"), bad = hits.filter((e) => e.verdict === "benign");
+    good = hits.filter((e) => e.verdict !== "benign");
+    const bad = hits.filter((e) => e.verdict === "benign");
     const all = d.iocs.filter((e) => e.verdict !== "benign").length, wasOpen = !!off.querySelector("details[open]");
     count.textContent = `${good.length === all ? "" : `${good.length} of `}${all} IOC${all === 1 ? "" : "s"}`;
     on.replaceChildren(good.length ? table(good) : h("div", { class: "muted" }, all ? "No IOC matches the filters." : "No IOCs yet."));
     off.replaceChildren(bad.length ? h("details", { class: "card", open: wasOpen }, h("summary", { style: "cursor:pointer" }, `Not an IOC (${bad.length}): kept out of IRIS`), table(bad)) : "");
+    buttons();
   }
   function selects() {
     const pick = (k, all) => {
@@ -187,7 +237,7 @@ async function iocView(iid) {
     timer = setTimeout(() => {
       if (view !== mine) return;
       const a = document.activeElement;
-      if (document.querySelector(".modal-bg") || (box.contains(a) && a.matches("table input, table select")) || box.querySelector(".iocmore:not([hidden])")) again();
+      if (document.querySelector(".modal-bg") || (box.contains(a) && a.matches("table input:not([type=checkbox]), table select")) || box.querySelector(".iocmore:not([hidden])")) again();
       else load().catch(again);
     }, 3000);
   }
@@ -198,9 +248,11 @@ async function iocView(iid) {
     if (view !== mine) return;
     d = n;
     if (d.failed && d.failed.length) flash(msg, `Could not read: ${d.failed.join(", ")}. Try again in a moment, or parse these cases again.`, "warn");
-    busy.hidden = !d.searching;
-    busy.lastChild.textContent = ` Searching ${d.searching} collection${d.searching === 1 ? "" : "s"} for IOCs…`;
-    if (d.searching) again();
+    busy.hidden = !d.searching && !d.job;
+    busy.lastChild.replaceChildren(d.searching ? ` Searching ${d.searching} collection${d.searching === 1 ? "" : "s"} for IOCs…` : "",
+      ...(d.job ? [` Threat intel ${d.job.done} of ${d.job.total} · ${d.job.message} `,
+        edit ? h("button", { class: "ghost small", onclick: async () => { try { await api(`/api/ti/jobs/${d.job.id}`, { method: "DELETE" }); await load(); } catch (x) { err(msg, x); } } }, "Cancel") : ""] : []));
+    if (d.searching || d.job) again();
     selects();
     rows();
     return true;
@@ -212,6 +264,6 @@ async function iocView(iid) {
         irisOn ? h("a", { class: "btn ghost", href: `#/iris/${iid}` }, d.iris ? "Update IRIS" : "Send to IRIS") : null,
         edit ? h("button", { class: "primary", onclick: () => iocDialog(iid || "", "", null, (r) => { iocSaid(r); load().catch((x) => err(msg, x)); }) }, "Add IOCs") : null),
       h("p", { class: "muted" }, "File hashes, public IPs and domains in items marked suspicious or confirmed are listed by themselves. Set those that are harmless to \"not an IOC\". You can also add one from the panel of an evidence row, from selected text there, or from the Toolbox. Sungur searches all collections of the case for each IOC."),
-      bar, on), off);
+      bar, acts, on), off);
   } catch (e) { box.replaceChildren(); err(msg, e); }
 }

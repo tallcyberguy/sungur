@@ -121,11 +121,11 @@ def sync_sweeps():
             if matched and (matched != r.get("matched") or state in ("COMPLETE", "STOPPED")):
                 res = hxclient.search_results(s, r["search_id"])
                 upd["results"] = json.dumps(res, default=str)[:5_000_000]
-            hxstore.update_sweep_run(r["sweep_id"], r["tenant_id"], **upd)
+            hxstore.update_sweep_run(r["sweep_id"], r["tenant_id"], r["part"], **upd)
         except HXError as e:
-            hxstore.update_sweep_run(r["sweep_id"], r["tenant_id"], message=str(e)[:300])
+            hxstore.update_sweep_run(r["sweep_id"], r["tenant_id"], r["part"], message=str(e)[:300])
             if e.status == 404:
-                hxstore.update_sweep_run(r["sweep_id"], r["tenant_id"], state="DELETED")
+                hxstore.update_sweep_run(r["sweep_id"], r["tenant_id"], r["part"], state="DELETED")
     hxstore.finish_sweeps()
 
 

@@ -39,10 +39,6 @@ CREATE TABLE IF NOT EXISTS hx_rule_tenants(
   PRIMARY KEY(rule_id, tenant_id));
 CREATE TABLE IF NOT EXISTS hx_sweeps(
   id TEXT PRIMARY KEY, name TEXT, terms TEXT, created_by TEXT, created REAL, status TEXT DEFAULT 'running');
-CREATE TABLE IF NOT EXISTS hx_sweep_runs(
-  sweep_id TEXT, tenant_id TEXT, host_set TEXT, search_id INTEGER, state TEXT, matched INTEGER DEFAULT 0,
-  hosts_done INTEGER DEFAULT 0, hosts_total INTEGER DEFAULT 0, results TEXT, message TEXT, updated REAL,
-  PRIMARY KEY(sweep_id, tenant_id));
 CREATE TABLE IF NOT EXISTS hx_contain(
   id TEXT PRIMARY KEY, tenant_id TEXT, agent_id TEXT, hostname TEXT, action TEXT, reason TEXT,
   requested_by TEXT, requested_at REAL, decided_by TEXT, decided_at REAL, state TEXT, message TEXT);
@@ -50,6 +46,11 @@ CREATE TABLE IF NOT EXISTS audit(
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, user TEXT, tenant_id TEXT, action TEXT, target TEXT,
   result TEXT, detail TEXT);
 """
+# one row per search on a controller: a sweep starts one for each field (part), see hxapi.sweep_start
+SWEEP_RUNS = """CREATE TABLE IF NOT EXISTS hx_sweep_runs(
+  sweep_id TEXT, tenant_id TEXT, host_set TEXT, search_id INTEGER, state TEXT, matched INTEGER DEFAULT 0,
+  hosts_done INTEGER DEFAULT 0, hosts_total INTEGER DEFAULT 0, results TEXT, message TEXT, updated REAL,
+  part INTEGER DEFAULT 0, field TEXT DEFAULT '', PRIMARY KEY(sweep_id, tenant_id, part))"""
 
 SECRET_FIELDS = ("api_secret", "admin_secret", "zip_secret")
 TENANT_FIELDS = ("name", "controller", "port", "pin", "api_user", "admin_user", "sweep_host_set",
@@ -67,6 +68,15 @@ def init():
             c.execute("ALTER TABLE hx_jobs ADD COLUMN case_id TEXT")
         if "auto_case" not in have:  # added with importing controller acquisitions: parse right after download
             c.execute("ALTER TABLE hx_jobs ADD COLUMN auto_case INTEGER DEFAULT 0")
+        c.execute("BEGIN IMMEDIATE")  # web and hxsync start at the same time
+        c.execute(SWEEP_RUNS)
+        if "part" not in {r[1] for r in c.execute("PRAGMA table_info(hx_sweep_runs)")}:  # until then one search per tenant
+            old = "sweep_id,tenant_id,host_set,search_id,state,matched,hosts_done,hosts_total,results,message,updated"
+            c.execute("ALTER TABLE hx_sweep_runs RENAME TO hx_sweep_runs_old")
+            c.execute(SWEEP_RUNS)
+            c.execute(f"INSERT INTO hx_sweep_runs({old}) SELECT {old} FROM hx_sweep_runs_old")
+            c.execute("DROP TABLE hx_sweep_runs_old")
+        c.execute("COMMIT")
 
 
 def new_id():
@@ -460,21 +470,23 @@ def delete_job(jid):
 # ---------------- sweeps ----------------
 
 def new_sweep(name, terms, user, runs):
+    """runs: [{tenant_id, part, field, host_set, search_id, state, message}]"""
     sid, now = new_id(), time.time()
     with store.db() as c:
         c.execute("INSERT INTO hx_sweeps(id,name,terms,created_by,created,status) VALUES(?,?,?,?,?,'running')",
                   (sid, name, json.dumps(terms), user, now))
-        for tid, host_set, search_id, state, msg in runs:
-            c.execute("INSERT INTO hx_sweep_runs(sweep_id,tenant_id,host_set,search_id,state,message,updated) "
-                      "VALUES(?,?,?,?,?,?,?)", (sid, tid, host_set, search_id, state, msg, now))
+        for r in runs:
+            c.execute("INSERT INTO hx_sweep_runs(sweep_id,tenant_id,part,field,host_set,search_id,state,message,updated) "
+                      "VALUES(?,?,?,?,?,?,?,?,?)", (sid, r["tenant_id"], r["part"], r["field"], r["host_set"], r["search_id"],
+                                                    r["state"], r["message"], now))
     return sid
 
 
 def list_sweeps():
     with store.db() as c:
         sweeps = [dict(r) for r in c.execute("SELECT * FROM hx_sweeps ORDER BY created DESC")]
-        runs = [dict(r) for r in c.execute("SELECT sweep_id, tenant_id, state, matched, hosts_done, hosts_total, "
-                                           "message FROM hx_sweep_runs")]
+        runs = [dict(r) for r in c.execute("SELECT sweep_id, tenant_id, part, field, state, matched, hosts_done, hosts_total, "
+                                           "message FROM hx_sweep_runs ORDER BY part")]
     by = {}
     for r in runs:
         by.setdefault(r["sweep_id"], []).append(r)
@@ -489,7 +501,7 @@ def get_sweep(sid):
         s = c.execute("SELECT * FROM hx_sweeps WHERE id=?", (sid,)).fetchone()
         if not s:
             return None
-        runs = [dict(r) for r in c.execute("SELECT * FROM hx_sweep_runs WHERE sweep_id=?", (sid,))]
+        runs = [dict(r) for r in c.execute("SELECT * FROM hx_sweep_runs WHERE sweep_id=? ORDER BY part", (sid,))]
     out = dict(s)
     out["terms"] = json.loads(out["terms"] or "[]")
     for r in runs:
@@ -498,11 +510,11 @@ def get_sweep(sid):
     return out
 
 
-def update_sweep_run(sid, tid, **f):
+def update_sweep_run(sid, tid, part, **f):
     f["updated"] = time.time()
     with store.db() as c:
-        c.execute(f"UPDATE hx_sweep_runs SET {','.join(k + '=?' for k in f)} WHERE sweep_id=? AND tenant_id=?",
-                  (*f.values(), sid, tid))
+        c.execute(f"UPDATE hx_sweep_runs SET {','.join(k + '=?' for k in f)} WHERE sweep_id=? AND tenant_id=? AND part=?",
+                  (*f.values(), sid, tid, part))
 
 
 def active_sweep_runs():

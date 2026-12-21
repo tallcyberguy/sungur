@@ -604,6 +604,10 @@ def containment_reject(cid: str, req: Decision, request: Request):
 
 
 # ---------------- sweeps (enterprise search) ----------------
+# HX combines terms of the same field with OR, but different fields with AND, and takes 25 terms per search (Trellix
+# documentation, "How multiple conditions are evaluated" and "Search limits"). A sweep looks for any of its terms, so it
+# starts one search per field.
+SEARCH_TERMS = 25
 
 class Term(BaseModel):
     field: str
@@ -645,24 +649,33 @@ def sweep_start(req: SweepReq, request: Request):
         raise HTTPException(400, "give 1 to 50 search terms")
     if not req.tenants:
         raise HTTPException(400, "pick at least one tenant")
-    ts = [tenant_or_404(tid) for tid in req.tenants]
+    ts = [tenant_or_404(tid) for tid in dict.fromkeys(req.tenants)]
+    fields = {}
+    for t in terms:
+        fields.setdefault(t["field"], []).append(t)
+    parts = [(f, same[i:i + SEARCH_TERMS]) for f, same in fields.items() for i in range(0, len(same), SEARCH_TERMS)]
 
     def one(t):
-        hs = req.host_sets.get(t["id"]) or t.get("sweep_host_set")
-        if not hs:
-            return t["id"], None, None, "FAILED", "no host set: set a default sweep host set for this tenant"
-        try:
-            d = hxclient.start_search(hxclient.session(t), hs, terms)
-            return t["id"], hs, d.get("_id"), d.get("state") or "RUNNING", ""
-        except HXError as e:
-            return t["id"], hs, None, "FAILED", str(e)
-    runs = list(POOL.map(one, ts))
+        hs, out = req.host_sets.get(t["id"]) or t.get("sweep_host_set"), []
+        for n, (field, some) in enumerate(parts):
+            r = {"tenant_id": t["id"], "part": n, "field": field, "host_set": hs, "search_id": None, "state": "FAILED", "message": ""}
+            try:
+                if not hs:
+                    raise HXError(None, "no host set: set a default sweep host set for this tenant")
+                d = hxclient.start_search(hxclient.session(t), hs, some)
+                r.update(search_id=d.get("_id"), state=d.get("state") or "RUNNING")
+            except HXError as e:  # the other fields are still searched
+                r["message"] = str(e)
+            out.append(r)
+        return out
+    runs = [r for rs in POOL.map(one, ts) for r in rs]
     sid = hxstore.new_sweep(req.name.strip()[:200] or "sweep", terms, user, runs)
-    for tid, hs, search_id, state, msg in runs:
-        hxstore.audit(user, "hx.sweep", tid, req.name[:200], "ok" if search_id else "failed",
-                      {"sweep": sid, "search_id": search_id, "host_set": hs, "terms": terms, "error": msg or None})
+    for r in runs:
+        hxstore.audit(user, "hx.sweep", r["tenant_id"], req.name[:200], "ok" if r["search_id"] else "failed",
+                      {"sweep": sid, "search_id": r["search_id"], "host_set": r["host_set"], "terms": parts[r["part"]][1],
+                       "error": r["message"] or None})
     hxstore.finish_sweeps()
-    return {"id": sid, "runs": [{"tenant_id": r[0], "search_id": r[2], "state": r[3], "message": r[4]} for r in runs]}
+    return {"id": sid, "runs": runs}
 
 
 @router.get("/sweeps/{sid}")
@@ -689,7 +702,7 @@ def _sweep_each(sid, user, action, fn):
             continue
         try:
             fn(hxclient.session(t), r["search_id"])
-            hxstore.update_sweep_run(sid, r["tenant_id"], state="STOPPED" if action == "stop" else "DELETED")
+            hxstore.update_sweep_run(sid, r["tenant_id"], r["part"], state="STOPPED" if action == "stop" else "DELETED")
         except HXError as e:
             if e.status != 404:
                 errors.append(f"{t['name']}: {e}")

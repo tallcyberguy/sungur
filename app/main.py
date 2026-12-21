@@ -404,6 +404,8 @@ def delete_investigation(iid: str):
     store.delete_investigation(iid)
     iris.forget(iid)
     ioc.forget(iid)
+    if job := ti.active_job(iid, "ioc"):
+        ti.cancel_job(job["id"])
     return {"ok": True}
 
 

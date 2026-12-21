@@ -359,7 +359,7 @@ def release(s, aid):
     return s.request("DELETE", f"hosts/{aid}/containment")
 
 
-SEARCH_FIELDS = ["File MD5 Hash", "File SHA256 Hash", "File Name", "File Full Path", "IP Address", "Remote IP Address",
+SEARCH_FIELDS = ["File MD5 Hash", "File SHA1 Hash", "File SHA256 Hash", "File Name", "File Full Path", "IP Address", "Remote IP Address",
                  "Local IP Address", "Remote Port", "DNS Hostname", "URL", "Process Name", "Process Arguments",
                  "Registry Key Full Path", "Registry Key Value Text", "Service Name", "Username"]
 SEARCH_OPERATORS = ["equals", "contains", "starts with", "ends with"]

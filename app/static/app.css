@@ -587,6 +587,7 @@ td.nowrap { white-space: nowrap; }
 
 /* threat intel (ti.js) */
 .ticell { display: inline-flex; align-items: center; gap: 2px; white-space: nowrap; }
+button .ticell { flex-wrap: wrap; }
 .tibar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 8px 12px; margin-bottom: 10px;
   background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
 .ticard { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin-bottom: 8px; background: var(--panel); cursor: default; }
