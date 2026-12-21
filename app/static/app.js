@@ -846,6 +846,32 @@ function hitDrawer(cid, g, r) {
   }
 }
 
+/* ---------------- drop-down lists with tick boxes (details.subs) ---------------- */
+/** Opens to the right; moved left as far as needed when it would leave the page. */
+function placeMenu(d) {
+  const list = d.querySelector(".subslist");
+  if (!d.open || !list) return;
+  list.style.left = "0";
+  list.style.maxWidth = `${$("#main").clientWidth - 20}px`;
+  const r = list.getBoundingClientRect(), m = $("#main").getBoundingClientRect();
+  const over = Math.min(r.right - (m.left + $("#main").clientWidth - 12), r.left - m.left - 8);
+  if (over > 0) list.style.left = `${-over}px`;
+}
+document.addEventListener("toggle", (e) => { if (e.target.matches && e.target.matches("details.subs")) placeMenu(e.target); }, true);
+document.addEventListener("mousedown", (e) => document.querySelectorAll("details.subs[open]").forEach((d) => { if (!d.contains(e.target)) d.open = false; }), true);
+/** Draw a filter bar again without closing the list the analyst is ticking in. */
+function keepMenu(bar, draw) {
+  const old = bar.querySelector("details.subs[open]"), at = old && [old.dataset.menu, old.querySelector(".subslist").scrollTop, (old.querySelector("input[type=search]") || {}).value];
+  draw();
+  const d = at && bar.querySelector(`details.subs[data-menu="${at[0]}"]`);
+  if (!d) return;
+  d.open = true;
+  const search = d.querySelector("input[type=search]");
+  if (search && at[2]) { search.value = at[2]; search.dispatchEvent(new Event("input")); }
+  placeMenu(d);
+  d.querySelector(".subslist").scrollTop = at[1];
+}
+
 /* ---------------- timeline ---------------- */
 const tState = {};
 function fmtTs(sec) { return new Date(sec * 1000).toISOString().slice(0, 19).replace("T", " "); }
@@ -951,17 +977,18 @@ async function timelineView(cid, around, inv) {
       typed.length ? h("span", { class: "muted small" }, "query: ", typed.map((x) => { const [k, v] = filterLabel(x); return `${x.neg ? "NOT " : ""}${k === "text" ? "" : k + ":"}${v}`; }).join(" AND ")) : null,
       st.filters.length ? h("button", { class: "ghost small", onclick: () => { st.filters = []; refresh(); } }, "Clear filters") : null].filter(Boolean));
   }
-  function drawCtl() {
+  const drawCtl = () => keepMenu(ctl, drawControls);
+  function drawControls() {
     const inp = (k, ph) => h("input", { type: "text", class: "mono", placeholder: ph, value: st[k], style: "width:170px",
       onchange: (e) => { st[k] = e.target.value.trim(); st.zoom = []; reload(); } });
-    const subsBox = h("details", { class: "subs" }, h("summary", {}, `Channels (${st.subsOff.size} hidden)`),
+    const subsBox = h("details", { class: "subs", "data-menu": "channels" }, h("summary", {}, `Channels (${st.subsOff.size} hidden)`),
       h("div", { class: "subslist" }, f.subs.map((s) => h("label", {}, h("input", { type: "checkbox", checked: !st.subsOff.has(s.name),
         onchange: (e) => { e.target.checked ? st.subsOff.delete(s.name) : st.subsOff.add(s.name); reload(); } }), ` ${s.name} `, h("span", { class: "muted" }, fmt(s.count))))));
     const flip = (ids) => { const hide = ids.some((id) => !st.off.has(id)); ids.forEach((id) => st.off[hide ? "add" : "delete"](id)); loadFacets(); };
     const cases = inv ? inv.hosts.flatMap((x) => x.cases.map((c) => [x, c])) : [], fresh = cases.reduce((a, [, c]) => a + ((c.timeline || {}).new || 0), 0);
     ctl.replaceChildren(!inv ? "" : h("div", { class: "frow", style: "margin-bottom:8px" },
       h("div", { class: "chips", style: "margin:0" }, inv.hosts.map((x, i) => h("span", { class: `chip ${x.cases.some((c) => !st.off.has(c.id)) ? "on" : ""}`, title: "Show or hide this host", onclick: () => flip(x.cases.map((c) => c.id)) }, hostDot(i), x.name))),
-      cases.length > inv.hosts.length ? h("details", { class: "subs" }, h("summary", {}, `Collections (${st.off.size} hidden)`),
+      cases.length > inv.hosts.length ? h("details", { class: "subs", "data-menu": "collections" }, h("summary", {}, `Collections (${st.off.size} hidden)`),
         h("div", { class: "subslist" }, cases.map(([x, c]) => h("label", {}, h("input", { type: "checkbox", checked: !st.off.has(c.id), onchange: () => flip([c.id]) }), ` ${x.name} · ${collName(c)}`)))) : null,
       cases.some(([, c]) => c.timeline && c.timeline.new != null) ? h("label", { class: "muted", title: "Rows that no earlier collection of the same kind has, for hosts collected more than once" }, h("input", { type: "checkbox", checked: st.onlyNew, onchange: (e) => { st.onlyNew = e.target.checked; reload(); } }), ` only new since the last collection (${fmt(fresh)})`) : null,
       f.comparing ? h("span", { class: "muted small" }, h("span", { class: "spin" }), " Comparing collections: until this is done, rows can show twice.") : null,
