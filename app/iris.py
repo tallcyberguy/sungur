@@ -1,0 +1,506 @@
+"""Send an investigation to DFIR-IRIS: settings, what would be sent (build), and the send job itself.
+
+One Sungur investigation belongs to one IRIS case. What goes there:
+- each host as an asset, each evidence file as an evidence entry (name, size, SHA-256: never the file),
+- one note per host and one summary, in a "Sungur" folder. Of the findings only the counts and the items an analyst
+  marked suspicious or confirmed.
+
+Rules:
+- Nothing leaves before an analyst has seen it: build() makes the preview, and the job sends exactly those items.
+- Sending again is safe. iris_items remembers what was sent; what IRIS already has is reused, never doubled.
+- Sungur overwrites only its own notes, and only while nobody edited them in IRIS. It never deletes there.
+- Evidence text is written by attackers: in notes it is always inside a code block (fence(), code()).
+
+The job runs in the hxsync service (run_forever), so closing the page does not stop it.
+"""
+import hashlib
+import ipaddress
+import json
+import logging
+import re
+import time
+import uuid
+from datetime import datetime, timezone
+
+from . import hxstore, store
+from .irisclient import Client, IrisError
+
+log = logging.getLogger("sungur.iris")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS iris_settings(key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS iris_links(investigation TEXT PRIMARY KEY, iris_case INTEGER, name TEXT, customer TEXT,
+  ref TEXT, created_by TEXT, updated REAL);
+CREATE TABLE IF NOT EXISTS iris_items(iris_case INTEGER, key TEXT, iris_id INTEGER, hash TEXT, sent_hash TEXT,
+  updated REAL, PRIMARY KEY(iris_case, key));
+CREATE TABLE IF NOT EXISTS iris_jobs(id TEXT PRIMARY KEY, investigation TEXT, state TEXT, message TEXT DEFAULT '',
+  target TEXT, items TEXT, results TEXT DEFAULT '[]', created_by TEXT, created REAL, updated REAL);
+"""
+FOLDER = "Sungur"
+MAX_MARKS = 200            # per host note; the note says how many more there are
+KINDS = ("asset", "evidence", "note")
+COMPROMISE = {"to be determined": 0, "compromised": 1, "not compromised": 2, "unknown": 3}
+EVIDENCE_TYPES = {"velociraptor": "Collection - Velociraptor", "kape": "Collection - KAPE"}
+SOURCES = {"velociraptor": "Velociraptor", "kape": "KAPE", "evtx": "Event logs", "mans": "Trellix HX triage"}
+
+
+def init():
+    with store.db() as c:
+        c.executescript(SCHEMA)
+
+
+# ---------------- settings ----------------
+
+def setting(key):
+    with store.db() as c:
+        r = c.execute("SELECT value FROM iris_settings WHERE key=?", (key,)).fetchone()
+    return r["value"] if r else ""
+
+
+def save_settings(**values):
+    """url, pin, key (encrypted here). None keeps the stored value."""
+    with store.db() as c:
+        for k, v in values.items():
+            if v is not None:
+                c.execute("INSERT INTO iris_settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                          (k, hxstore.encrypt(v) if k == "key" else v))
+
+
+def configured():
+    return bool(setting("url") and setting("pin") and setting("key"))
+
+
+def client():
+    if not setting("url"):
+        raise IrisError(400, "DFIR-IRIS is not set up: Administration > Settings")
+    try:
+        key = hxstore.decrypt(setting("key"))
+    except Exception:  # noqa: BLE001  (key file changed)
+        raise IrisError(400, "the stored API key cannot be read: enter it again on the Settings page")
+    return Client(setting("url"), setting("pin"), key)
+
+
+# ---------------- text ----------------
+
+# control characters (PostgreSQL refuses NUL) and the marks that reverse the reading direction of text
+_CTRL = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+
+
+def clean(s):
+    return _CTRL.sub(lambda m: f"\\x{ord(m[0]):02x}", str(s or "").replace("\r\n", "\n"))
+
+
+# IRIS's Markdown renderer (Showdown) looks for these two tags before it looks for code blocks, so in evidence text
+# they could end a block early and let a remote image or link through. A space makes them plain text.
+_CODE_TAG = re.compile(r"<(?=/?(?:pre|code)\b)", re.I)
+
+
+def _ticks(s, least):
+    return "`" * max(least, 1 + max((len(r) for r in re.findall("`+", s)), default=0))
+
+
+def fence(s):
+    """A code block that its own text cannot close."""
+    s = _CODE_TAG.sub("< ", clean(s))
+    t = _ticks(s, 3)
+    return f"{t}\n{s}\n{t}"
+
+
+def code(s):
+    s = _CODE_TAG.sub("< ", " ".join(clean(s).split())) or "-"
+    t = _ticks(s, 1)
+    pad = " " if s.startswith("`") or s.endswith("`") else ""
+    return f"{t}{pad}{s}{pad}{t}"
+
+
+def digest(obj):
+    return hashlib.sha256(json.dumps(obj, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def utc(value):
+    """Collection times come as "2026-12-10 11:57:02 UTC" or ISO; IRIS wants ISO without a zone. None if unreadable."""
+    s = str(value or "").strip().replace(" UTC", "Z").replace("Z", "+00:00")
+    try:
+        d = datetime.fromisoformat(s)
+    except ValueError:
+        return None
+    return (d.astimezone(timezone.utc) if d.tzinfo else d).strftime("%Y-%m-%dT%H:%M:%S")
+
+
+# ---------------- what would be sent ----------------
+
+def _ip(value):
+    """Velociraptor stores the client address with its port."""
+    s = str(value or "").strip()
+    for t in (s, s.rsplit(":", 1)[0].strip("[]")):
+        try:
+            return str(ipaddress.ip_address(t))
+        except ValueError:
+            pass
+    return ""
+
+
+def _asset_type(release):
+    r = (release or "").lower()
+    if "windows" in r:
+        return "Windows - Server" if "server" in r else "Windows - Computer"
+    if "mac" in r or "darwin" in r:
+        return "Mac - Computer"
+    return "Linux - Computer" if r else "Windows - Computer"
+
+
+def _host_facts(infos):
+    """One host from its collections, the newest first: the first one that knows a value gives it."""
+    def first(key, ok=lambda v: v):
+        return next((ok(i[key]) for i in infos if i.get(key) and ok(i[key])), "")
+    domain = first("domain", lambda v: "" if str(v).upper() == "WORKGROUP" else str(v))
+    if not domain and "." in str(first("fqdn")):
+        domain = str(first("fqdn")).split(".", 1)[1]
+        domain = "" if domain.upper() == "WORKGROUP" else domain
+    return {"os": clean(first("release")), "ip": first("ip_address", _ip), "domain": clean(domain)}
+
+
+def build(iid):
+    """Everything this investigation would send: [{key, kind, title, body, hash}], and the hosts left out."""
+    from . import main  # marks and case facts live there
+    inv = next((i for i in store.list_investigations() if i["id"] == iid), None)
+    if not inv:
+        raise KeyError(iid)
+    groups, pending = {}, []
+    for c in sorted(inv["cases"], key=lambda c: c["created"]):
+        if c["status"] in ("queued", "running"):
+            pending.append(c["host"] or c["zip_name"])
+        else:
+            groups.setdefault(c["host_id"] or c["id"], []).append(c)
+    items, files, names, overview = [], {}, set(), []
+    for hid, cases in groups.items():
+        cases.sort(key=lambda c: (utc((c["facts"] or {}).get("collected")) or "", c["created"]))
+        base = name = clean(cases[-1]["host"] or cases[-1]["name"])[:200]
+        n = 1
+        while name.lower() in names:  # two different computers with one name: IRIS takes a name once per case
+            n += 1
+            name = f"{base} ({n})"
+        names.add(name.lower())
+        infos, collections, marks, notes = [], [], [], []
+        for c in cases:
+            cur = store.case_db(c["id"])
+            if cur is not None:
+                infos.insert(0, main.info(cur).get("host") or {})
+                marks += main.promoted_rows(c["id"], name)
+            at = utc((c["facts"] or {}).get("collected"))
+            src = SOURCES.get(c["source_format"], c["source_format"] or "Evidence")
+            levels = (c["summary"] or {}).get("levels") or {}
+            hits = ", ".join(f"{levels[lv]:,} {lv}" for lv in ("critical", "high", "medium", "low") if levels.get(lv))
+            collections.append(f"- {src}, {at.replace('T', ' ') + ' UTC' if at else 'collection time unknown'}: "
+                               f"{code(c['zip_name'])}. Findings: {hits or 'none'}")
+            if (c["notes"] or "").strip():
+                notes.append(c["notes"].strip())
+            f = files.setdefault(c["evidence_sha256"] or c["id"], {"case": c, "at": at, "src": src, "hosts": []})
+            f["hosts"].append(name)
+        facts = _host_facts(infos)
+        desc = "\n".join(x for x in (facts["os"] and f"OS: {code(facts['os'])}", "Added from Sungur.") if x)
+        items.append(_item(f"asset:{hid}", "asset", name, {
+            "asset_name": name, "asset_description": desc, "asset_ip": facts["ip"], "asset_domain": facts["domain"],
+            "asset_tags": "sungur", "type": _asset_type(facts["os"]), "compromise": "to be determined"}))
+        items.append(_item(f"note:{hid}", "note", f"Host {name}"[:155],
+                           {"content": _host_note(name, facts, collections, notes, marks)}))
+        overview.append(f"- {code(name)}: {len(cases)} collection{'s' * (len(cases) > 1)}, "
+                        f"{len(marks)} marked item{'s' * (len(marks) != 1)}")
+    for key, f in files.items():
+        c = f["case"]
+        items.append(_item(f"evidence:{key}", "evidence", clean(c["zip_name"]), {
+            "filename": clean(c["zip_name"])[:500], "file_size": int(c["evidence_size"] or 0),
+            "file_hash": c["evidence_sha256"] or "", "acquisition_date": f["at"],
+            "file_description": f"{f['src']} of {', '.join(code(n) for n in f['hosts'][:20])}. SHA-256 of the file; the file itself is in Sungur.",
+            "type": EVIDENCE_TYPES.get(c["source_format"], "Unspecified")}))
+    if groups:
+        text = f"# {code(inv['name'])}\n\nHosts analysed in Sungur:\n\n" + "\n".join(overview)
+        if (inv["notes"] or "").strip():
+            text += "\n\n## Investigation notes\n\n" + fence(inv["notes"].strip())
+        # named after the investigation: two of them can go to one IRIS case
+        items.append(_item(f"note:{iid}", "note", f"Summary: {clean(inv['name'])}"[:155], {"content": text}))
+    items.sort(key=lambda i: KINDS.index(i["kind"]))
+    return inv, items, pending
+
+
+def _item(key, kind, title, body):
+    return {"key": key, "kind": kind, "title": title, "body": body, "hash": digest([title, body])}
+
+
+def _host_note(name, facts, collections, notes, marks):
+    out = [f"# {code(name)}", "\n".join(f"- {k}: {code(v)}" for k, v in
+                                        (("OS", facts["os"]), ("IP", facts["ip"]), ("Domain", facts["domain"])) if v),
+           "## Collections", "\n".join(collections),
+           "Findings are rule hits, not verdicts. Only what an analyst marked is listed below."]
+    if notes:
+        out += ["## Analyst notes", *(fence(n) for n in notes)]
+    marks.sort(key=lambda m: m["ts"] or "")
+    out.append(f"## Marked items ({len(marks)})")
+    for m in marks[:MAX_MARKS]:
+        when = (utc(m["ts"]) or "").replace("T", " ")
+        lines = [m["title"], f"Source: {m['node_label'] or m['node']}, row {m['row_id']}"]
+        if m["summary"] and m["summary"] != m["title"]:
+            lines.append(m["summary"])
+        if m["note"]:
+            lines.append(f"Analyst: {m['note']}")
+        if m["tags"]:
+            lines.append("Tags: " + ", ".join(m["tags"]))
+        out += [f"### {when + ' UTC' if when else 'No time'}, {m['verdict']}, {m['level'] or 'no level'}", fence("\n".join(lines))]
+    if len(marks) > MAX_MARKS:
+        out.append(f"{len(marks) - MAX_MARKS} more marked items are in Sungur.")
+    return "\n\n".join(x for x in out if x)
+
+
+# ---------------- links and jobs ----------------
+
+def link(iid):
+    with store.db() as c:
+        r = c.execute("SELECT * FROM iris_links WHERE investigation=?", (iid,)).fetchone()
+    return dict(r) if r else None
+
+
+def links():
+    """{investigation: {id, name, customer, url}} of those that have an IRIS case."""
+    url = setting("url").rstrip("/")
+    with store.db() as c:
+        return {r["investigation"]: _public(dict(r), url) for r in
+                c.execute("SELECT * FROM iris_links WHERE iris_case IS NOT NULL")}
+
+
+def _public(r, url):
+    return {"id": r["iris_case"], "name": r["name"], "customer": r["customer"], "url": f"{url}/case?cid={r['iris_case']}"}
+
+
+def set_link(iid, **f):
+    f["updated"] = time.time()
+    with store.db() as c:
+        c.execute("INSERT OR IGNORE INTO iris_links(investigation) VALUES(?)", (iid,))
+        c.execute(f"UPDATE iris_links SET {','.join(k + '=?' for k in f)} WHERE investigation=?", (*f.values(), iid))
+
+
+def forget(iid):
+    """Drop the link and the investigation's jobs. IRIS is not touched."""
+    with store.db() as c:
+        c.execute("DELETE FROM iris_links WHERE investigation=?", (iid,))
+        c.execute("DELETE FROM iris_jobs WHERE investigation=?", (iid,))
+
+
+def sent_items(iris_case):
+    with store.db() as c:
+        return {r["key"]: dict(r) for r in c.execute("SELECT * FROM iris_items WHERE iris_case=?", (iris_case,))}
+
+
+def _remember(iris_case, key, iris_id, item_hash, sent_hash=""):
+    with store.db() as c:
+        c.execute("INSERT OR REPLACE INTO iris_items VALUES(?,?,?,?,?,?)",
+                  (iris_case, key, iris_id, item_hash, sent_hash, time.time()))
+
+
+def active_job(iid):
+    with store.db() as c:
+        return c.execute("SELECT id FROM iris_jobs WHERE investigation=? AND state IN ('queued','running')", (iid,)).fetchone()
+
+
+def queue(iid, target, items, user):
+    """target: {} for the linked case, {"case": id, name, customer} or {"new": {...}}."""
+    jid, now = uuid.uuid4().hex[:12], time.time()
+    with store.db() as c:
+        c.execute("INSERT INTO iris_jobs(id,investigation,state,target,items,created_by,created,updated) "
+                  "VALUES(?,?,'queued',?,?,?,?,?)", (jid, iid, json.dumps(target), json.dumps(items), user, now, now))
+    return jid
+
+
+def last_job(iid):
+    with store.db() as c:
+        r = c.execute("SELECT id, state, message, results, created_by, created, updated FROM iris_jobs "
+                      "WHERE investigation=? ORDER BY created DESC LIMIT 1", (iid,)).fetchone()
+    return {**dict(r), "results": json.loads(r["results"])} if r else None
+
+
+def _update_job(jid, **f):
+    f["updated"] = time.time()
+    with store.db() as c:
+        c.execute(f"UPDATE iris_jobs SET {','.join(k + '=?' for k in f)} WHERE id=?", (*f.values(), jid))
+
+
+# ---------------- sending ----------------
+
+def _find_case(cl, ref):
+    return next((c for c in cl.cases() if ref in c["description"]), None)
+
+
+def _target_case(cl, job):
+    """The IRIS case to send to, created if the analyst asked for a new one. Never creates a second one."""
+    iid, target = job["investigation"], json.loads(job["target"])
+    have = link(iid)
+    if have and have["iris_case"]:
+        return have["iris_case"]
+    if target.get("case"):
+        set_link(iid, iris_case=target["case"], name=target["name"], customer=target["customer"], created_by=job["created_by"])
+        return target["case"]
+    new = target["new"]
+    ref = have["ref"] if have and have["ref"] else f"sungur-{iid}-{uuid.uuid4().hex[:6]}"
+    set_link(iid, ref=ref, created_by=job["created_by"])  # before the call: found again if the answer gets lost
+    case = _find_case(cl, ref)
+    if not case:
+        desc = f"Created from Sungur by {code(job['created_by'])}. The findings are in the notes, folder {FOLDER}.\n\nReference: {ref}"
+        failed = None
+        try:
+            cl.add_case(new["name"], desc, new["ticket"], new["customer"], new["template"])
+        except IrisError as e:
+            failed = e
+        case = _find_case(cl, ref)
+        if not case:
+            # only these are certain to have saved nothing; a failing template leaves a case nobody was given access to
+            if failed and (failed.status in (401, 403) or str(failed).startswith("Data error")):
+                raise failed
+            raise IrisError(0, f"IRIS did not confirm the new case ({failed or 'it is not in the case list'}). It may exist "
+                               f"without access for Sungur: look in IRIS for \"{new['name']}\" before you send again")
+    set_link(iid, iris_case=case["id"], name=case["name"], customer=case["customer"])
+    return case["id"]
+
+
+def _footer(user):
+    return f"\n\n---\nSent from Sungur by {code(user)}. Sungur updates this note until someone edits it here."
+
+
+class _Sender:
+    """Sends the items of one job into one IRIS case. Each method returns (state, message, IRIS id)."""
+    def __init__(self, cl, cid, user):
+        self.cl, self.cid, self.user = cl, cid, user
+        self.sent = sent_items(cid)
+        self.lists = {}
+
+    def _list(self, name, load):
+        if name not in self.lists:
+            self.lists[name] = load()
+        return self.lists[name]
+
+    def asset(self, it):
+        b = dict(it["body"])
+        have = {a["asset_name"].lower(): a["asset_id"] for a in self._list("assets", lambda: self.cl.assets(self.cid))}
+        if b["asset_name"].lower() in have:
+            return "exists", "", have[b["asset_name"].lower()]
+        types = self._list("asset_types", self.cl.asset_types)
+        kind, status = b.pop("type"), COMPROMISE[b.pop("compromise")]
+        if kind not in types:
+            raise IrisError(400, f"IRIS has no asset type \"{kind}\"")
+        # IRIS saves an asset without an analysis status, but then leaves it out of the case's asset list
+        analysis = self._list("analysis", self.cl.analysis_statuses)
+        return "created", "", self.cl.add_asset(self.cid, {
+            **b, "asset_type_id": types[kind], "asset_compromise_status_id": status,
+            "analysis_status_id": analysis.get("Unspecified") or min(analysis.values())})
+
+    def evidence(self, it):
+        b = dict(it["body"])
+        for e in self._list("evidences", lambda: self.cl.evidences(self.cid)):
+            if (b["file_hash"] and (e.get("file_hash") or "").lower() == b["file_hash"].lower()) or \
+                    (not b["file_hash"] and e.get("filename") == b["filename"]):
+                return "exists", "", e["id"]
+        types = self._list("evidence_types", self.cl.evidence_types)
+        kind = b.pop("type")
+        type_id = types.get(kind) or types.get("Unspecified")
+        body = {k: v for k, v in {**b, "type_id": type_id}.items() if v is not None}
+        return "created", "", self.cl.add_evidence(self.cid, body)
+
+    def _folder(self):
+        f = next((f for f in self.cl.folders(self.cid) if f["name"] == FOLDER), None)
+        return (f["id"], {n["title"]: n["id"] for n in f["notes"]}) if f else (self.cl.add_folder(self.cid, FOLDER), {})
+
+    def note(self, it):
+        title, content = it["title"], it["body"]["content"] + _footer(self.user)
+        old = self.sent.get(it["key"])
+        folder, notes = self._list("folder", self._folder)
+        nid = notes.get(title)
+        if old and old["iris_id"] in notes.values():  # still there, perhaps renamed
+            nid = old["iris_id"]
+        elif old and not nid:
+            return "skipped", "deleted or moved in IRIS", old["iris_id"]
+        if not nid:
+            nid = self.cl.add_note(self.cid, folder, title, content)
+            notes[title] = nid
+            self.sent_hash = digest(content)
+            return "created", "", nid
+        now = self.cl.note(self.cid, nid)
+        text = now.get("note_content") or ""
+        self.sent_hash = digest(text)
+        if text == content and now.get("note_title") == title:
+            return "exists", "", nid
+        if not old and text.split("\n\n---\nSent from Sungur")[0] == it["body"]["content"]:
+            return "exists", "", nid  # an interrupted send, by whoever
+        if not old:
+            return "skipped", "a note with this title is already there", nid
+        if old["sent_hash"] != digest(text):
+            return "skipped", "edited in IRIS, left as it is", nid
+        self.cl.update_note(self.cid, nid, title, content)
+        self.sent_hash = digest(content)
+        return "updated", "", nid
+
+    def send(self, it):
+        old = self.sent.get(it["key"])
+        if old and old["hash"] == it["hash"]:
+            return "unchanged", ""
+        self.sent_hash = ""
+        state, message, iris_id = getattr(self, it["kind"])(it)
+        if state != "skipped":
+            _remember(self.cid, it["key"], iris_id, it["hash"], self.sent_hash)
+        return state, message
+
+
+def run_job(job):
+    results, iid, state, message = [], job["investigation"], "done", ""
+    items = json.loads(job["items"])
+    try:
+        cl = client()
+        cl.check_version()
+        s = _Sender(cl, _target_case(cl, job), job["created_by"])
+        for it in items:
+            try:
+                st, msg = s.send(it)
+            except IrisError as e:
+                if e.status in (0, 401, 403):  # nothing after this can work
+                    raise
+                st, msg = "failed", str(e)
+            results.append({"kind": it["kind"], "title": it["title"], "state": st, "message": msg})
+            _update_job(job["id"], results=json.dumps(results), message=f"{len(results)} of {len(items)}")
+        bad = sum(r["state"] == "failed" for r in results)
+        if bad:
+            state, message = "failed", f"{bad} of {len(items)} items were not accepted"
+    except IrisError as e:
+        state, message = "failed", str(e)
+    except Exception as e:  # noqa: BLE001  (a surprise in one job must not stop the others)
+        log.exception("IRIS job %s", job["id"])
+        state, message = "failed", f"unexpected error: {type(e).__name__}"
+    # the texts are not needed any more: only the result stays in Sungur
+    _update_job(job["id"], state=state, message=message[:600], items="[]", results=json.dumps(results))
+    counts = {}
+    for r in results:
+        counts[r["state"]] = counts.get(r["state"], 0) + 1
+    hxstore.audit(job["created_by"], "iris.send.done", None, (store.get_investigation(iid) or {}).get("name") or iid, state,
+                  {"iris_case": (link(iid) or {}).get("iris_case"), "items": counts, "message": message[:300]})
+
+
+def work_once():
+    """Run the oldest queued job. True if there was one."""
+    with store.db() as c:
+        r = c.execute("SELECT * FROM iris_jobs WHERE state='queued' ORDER BY created LIMIT 1").fetchone()
+        if not r:
+            return False
+        c.execute("UPDATE iris_jobs SET state='running', updated=? WHERE id=?", (time.time(), r["id"]))
+    run_job(dict(r))
+    return True
+
+
+def run_forever(running):
+    """Thread of the hxsync service. Jobs cut off by a restart are not repeated by themselves."""
+    with store.db() as c:
+        c.execute("UPDATE iris_jobs SET state='failed', items='[]', message='interrupted by a restart: send again, "
+                  "nothing is sent twice' WHERE state='running'")
+    while running():
+        try:
+            busy = work_once()
+        except Exception:  # noqa: BLE001
+            log.exception("IRIS queue")
+            busy = False
+        if not busy:
+            time.sleep(1)

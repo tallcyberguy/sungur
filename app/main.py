@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import auth, chronicle as chron, dashboard, hxapi, hxstore, mfa, store, ti, tiapi, tihash, usersapi
+from . import auth, chronicle as chron, dashboard, hxapi, hxstore, iris, irisapi, mfa, store, ti, tiapi, tihash, usersapi
 
 STATIC = Path(__file__).parent / "static"
 app = FastAPI(title="Sungur", docs_url=None, redoc_url=None)
@@ -50,6 +50,8 @@ app.include_router(hxapi.router)
 app.include_router(dashboard.router)
 ti.init()
 app.include_router(tiapi.router)
+iris.init()
+app.include_router(irisapi.router)
 app.include_router(usersapi.router)
 
 STATE_ORDER = ["not_uploaded", "missing_in_zip", "partial", "sparse", "empty", "complete"]
@@ -361,7 +363,8 @@ class InvPatch(BaseModel):
 
 @app.get("/api/investigations")
 def investigations():
-    return store.list_investigations()
+    sent = iris.links()
+    return [{**i, "iris": sent.get(i["id"])} for i in store.list_investigations()]
 
 
 @app.patch("/api/cases/{cid}")
@@ -397,6 +400,7 @@ def delete_investigation(iid: str):
     for c in inv["cases"]:
         store.delete_case(c["id"])
     store.delete_investigation(iid)
+    iris.forget(iid)
     return {"ok": True}
 
 

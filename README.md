@@ -292,6 +292,36 @@ when one service did not answer. VT colours: 15+ red, 5+ amber. AbuseIPDB: 75+ r
 - If a service refuses a key or says "too many requests", that service pauses and the job says why.
 - The parsing worker stays offline (`network_mode: none`).
 
+## DFIR-IRIS
+
+**Send to IRIS** on an investigation puts its results into a [DFIR-IRIS](https://dfir-iris.org) case, new or existing.
+Works with IRIS 2.4 (tested with 2.4.29); IRIS 3 has other endpoints and is refused.
+
+| Sungur | IRIS |
+|---|---|
+| Investigation | Case: name, customer, case template (its tasks and notes stay as they are), ticket number |
+| Host | Asset with OS, IP and domain. Type and compromise status are chosen in the preview |
+| Evidence file | Evidence entry: name, size, SHA-256, collection time. Never the file itself |
+| Notes, finding counts, items marked suspicious or confirmed | One note per host and a summary, in a folder "Sungur" |
+
+- The preview shows every item and the full text of the notes. Nothing leaves Sungur before **Send to IRIS** is clicked,
+  and raw findings are never sent: mark an item to include it.
+- **Update IRIS** sends what is new or changed. Nothing is created twice, also after an interrupted send. A note that
+  someone edited or deleted in IRIS is left alone, and Sungur never deletes anything there.
+- Text from evidence is always inside code blocks, so HTML, links or images in a command line stay plain text.
+  A space is added inside `<pre>` and `<code>` tags, because the Markdown renderer of IRIS would act on them.
+
+Setup, once:
+
+1. In IRIS, create a service account in a group with only `standard_user` and `customers_read`. Assign it the customers
+   Sungur may use, and full access to existing cases it should add to.
+2. In Sungur, Administration > Settings > DFIR-IRIS (admin): address, **Fetch certificate**, compare the fingerprint,
+   pin it, API key, **Save**, **Test connection**. The key is stored encrypted and never shown again.
+3. Allow `web` and `hxsync` to reach the IRIS server over HTTPS. IRIS does not need to reach Sungur.
+
+A new case can be opened by its creator, users assigned to that customer, and groups with auto-follow. If colleagues do not
+see it, check those in IRIS. Sending needs the analyst role; every send and settings change is in the audit log.
+
 ## SOC dashboard and TV mode
 
 **Operations → Dashboard** (`#/dashboard`) sums up every tenant on one page. Pick the period (7, 14, 30 or 90 days)
@@ -441,8 +471,10 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/`, tick it and click **Imp
 | `app/hxstore.py` | HX tenants, encrypted credentials, cached hosts and alerts, jobs, sweeps, containment requests, audit log |
 | `app/hxapi.py` | `/api/hx` routes and role checks |
 | `app/hxsync.py` | HX poller (`hxsync` service) |
+| `app/irisclient.py`, `app/iris.py`, `app/irisapi.py` | DFIR-IRIS: every call to it, what is sent and the send job (runs in `hxsync`), API |
 | `app/ti.py`, `app/tiapi.py`, `app/tisync.py`, `app/tihash.py` | Threat intel lookups, API, bulk worker (`tisync` service), case hashes and their findings |
 | `app/static/evidence.js` | Upload queue, inbox, moving collections |
+| `app/static/iris.js` | Send to IRIS page and its settings card |
 | `app/static/toolbox.js`, `app/static/ti.js` | Investigator Toolbox; threat intel UI |
 | `app/dashboard.py` | `/api/dashboard`: the dashboard and TV mode summary (read-only, from app.db) |
 | `app/pipeline/` | intake, extract, plaso_stage, mft_stage, usn_stage, gaps, velo_results, registry, connections, detect; `kape_source`, `evtx_source`, `mans_source` adapt the other input formats |
@@ -453,7 +485,7 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/`, tick it and click **Imp
 
 ## Development
 
-Tests: `python -m unittest tests.test_ti tests.test_tihash tests.test_security tests.test_tls tests.test_users tests.test_mfa tests.test_evidence` (needs `requirements.txt`) and `node --test tests/toolbox.test.js`.
+Tests: `python -m unittest tests.test_ti tests.test_tihash tests.test_security tests.test_tls tests.test_users tests.test_mfa tests.test_evidence tests.test_iris` (needs `requirements.txt`) and `node --test tests/toolbox.test.js`.
 CI runs both, plus `ruff check --select F`, on every pull request; the Security workflow adds Trivy and pip-audit.
 The Image scan workflow builds the Docker image and runs Trivy on it weekly and when the Dockerfile or `requirements.txt` changes.
 
