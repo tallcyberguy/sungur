@@ -87,55 +87,97 @@ function iocRowSection(cid, node, row) {
   return box;
 }
 
+/** IOCs in the left menu: all investigations. With iid: the list of one, as opened from its card. */
 async function iocPage(iid) {
   view = { name: "iocs" };
   setPoll(null);
   tabs(null, null, false);
-  crumbs(h("span", {}, "›"), h("a", { href: "#/", class: "muted" }, "Cases"), h("span", {}, "›"), h("b", {}, "IOCs"));
+  crumbs(h("span", {}, "›"), iid ? h("a", { href: "#/iocs", class: "muted" }, "IOCs") : h("b", {}, "IOCs"));
+  await iocView(iid);
+}
+
+const IOC_SHOWN = 200, IOC_NO_HOST = "\n";  // no host has this name
+const iocAll = {};  // filters of the page with all IOCs: still set when you come back from a row
+
+/** The list itself: on its own page, and as a tab of a case. Without iid: all investigations. */
+async function iocView(iid) {
+  const mine = view, edit = can("analyst"), f = iid ? {} : iocAll;
   const msg = h("div"), box = h("div", {}, h("div", { class: "muted" }, h("span", { class: "spin" }), " Reading the marked items…"));
   main(h("div", { class: "page" }, h("h2", {}, "IOCs"), msg, box));
-  const irisOn = can("analyst") && (await api("/api/iris/settings").catch(() => ({}))).configured;
-  const edit = can("analyst");
+  const irisOn = iid && edit && (await api("/api/iris/settings").catch(() => ({}))).configured;
+  const bar = h("div", { class: "frow", style: "gap:8px;flex-wrap:wrap;margin-bottom:10px" }), on = h("div"), off = h("div"), count = h("span", { class: "muted" });
+  let d, limit = IOC_SHOWN;
 
-  async function draw() {
-    const d = await api(`/api/iocs/${iid}`);
-    if (view.name !== "iocs") return;
-    const change = (e, f) => async () => {
-      try { await jsend(`/api/iocs/${iid}`, { iocs: [{ value: e.value, type: e.type }], ...f() }); msg.replaceChildren(); await draw(); } catch (x) { err(msg, x); }
+  const row = (e) => {
+    const url = `/api/iocs/${e.investigation}`;
+    const change = (g) => async () => {
+      try { await jsend(url, { iocs: [{ value: e.value, type: e.type }], ...g() }); msg.replaceChildren(); await load(); } catch (x) { err(msg, x); }
     };
-    const row = (e) => {
-      const card = h("tr", { hidden: true }, h("td", { colspan: 5 }));
-      const v = edit ? iocSelect(Object.entries(IOC_VERDICT).filter(([k]) => k || !e.verdict), e.verdict, "Verdict") : h("span", {}, IOC_VERDICT[e.verdict]);
-      v.onchange = change(e, () => ({ verdict: v.value }));
-      const t = edit ? iocTlp(d.tlps, e.tlp) : h("span", {}, `TLP:${e.tlp}`);
-      t.onchange = change(e, () => ({ tlp: t.value, verdict: e.verdict || null }));
-      const n = edit ? h("input", { type: "text", maxlength: 2000, value: e.note, placeholder: "note", style: "width:100%;min-width:120px" }) : h("span", {}, e.note);
-      n.onchange = change(e, () => ({ note: n.value, verdict: e.verdict || null }));
-      const lookup = ["ip", "md5", "sha1", "sha256"].includes(e.type);
-      return [h("tr", {},
-        h("td", { style: "min-width:220px" }, h("div", { class: "mono", style: "overflow-wrap:anywhere" }, e.value), h("span", { class: "muted small" }, e.type), " ",
-          h("button", { class: "ghost small", title: "Copy, defanged", onclick: () => navigator.clipboard && navigator.clipboard.writeText(["ip", "domain", "url", "email"].includes(e.type) ? TB.defang(e.value) : e.value) }, "Copy"),
-          e.warning ? h("div", { class: "small", style: "color:var(--warn)" }, `${e.warning}: not sent to IRIS unless you tick it`) : null),
-        h("td", {}, h("div", { style: "margin-bottom:4px" }, v), t),
-        h("td", { class: "small" }, h("div", {}, e.hosts.join(", ") || h("span", { class: "muted" }, "added by hand")),
-          e.source.slice(0, 5).map((s) => h("div", { class: "muted" }, s.open ? h("a", { href: `#/case/${s.case}/evidence/${encodeURIComponent(s.node)}`, onclick: (ev) => { ev.preventDefault(); openRow(s.case, s.node, s.row, s.label); } }, `${s.label}, row ${s.row}`) : `${s.label}, row ${s.row}`)),
-          e.source.length > 5 ? h("div", { class: "muted" }, `and ${e.source.length - 5} more rows`) : null),
-        h("td", {}, n),
-        h("td", {}, lookup ? h("button", { class: "ghost small", title: "Threat intel, and where else Sungur has seen it", onclick: () => { card.hidden = !card.hidden; if (!card.hidden && !card.firstChild.firstChild) tiCard(e.value, "", (() => { const b = h("div", { class: "ticard" }); card.firstChild.append(b); return b; })()); } }, e.ti ? tiCell(e.ti) : "Threat intel") : null,
-          edit && e.id ? h("button", { class: "ghost danger small", title: e.found ? "Back to what was found: it stays on the list, because a marked item has it" : "Remove from the list", onclick: async () => {
-            try { await api(`/api/iocs/${iid}/${e.id}`, { method: "DELETE" }); await draw(); } catch (x) { err(msg, x); }
-          } }, e.found ? "Reset" : "Remove") : null)), card];
-    };
-    const table = (list) => h("div", { style: "overflow-x:auto" }, h("table", { class: "t" }, h("tr", {}, ["Value", "Verdict and TLP", "Seen in", "Note", ""].map((x) => h("th", {}, x))), list.map(row)));
-    const on = d.iocs.filter((e) => e.verdict !== "benign"), off = d.iocs.filter((e) => e.verdict === "benign");
-    const wasOpen = !!box.querySelector("details[open]");
-    box.replaceChildren(h("div", { class: "card", style: "margin-bottom:14px" },
-      h("div", { class: "frow", style: "margin-bottom:8px;gap:8px;flex-wrap:wrap" }, h("b", {}, d.name), h("span", { class: "muted" }, `${on.length} IOC${on.length === 1 ? "" : "s"}`), h("div", { class: "spacer" }),
-        irisOn ? h("a", { class: "btn ghost", href: `#/iris/${iid}` }, d.iris ? "Update IRIS" : "Send to IRIS") : null,
-        edit ? h("button", { class: "primary", onclick: () => iocDialog(iid, "", null, (r) => { iocSaid(r); draw(); }) }, "Add IOCs") : null),
-      h("p", { class: "muted" }, "File hashes, public IPs and domains in items marked suspicious or confirmed are listed by themselves. Set those that are harmless to \"not an IOC\". You can also add one from the panel of an evidence row, from selected text there, or from the Toolbox."),
-      on.length ? table(on) : h("div", { class: "muted" }, "No IOCs yet.")),
-    off.length ? h("details", { class: "card", open: wasOpen }, h("summary", { style: "cursor:pointer" }, `Not an IOC (${off.length}): kept out of IRIS`), table(off)) : "");
+    const card = h("tr", { hidden: true }, h("td", { colspan: iid ? 5 : 6 }));
+    const v = edit ? iocSelect(Object.entries(IOC_VERDICT).filter(([k]) => k || !e.verdict), e.verdict, "Verdict") : h("span", {}, IOC_VERDICT[e.verdict]);
+    v.onchange = change(() => ({ verdict: v.value }));
+    const t = edit ? iocTlp(d.tlps, e.tlp) : h("span", {}, `TLP:${e.tlp}`);
+    t.onchange = change(() => ({ tlp: t.value, verdict: e.verdict || null }));
+    const n = edit ? h("input", { type: "text", maxlength: 2000, value: e.note, placeholder: "note", style: "width:100%;min-width:100px" }) : h("span", {}, e.note);
+    n.onchange = change(() => ({ note: n.value, verdict: e.verdict || null }));
+    const lookup = ["ip", "md5", "sha1", "sha256"].includes(e.type);
+    return [h("tr", {},
+      h("td", { style: iid ? "min-width:220px" : "min-width:180px" }, h("div", { class: "mono", style: "overflow-wrap:anywhere" }, e.value), h("span", { class: "muted small" }, e.type), " ",
+        h("button", { class: "ghost small", title: "Copy, defanged", onclick: () => navigator.clipboard && navigator.clipboard.writeText(["ip", "domain", "url", "email"].includes(e.type) ? TB.defang(e.value) : e.value) }, "Copy"),
+        e.warning ? h("div", { class: "small", style: "color:var(--warn)" }, `${e.warning}: not sent to IRIS unless you tick it`) : null),
+      iid ? null : h("td", { style: "min-width:90px" }, h("a", { href: `#/iocs/${e.investigation}`, title: "The IOC list of this case" }, e.case)),
+      h("td", {}, h("div", { style: "margin-bottom:4px" }, v), t),
+      h("td", { class: "small", style: "min-width:120px" }, h("div", {}, e.hosts.join(", ") || h("span", { class: "muted" }, "added by hand")),
+        e.source.slice(0, 5).map((s) => h("div", { class: "muted" }, s.open ? h("a", { href: `#/case/${s.case}/evidence/${encodeURIComponent(s.node)}`, onclick: (ev) => { ev.preventDefault(); openRow(s.case, s.node, s.row, s.label); } }, `${s.label}, row ${s.row}`) : `${s.label}, row ${s.row}`)),
+        e.source.length > 5 ? h("div", { class: "muted" }, `and ${e.source.length - 5} more rows`) : null),
+      h("td", {}, n),
+      h("td", {}, lookup ? h("button", { class: "ghost small", title: "Threat intel, and where else Sungur has seen it", onclick: () => { card.hidden = !card.hidden; if (!card.hidden && !card.firstChild.firstChild) tiCard(e.value, "", (() => { const b = h("div", { class: "ticard" }); card.firstChild.append(b); return b; })()); } }, e.ti ? tiCell(e.ti) : "Threat intel") : null,
+        edit && e.id ? h("button", { class: "ghost danger small", title: e.found ? "Back to what was found: it stays on the list, because a marked item has it" : "Remove from the list", onclick: async () => {
+          try { await api(`${url}/${e.id}`, { method: "DELETE" }); await load(); } catch (x) { err(msg, x); }
+        } }, e.found ? "Reset" : "Remove") : null)), card];
+  };
+  const table = (list) => h("div", { style: "overflow-x:auto" }, h("table", { class: "t" },
+    h("tr", {}, ["Value", ...(iid ? [] : ["Case"]), "Verdict and TLP", "Seen in", "Note", ""].map((x) => h("th", {}, x))), list.slice(0, limit).map(row)),
+  list.length > limit ? h("button", { onclick: () => { limit += IOC_SHOWN; rows(); } }, `Show more (${(list.length - limit).toLocaleString("en-US")} left)`) : null);
+
+  const filters = { case: (e) => [[e.investigation, e.case]], host: (e) => (e.hosts.length ? e.hosts.map((x) => [x, x]) : [[IOC_NO_HOST, "no host (added by hand)"]]),
+    type: (e) => [[e.type, e.type]], verdict: (e) => (e.verdict === "benign" ? [] : [[e.verdict || "marked", IOC_VERDICT[e.verdict]]]) };
+  function rows() {
+    const q = (f.q || "").trim().toLowerCase(), raw = TB.refang(q);  // a defanged value finds the real one
+    const hits = d.iocs.filter((e) => Object.entries(filters).every(([k, of]) => !f[k] || of(e).some(([x]) => x === f[k]))
+      && (!q || [e.value, e.note, e.case, ...e.hosts].some((x) => { const s = x.toLowerCase(); return s.includes(q) || s.includes(raw); })));
+    const good = hits.filter((e) => e.verdict !== "benign"), bad = hits.filter((e) => e.verdict === "benign");
+    const all = d.iocs.filter((e) => e.verdict !== "benign").length, wasOpen = !!off.querySelector("details[open]");
+    count.textContent = `${good.length === all ? "" : `${good.length} of `}${all} IOC${all === 1 ? "" : "s"}`;
+    on.replaceChildren(good.length ? table(good) : h("div", { class: "muted" }, all ? "No IOC matches the filters." : "No IOCs yet."));
+    off.replaceChildren(bad.length ? h("details", { class: "card", open: wasOpen }, h("summary", { style: "cursor:pointer" }, `Not an IOC (${bad.length}): kept out of IRIS`), table(bad)) : "");
   }
-  try { await draw(); } catch (e) { box.replaceChildren(); err(msg, e); }
+  function selects() {
+    const pick = (k, all) => {
+      const o = new Map(d.iocs.flatMap(filters[k]));
+      if (!o.has(f[k])) f[k] = "";  // gone since
+      return o.size > 1 || !iid ? iocSelect([["", all], ...[...o].sort((a, b) => a[1].localeCompare(b[1]))], f[k], all, (ev) => { f[k] = ev.target.value; limit = IOC_SHOWN; rows(); }) : null;
+    };
+    bar.replaceChildren(...(d.iocs.length > 1 ? [search, iid ? null : pick("case", "All cases"), pick("host", "All hosts"), pick("type", "All types"), pick("verdict", "All verdicts")] : []).filter(Boolean));
+  }
+  const search = h("input", { type: "text", placeholder: "Search value, host or note…", "aria-label": "Search", style: "flex:1;min-width:180px", value: f.q || "", oninput: (ev) => { f.q = ev.target.value; limit = IOC_SHOWN; rows(); } });
+
+  async function load() {
+    const n = await api(iid ? `/api/iocs/${iid}` : "/api/iocs");
+    if (view !== mine) return;
+    d = n;
+    if (d.failed && d.failed.length) flash(msg, `Could not read: ${d.failed.join(", ")}. Try again in a moment, or parse these cases again.`, "warn");
+    selects();
+    rows();
+    return true;
+  }
+  try {
+    if (!(await load())) return;
+    box.replaceChildren(h("div", { class: "card", style: "margin-bottom:14px" },
+      h("div", { class: "frow", style: "margin-bottom:8px;gap:8px;flex-wrap:wrap" }, h("b", {}, iid ? d.name : "All cases"), count, h("div", { class: "spacer" }),
+        irisOn ? h("a", { class: "btn ghost", href: `#/iris/${iid}` }, d.iris ? "Update IRIS" : "Send to IRIS") : null,
+        edit ? h("button", { class: "primary", onclick: () => iocDialog(iid || "", "", null, (r) => { iocSaid(r); load().catch((x) => err(msg, x)); }) }, "Add IOCs") : null),
+      h("p", { class: "muted" }, "File hashes, public IPs and domains in items marked suspicious or confirmed are listed by themselves. Set those that are harmless to \"not an IOC\". You can also add one from the panel of an evidence row, from selected text there, or from the Toolbox."),
+      bar, on), off);
+  } catch (e) { box.replaceChildren(); err(msg, e); }
 }

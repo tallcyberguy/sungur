@@ -292,10 +292,10 @@ def _ioc_note(iocs):
     return "\n".join(lines)
 
 
-def build(iid):
+def build(iid, inv=None):
     """Everything this investigation would send: [{key, kind, title, body, hash}], and the hosts left out."""
     from . import main  # marks and case facts live there
-    inv = next((i for i in store.list_investigations() if i["id"] == iid), None)
+    inv = inv or next((i for i in store.list_investigations() if i["id"] == iid), None)
     if not inv:
         raise KeyError(iid)
     groups, pending = {}, []

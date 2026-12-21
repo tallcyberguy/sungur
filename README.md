@@ -294,8 +294,9 @@ when one service did not answer. VT colours: 15+ red, 5+ amber. AbuseIPDB: 75+ r
 
 ## IOC list
 
-**IOCs** on an investigation opens its list: one for all hosts, with verdict, TLP, note, hosts and the rows each value
-comes from.
+Each investigation has one list for all its hosts, with verdict, TLP, note, hosts and the rows each value comes from.
+Open it with the **IOCs** tab inside a case or **IOCs** on the investigation. **IOCs** in the left menu shows the lists of
+all investigations together, with a search and filters for case, host, type and verdict.
 
 - **Found by itself:** file hashes, public IPs and domains in rows marked suspicious or confirmed. The list follows the
   marks. Set a harmless one to **not an IOC**: it stays out, also when it is found again.

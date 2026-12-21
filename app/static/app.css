@@ -40,9 +40,9 @@ input:focus { border-color: var(--accent); }
 .logo { display: block; }
 .crumbs { display: flex; gap: 8px; align-items: center; color: var(--muted); }
 .crumbs b { color: var(--text); font-weight: 600; }
-.tabs { display: flex; gap: 2px; padding: 0 12px; background: var(--panel);
+.tabs { display: flex; gap: 2px; overflow-x: auto; overflow-y: hidden; padding: 0 12px; background: var(--panel);
   border-bottom: 1px solid var(--line); flex: none; }
-.tabs a { padding: 9px 14px; color: var(--muted); border-bottom: 2px solid transparent; }
+.tabs a { white-space: nowrap; padding: 9px 13px; color: var(--muted); border-bottom: 2px solid transparent; }
 .tabs a:hover { color: var(--text); }
 .tabs a.active { color: var(--text); border-bottom-color: var(--accent); }
 main { flex: 1; min-height: 0; overflow: auto; }

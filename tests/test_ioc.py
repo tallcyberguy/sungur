@@ -2,6 +2,7 @@
 python -m unittest tests.test_ioc"""
 import json
 import unittest
+from unittest import mock
 
 from fastapi import HTTPException
 
@@ -165,6 +166,39 @@ class Lists(test_iris.Base):
         self.assertEqual(len(self.iris.db[2]["iocs"]), 1)  # never deleted there
         iris.set_link(store.new_investigation("Second", "b.zip"), iris_case=2, name="x", customer="y")
         self.assertEqual(self.preview()["off_list"], [])  # it may belong to the other one
+
+    def test_all_investigations(self):
+        def values(): return {(e["value"], e["case"], tuple(e["hosts"])) for e in iocapi.everywhere()["iocs"]}
+        other = store.new_investigation("Other", "b.zip")
+        b = self.case("PC-9", "9" * 64, "pc-9", iid=other)
+        iocapi.save(other, iocapi.SaveReq(iocs=[iocapi.Entry(value="evil.exe")]), req())
+        self.mark(self.a, ("confirmed", "Download", "", "ping 8.8.4.4"))
+        self.assertEqual(values(), {("8.8.4.4", "Case one", ("PC-1",)), ("evil.exe", "Other", ())})
+        # kept lists follow every change: marks, stored IOCs, host names, names, removals
+        with mock.patch.object(iris, "build", side_effect=AssertionError("read again")):
+            self.assertEqual(len(values()), 2)
+        store.close_case_db(b)  # the test writes rows into it
+        self.mark(b, ("suspicious", "x", "", "run evil.exe from 9.9.9.9"))
+        self.assertIn(("evil.exe", "Other", ("PC-9",)), values())
+        self.assertIn(("9.9.9.9", "Other", ("PC-9",)), values())
+        self.add("8.8.4.4", verdict="benign")
+        self.assertIn("benign", [e["verdict"] for e in iocapi.everywhere()["iocs"]])
+        self.mark(self.a, ("benign", "Download", "", "ping 8.8.4.4"))
+        self.assertIn(("8.8.4.4", "Case one", ()), values())
+        store.update_investigation(other, name="Renamed")
+        store.update_case(b, host="PC-10")
+        self.assertIn(("evil.exe", "Renamed", ("PC-10",)), values())
+        iocapi.remove(self.iid, self.list()["8.8.4.4"]["id"], req())
+        self.assertEqual({v[1] for v in values()}, {"Renamed"})
+
+    def test_an_unreadable_case_does_not_hide_the_others(self):
+        self.add("evil.exe")
+        other = store.new_investigation("Broken", "b.zip")
+        b = self.case("PC-9", "9" * 64, "pc-9", iid=other)
+        store.close_case_db(b)
+        (store.case_dir(b) / "case.duckdb").write_bytes(b"not a database" * 1000)
+        got = iocapi.everywhere()
+        self.assertEqual(([e["value"] for e in got["iocs"]], got["failed"]), (["evil.exe"], ["Broken"]))
 
     def test_urls_keep_their_case(self):
         self.add("https://evil.example/A", "https://evil.example/a")
