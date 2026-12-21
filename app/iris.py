@@ -195,11 +195,11 @@ def _own_time(node, row):
     return row.get("Event Time") or row.get("Timestamp") or (row.get("Creation Time") if node.startswith("evtx_") else None)
 
 
-def _marks(cur, c):
+def _marks(cur, c, save=True):
     """The case's suspicious and confirmed marks, each with its evidence row and the ATT&CK text of its best finding."""
     from . import main
     out = []
-    for m in main.case_marks(c["id"], cur).values():
+    for m in main.case_marks(c["id"], cur, save).values():
         if m.get("verdict") not in COLORS or m.get("lost"):
             continue
         row, mitre = {}, ""
@@ -292,8 +292,9 @@ def _ioc_note(iocs):
     return "\n".join(lines)
 
 
-def build(iid, inv=None):
-    """Everything this investigation would send: [{key, kind, title, body, hash}], and the hosts left out."""
+def build(iid, inv=None, save=True):
+    """Everything this investigation would send: [{key, kind, title, body, hash}], and the hosts left out.
+    save=False: leave the files with the marks as they are, because another process may be writing them."""
     from . import main  # marks and case facts live there
     inv = inv or next((i for i in store.list_investigations() if i["id"] == iid), None)
     if not inv:
@@ -306,6 +307,7 @@ def build(iid, inv=None):
             groups.setdefault(c["host_id"] or c["id"], []).append(c)
     items, files, names, overview, found, domains, have = [], {}, set(), [], {}, set(), ioc.stored(iid)
     inv["hosts"] = list(groups)
+    case_hosts, stamps = {}, {}
     for hid, cases in groups.items():
         cases.sort(key=lambda c: (utc((c["facts"] or {}).get("collected")) or "", c["created"]))
         base = name = flat(cases[-1]["host"] or cases[-1]["name"])[:200]
@@ -319,7 +321,8 @@ def build(iid, inv=None):
             cur = store.case_db(c["id"])
             if cur is not None:
                 infos.insert(0, main.info(cur).get("host") or {})
-                marks += _marks(cur, c)
+                marks += _marks(cur, c, save)
+                case_hosts[c["id"]], stamps[c["id"]] = name, main.db_stamp(c["id"])
             at = utc((c["facts"] or {}).get("collected"))
             src = SOURCES.get(c["source_format"], c["source_format"] or "Evidence")
             levels = (c["summary"] or {}).get("levels") or {}
@@ -355,6 +358,7 @@ def build(iid, inv=None):
         overview.append(f"- {code(name)}: {len(cases)} collection{'s' * (len(cases) > 1)}, "
                         f"{len(marks)} marked item{'s' * (len(marks) != 1)}")
     inv["iocs"] = list(ioc.merge(have, found, domains).values())
+    inv["searching"] = ioc.add_seen(inv["iocs"], case_hosts, stamps)
     iocs = [e for e in inv["iocs"] if e["verdict"] != "benign"]
     items += _ioc_items(iocs)
     for key, f in files.items():

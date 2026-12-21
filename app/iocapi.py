@@ -1,9 +1,8 @@
 """/api/iocs: the IOC list of an investigation. See ioc.py. Roles: viewer reads; analyst adds, changes and removes."""
-import duckdb
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
-from . import hxstore, ioc, iris, store, ti
+from . import hxstore, ioc, iocseen, iris, store, ti
 from .hxapi import need
 
 router = APIRouter(prefix="/api/iocs")
@@ -17,7 +16,7 @@ def built(iid):
 
 
 def shown(inv):
-    """The entries as the pages need them, with their investigation. Copies: the originals may be kept in _lists."""
+    """The entries as the pages need them, with their investigation. Copies: the originals may be kept in iocseen._lists."""
     from . import main
     cached = ti.cached_many([e["value"] for e in inv["iocs"] if e["type"] in ("ip", "md5", "sha1", "sha256")])
     return [{**e, "investigation": inv["id"], "case": inv["name"],
@@ -27,44 +26,18 @@ def shown(inv):
             for e in inv["iocs"]]
 
 
-_lists: dict = {}  # investigation id: (state, entries); reading every marked row again for each page view would be slow
-
-
-def _state(inv, saved):
-    """Changes whenever the investigation's list can change: its hosts, evidence, marks or stored IOCs."""
-    from . import main
-    def marks(cid):
-        p = store.case_dir(cid) / "analyst.json"
-        return p.stat().st_mtime_ns if p.exists() else 0
-    return saved, [(c["id"], c["status"], c["host"], c["name"], c["host_id"], main.db_stamp(c["id"]), marks(c["id"])) for c in inv["cases"]]
-
-
 @router.get("")
 def everywhere():
     """The IOCs of all investigations, newest investigation first."""
-    global _lists
-    with store.db() as c:
-        saved = {r["investigation"]: tuple(r) for r in c.execute("SELECT investigation, count(*), max(id), max(updated) FROM iocs GROUP BY investigation")}
-    out, failed, lists = [], [], {}
-    for inv in store.list_investigations():
-        state = _state(inv, saved.get(inv["id"]))
-        hit = _lists.get(inv["id"])
-        if not hit or hit[0] != state:
-            try:
-                hit = (state, iris.build(inv["id"], inv)[0]["iocs"])
-            except duckdb.Error:  # one unreadable case must not hide the others
-                failed.append(inv["name"])
-                continue
-        lists[inv["id"]] = hit
-        out += shown({"id": inv["id"], "name": inv["name"], "iocs": hit[1]})
-    _lists = lists
-    return {"iocs": out, "failed": failed, "types": ioc.TYPES, "tlps": ioc.TLPS}
+    lists, failed = iocseen.lists()
+    return {"iocs": [e for inv, _, entries, _ in lists for e in shown({"id": inv["id"], "name": inv["name"], "iocs": entries})],
+            "searching": sum(n for *_, n in lists), "failed": failed, "types": ioc.TYPES, "tlps": ioc.TLPS}
 
 
 @router.get("/{iid}")
 def listing(iid: str):
     inv = built(iid)
-    return {"name": inv["name"], "iocs": shown(inv), "types": ioc.TYPES, "tlps": ioc.TLPS, "iris": iris.links().get(iid)}
+    return {"name": inv["name"], "iocs": shown(inv), "searching": inv["searching"], "types": ioc.TYPES, "tlps": ioc.TLPS, "iris": iris.links().get(iid)}
 
 
 @router.get("/row/{cid}/{node}/{row_id}")

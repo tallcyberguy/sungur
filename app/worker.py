@@ -1,5 +1,8 @@
-"""Worker: picks queued cases from app.db and runs the pipeline. Runs with no network."""
+"""Worker: picks queued cases from app.db and runs the pipeline. Runs with no network.
+Starts app.iocseen next to it, so that a long parse does not hold up the IOC search."""
 import logging
+import subprocess
+import sys
 import time
 import traceback
 
@@ -14,7 +17,10 @@ def main():
     store.init()
     store.requeue_stale()
     log.info("worker ready")
+    iocs, started = None, 0
     while True:
+        if (iocs is None or iocs.poll() is not None) and time.time() - started > 60:  # searches collections for the IOCs on the lists
+            iocs, started = subprocess.Popen([sys.executable, "-m", "app.iocseen"]), time.time()
         cid = store.claim_next()
         if not cid:
             time.sleep(2)
