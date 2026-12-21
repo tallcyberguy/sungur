@@ -7,14 +7,17 @@ Every tick (20 s) it does what is due:
 - every 30 s: state and results of running sweeps.
 Errors are stored on the tenant (last_error) and shown on the HX overview; one failing controller never
 stops the others.
+
+A second thread sends investigations to DFIR-IRIS (iris.py), so a slow controller does not hold those up.
 """
 import json
 import logging
 import signal
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from . import hxclient, hxstore, store
+from . import hxclient, hxstore, iris, store
 from .hxclient import HXError
 
 log = logging.getLogger("sungur.hxsync")
@@ -151,8 +154,10 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     store.init()
     hxstore.init()
+    iris.init()
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
+    threading.Thread(target=iris.run_forever, args=(lambda: running,), daemon=True).start()
     log.info("HX connector started")
     with ThreadPoolExecutor(max_workers=6) as pool:
         while running:

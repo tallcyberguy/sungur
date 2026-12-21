@@ -81,6 +81,8 @@ async function route() {
       await hxRoute(parts.slice(1));
     } else if (parts[0] === "settings") {
       await settingsPage();
+    } else if (parts[0] === "iris" && parts[1]) {
+      await irisPage(parts[1]);
     } else if (parts[0] === "users") {
       await usersPage();
     } else {
@@ -102,6 +104,7 @@ async function home() {
   crumbs();
   const list = h("div");
   let invs = [];
+  const irisOn = (await api("/api/iris/settings").catch(() => ({}))).configured;
   const panel = evidencePanel((item) => {
     if (view.name !== "home") return;
     const r = item.result;  // one file, one host, new investigation: straight to its progress, as there is nothing to compare
@@ -133,6 +136,8 @@ async function home() {
         h("span", { class: "muted" }, `${plural(groups.length, "host")}${inv.cases.length > groups.length ? ` · ${plural(inv.cases.length, "collection")}` : ""} · ${done} done · ${when(inv.created)}`),
         h("div", { class: "spacer" }),
         can("analyst") ? h("button", { class: "ghost", title: "Add files to this investigation", onclick: () => panel.target(inv.id) }, "Add evidence") : null,
+        inv.iris ? h("a", { class: "pill info", href: inv.iris.url, target: "_blank", rel: "noopener noreferrer", title: `${inv.iris.name} · ${inv.iris.customer}` }, `IRIS #${inv.iris.id} ↗`) : null,
+        irisOn && can("analyst") ? h("a", { class: "btn ghost", href: `#/iris/${inv.id}`, title: "Preview, then send hosts, evidence entries and notes to a DFIR-IRIS case" }, inv.iris ? "Update IRIS" : "Send to IRIS") : null,
         statusSel,
         h("button", { class: "ghost", title: "Notes", onclick: () => { notes.hidden = !notes.hidden; if (!notes.hidden) notes.focus(); } }, "Notes"),
         h("button", { class: "ghost", title: "Rename", onclick: async () => {

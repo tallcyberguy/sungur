@@ -29,7 +29,8 @@ services:
     restart: unless-stopped
   hxsync:
     # Trellix HX connector: polls each tenant's controller (alerts, hosts, jobs, sweeps, containment).
-    # Needs egress to the controllers on 3000/tcp only; restrict that on the host firewall.
+    # Also sends investigations to DFIR-IRIS when that is set up.
+    # Needs egress to the controllers on 3000/tcp and to the IRIS server over HTTPS; restrict that on the host firewall.
     build: .
     image: sungur:dev
     command: python -m app.hxsync
