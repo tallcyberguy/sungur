@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import auth, chronicle as chron, dashboard, hxapi, hxstore, iris, irisapi, mfa, store, ti, tiapi, tihash, usersapi
+from . import auth, chronicle as chron, dashboard, hxapi, hxstore, ioc, iocapi, iris, irisapi, mfa, store, ti, tiapi, tihash, usersapi
 
 STATIC = Path(__file__).parent / "static"
 app = FastAPI(title="Sungur", docs_url=None, redoc_url=None)
@@ -52,6 +52,8 @@ ti.init()
 app.include_router(tiapi.router)
 iris.init()
 app.include_router(irisapi.router)
+ioc.init()
+app.include_router(iocapi.router)
 app.include_router(usersapi.router)
 
 STATE_ORDER = ["not_uploaded", "missing_in_zip", "partial", "sparse", "empty", "complete"]
@@ -401,6 +403,7 @@ def delete_investigation(iid: str):
         store.delete_case(c["id"])
     store.delete_investigation(iid)
     iris.forget(iid)
+    ioc.forget(iid)
     return {"ok": True}
 
 

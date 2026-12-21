@@ -2,8 +2,8 @@
 
 One Sungur investigation belongs to one IRIS case. What goes there:
 - each host as an asset, each evidence file as an evidence entry (name, size, SHA-256: never the file),
-- each item an analyst marked suspicious or confirmed as a timeline event, and the file hashes, public IPs and domains
-  in it as IOCs. No other findings: only how many there are,
+- each item an analyst marked suspicious or confirmed as a timeline event. No other findings: only how many there are,
+- the IOC list of the investigation (ioc.py), except what an analyst set to "not an IOC",
 - one note per host and one summary, in a "Sungur" folder. Marked items without a time are listed there, because an
   IRIS event needs one.
 
@@ -27,7 +27,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 
-from . import chronicle, hxstore, store, ti
+from . import chronicle, hxstore, ioc, store, ti
 from .irisclient import Client, IrisError
 
 log = logging.getLogger("sungur.iris")
@@ -44,9 +44,9 @@ CREATE TABLE IF NOT EXISTS iris_jobs(id TEXT PRIMARY KEY, investigation TEXT, st
 """
 FOLDER = "Sungur"
 MAX_MARKS = 200            # listed per host note; the note says how many more there are
+MAX_NOTE_ROW = 2000        # characters of an evidence row in a host note
 MAX_RAW = 20000            # characters of the evidence row in an event
 KINDS = ("asset", "evidence", "ioc", "event", "note")  # also the order of sending: an event links to assets and IOCs
-TLPS = ("red", "amber+strict", "amber", "green", "clear")
 IP_TYPES = ("ip-any", "ip-dst", "ip-src")
 COLORS = {"confirmed": "#F2596199", "suspicious": "#FFAD4699"}  # two of the few colours IRIS accepts
 CATEGORIES = {lane: "Unspecified" if lane in ("prep", "other") else label.title().replace(" And ", " and ")
@@ -187,75 +187,7 @@ def _host_facts(infos):
     return {"os": flat(first("release")), "ip": first("ip_address", _ip), "domain": flat(domain)}
 
 
-# ---------------- marked items: events and IOCs ----------------
-
-_IP4 = re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w]|\.\d)")
-_LABELLED = re.compile(r"(?i)\b(?:md5|sha-?1|sha-?256)\s*[=:]\s*([0-9a-f]{32,64})\b")  # Sysmon: "SHA256=...,IMPHASH=..."
-_URL_HOST = re.compile(r"(?i)\b[a-z][a-z0-9+.-]{1,15}://(?:[^\s/@\"'<>]*@)?([a-z0-9_.-]+)")
-_DOMAIN = re.compile(r"(?i)^(?=.{4,253}$)(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,24}|xn--[a-z0-9-]{2,59})$")
-_INTERNAL = (".local", ".localdomain", ".lan", ".internal", ".intranet", ".corp", ".home", ".arpa", ".invalid", ".test")
-_NAME_COLUMNS = {"queryname", "remotehost", "destinationhostname"}
-_DNS_COLUMNS = {"hostname", "host", "name", "recordname"}  # in a DNS artifact; elsewhere these name the computer itself
-HASH_TYPES = {32: "md5", 40: "sha1", 64: "sha256"}
-
-
-def _strings(value, column=""):
-    """(column, text) of every string in a row, also inside stored JSON."""
-    if isinstance(value, dict):
-        for k, v in value.items():
-            yield from _strings(v, str(k))
-    elif isinstance(value, (list, tuple)):
-        for v in value:
-            yield from _strings(v, column)
-    elif isinstance(value, str) and value:
-        if value[0] in "[{":
-            try:
-                inner = json.loads(value)
-            except ValueError:
-                inner = None
-            if isinstance(inner, (dict, list)):
-                yield from _strings(inner, column)
-                return
-        yield column, value
-
-
-def indicators(row, node="", own_domain=""):
-    """{value: kind} of the file hashes, public IPs and domains in an evidence row. Private addresses and internal
-    names stay out: IRIS modules may look up every new IOC on the internet."""
-    out = {}
-
-    def add(value, kind):
-        if len(out) < 20:
-            out.setdefault(value, kind)
-
-    def add_name(name):
-        name = name.strip().rstrip(".").lower()
-        own = own_domain.lower()
-        if _DOMAIN.match(name) and not name.endswith(_INTERNAL) and not (own and (name == own or name.endswith("." + own))):
-            add(name, "domain")
-
-    for column, text in _strings(row):
-        col = re.sub(r"[^a-z0-9]", "", column.lower())
-        whole = text.strip()
-        kind, refused = ti.allowed(whole)
-        if "version" in col or "imphash" in col:
-            continue
-        if kind:
-            if not refused and whole.lower() not in ti.EMPTY_HASHES:
-                add(whole.lower() if kind == "hash" else str(ipaddress.ip_address(whole)), kind)
-            continue
-        for h in _LABELLED.findall(text):
-            if len(h) in HASH_TYPES and h.lower() not in ti.EMPTY_HASHES:
-                add(h.lower(), "hash")
-        for m in _IP4.finditer(text):
-            if "version" not in text[max(0, m.start() - 12):m.start()].lower() and ti.allowed(m[0]) == ("ip", None):
-                add(m[0], "ip")
-        for name in _URL_HOST.findall(text):
-            add_name(name)
-        if col in _NAME_COLUMNS or ("dns" in node.lower() and col in _DNS_COLUMNS):
-            add_name(whole)
-    return out
-
+# ---------------- marked items and IOCs ----------------
 
 def _own_time(node, row):
     """When a row happened, for tables that are not in the timeline: connections, one event log channel, Sigma hits.
@@ -284,7 +216,9 @@ def _marks(cur, c):
         out.append({"verdict": m["verdict"], "title": m.get("title") or "", "level": m.get("level") or "",
                     "tags": m.get("tags") or [], "note": m.get("note") or "", "ts": m.get("ts") or _own_time(m["node"], row), "node": m["node"],
                     "node_label": m.get("label") or m["node"], "row_id": m["row_id"], "summary": m.get("summary") or "",
-                    "id": f"{m['node']}:{m.get('hash') or m['row_id']}", "row": row, "mitre": mitre, "files": [c["zip_name"]]})
+                    "id": f"{m['node']}:{m.get('hash') or m['row_id']}", "row": row, "mitre": mitre, "files": [c["zip_name"]],
+                    "source": {"case": c["id"], "node": m["node"], "row": m["row_id"], "label": m.get("label") or m["node"],
+                               "host": c["host"] or c["name"], "db": m.get("db")}})
     return out
 
 
@@ -327,26 +261,41 @@ def _event(hid, host, m, iocs):
         "ref": "sungur-" + digest(key)[:16]})
 
 
-def _ioc_items(found):
-    """Neutral text only (see the rules above). Known to threat intel without a hit: not ticked in the preview."""
-    cached, out = ti.cached_many([v for v, k in found.items() if k != "domain"]), []
-    for value, kind in sorted(found.items(), key=lambda x: (x[1], x[0])):
-        name = HASH_TYPES[len(value)] if kind == "hash" else "ip-any" if kind == "ip" else "domain"
-        r = ti.compact(value, kind, cached[value]) if value in cached else None
+def _ioc_items(iocs):
+    """Neutral text only (see the rules above). Not ticked in the preview: internal values, URLs that may hold a secret,
+    and what was only found in a row and is known to threat intel without a hit."""
+    cached, out = ti.cached_many([e["value"] for e in iocs if e["type"] in ("ip", "md5", "sha1", "sha256")]), []
+    for e in sorted(iocs, key=lambda e: (e["type"], e["key"])):
+        value = e["value"]
+        r = ti.compact(value, "ip" if e["type"] == "ip" else "hash", cached[value]) if value in cached else None
         facts = [f"VirusTotal {r['vt']}" if r and r["vt"] and not r["vt"].startswith("0/0") else "",
                  f"AbuseIPDB score {r['abuse']}" if r and r["abuse"] is not None else ""]
         text = "; ".join(x for x in facts if x)
-        it = _item(f"ioc:{value}", "ioc", value, {"ioc_value": value, "ioc_tags": "sungur", "type": name, "tlp": "amber",
-                                                  "ioc_description": f"{text}. Added from Sungur." if text else "Added from Sungur."})
-        it["tick"] = not (text and r["verdict"] == "clean_or_unknown")
+        it = _item(f"ioc:{e['key']}", "ioc", value, {
+            "ioc_value": value, "ioc_tags": "sungur", "type": "ip-any" if e["type"] == "ip" else e["type"], "tlp": e["tlp"],
+            "ioc_description": f"{text}. Added from Sungur." if text else "Added from Sungur."})
+        it["warning"] = e["warning"]
+        it["tick"] = not e["warning"] and bool(e["verdict"] or not (text and r["verdict"] == "clean_or_unknown"))
         out.append(it)
     return out
 
 
-def build(iid):
+def _ioc_note(iocs):
+    """The case's own view of its IOCs, for the summary note: an IOC record in IRIS is shared and cannot say this."""
+    lines = []
+    for e in iocs[:MAX_MARKS]:
+        where = f", on {', '.join(code(h) for h in e['hosts'][:10])}" if e["hosts"] else ""
+        lines.append(f"- {code(e['value'])}: {e['type']}, {e['verdict'] or 'from a marked item'}{where}"
+                     + (f". Analyst: {code(e['note'])}" if e["note"] else ""))
+    if len(iocs) > MAX_MARKS:
+        lines.append(f"- {len(iocs) - MAX_MARKS} more are in Sungur.")
+    return "\n".join(lines)
+
+
+def build(iid, inv=None):
     """Everything this investigation would send: [{key, kind, title, body, hash}], and the hosts left out."""
     from . import main  # marks and case facts live there
-    inv = next((i for i in store.list_investigations() if i["id"] == iid), None)
+    inv = inv or next((i for i in store.list_investigations() if i["id"] == iid), None)
     if not inv:
         raise KeyError(iid)
     groups, pending = {}, []
@@ -355,7 +304,7 @@ def build(iid):
             pending.append(c["host"] or c["zip_name"])
         else:
             groups.setdefault(c["host_id"] or c["id"], []).append(c)
-    items, files, names, overview, found = [], {}, set(), [], {}
+    items, files, names, overview, found, domains, have = [], {}, set(), [], {}, set(), ioc.stored(iid)
     inv["hosts"] = list(groups)
     for hid, cases in groups.items():
         cases.sort(key=lambda c: (utc((c["facts"] or {}).get("collected")) or "", c["created"]))
@@ -387,16 +336,27 @@ def build(iid):
             "asset_name": name, "asset_description": desc, "asset_ip": facts["ip"], "asset_domain": facts["domain"],
             "asset_tags": "sungur", "type": _asset_type(facts["os"]), "compromise": "to be determined"}))
         marks = _once(marks)
+        domains.add(facts["domain"])
         for m in marks:
-            iocs = indicators(m["row"], m["node"], facts["domain"])
-            found.update(iocs)
+            hits, text = {}, ioc.row_text(m["row"])
+            for value, kind in ioc.indicators(m["row"], m["node"], facts["domain"]).items():
+                hits[value] = {"value": value, "type": ioc.HASH_TYPES[len(value)] if kind == "hash" else kind}
+            for key, e in have.items():
+                if key not in hits and ioc.mentions(e["value"], text):
+                    hits[key] = {"value": e["value"], "type": e["type"]}
+            for key, e in hits.items():
+                f = found.setdefault(key, {**e, "hosts": [], "rows": []})
+                f["hosts"] += [name] if name not in f["hosts"] else []
+                f["rows"] += [m["source"]] if m["source"] not in f["rows"] else []
             if utc(m["ts"]):
-                items.append(_event(hid, name, m, iocs))
+                items.append(_event(hid, name, m, [k for k in hits if have.get(k, {}).get("verdict") != "benign"]))
         items.append(_item(f"note:{hid}", "note", f"Host {name}"[:155],
                            {"content": _host_note(name, facts, collections, notes, marks)}))
         overview.append(f"- {code(name)}: {len(cases)} collection{'s' * (len(cases) > 1)}, "
                         f"{len(marks)} marked item{'s' * (len(marks) != 1)}")
-    items += _ioc_items(found)
+    inv["iocs"] = list(ioc.merge(have, found, domains).values())
+    iocs = [e for e in inv["iocs"] if e["verdict"] != "benign"]
+    items += _ioc_items(iocs)
     for key, f in files.items():
         c = f["case"]
         items.append(_item(f"evidence:{key}", "evidence", flat(c["zip_name"]), {
@@ -406,6 +366,8 @@ def build(iid):
             "type": EVIDENCE_TYPES.get(c["source_format"], "Unspecified")}))
     if groups:
         text = f"# {code(inv['name'])}\n\nHosts analysed in Sungur:\n\n" + "\n".join(overview)
+        if iocs:
+            text += f"\n\n## IOCs ({len(iocs)})\n\n" + _ioc_note(iocs)
         if (inv["notes"] or "").strip():
             text += "\n\n## Investigation notes\n\n" + fence(inv["notes"].strip())
         # named after the investigation: two of them can go to one IRIS case
@@ -432,6 +394,8 @@ def _host_note(name, facts, collections, notes, marks):
         lines = [m["title"], f"Source: {m['node_label']}, row {m['row_id']}"]
         if m["summary"] and m["summary"] != m["title"]:
             lines.append(m["summary"])
+        elif m["row"] and not m["summary"]:  # for example PowerShell history: only the row has the command
+            lines.append(clean("\n".join(f"{k}: {v}" for k, v in m["row"].items()))[:MAX_NOTE_ROW])
         if m["note"]:
             lines.append(f"Analyst: {m['note']}")
         if m["tags"]:
@@ -486,6 +450,13 @@ def _remember(iris_case, key, iris_id, item_hash, sent_hash=""):
     with store.db() as c:
         c.execute("INSERT OR REPLACE INTO iris_items VALUES(?,?,?,?,?,?)",
                   (iris_case, key, iris_id, item_hash, sent_hash, time.time()))
+
+
+def link_missing(it, sent):
+    """An event whose IOC was sent later than the event itself: the two are not linked in IRIS yet."""
+    old = sent.get(it["key"])
+    return bool(old) and it["kind"] == "event" and any(
+        sent.get(f"ioc:{k}", {}).get("updated", 0) > old["updated"] for k in it["body"]["iocs"])
 
 
 def declined(iid):
@@ -611,18 +582,19 @@ class _Sender:
         return self._list("assets", lambda: {a["asset_name"].lower(): a["asset_id"] for a in self.cl.assets(self.cid)})
 
     def _iocs(self):
-        return self._list("iocs", lambda: {i["ioc_value"].lower(): i["ioc_id"] for i in self.cl.iocs(self.cid)})
+        return self._list("iocs", lambda: {ioc.fold(i["ioc_value"]): i["ioc_id"] for i in self.cl.iocs(self.cid)})
 
     def ioc(self, it):
         b, have = dict(it["body"]), self._iocs()
-        if b["ioc_value"] in have:
-            return "exists", "", have[b["ioc_value"]]
+        key = ioc.fold(b["ioc_value"])
+        if key in have:
+            return "exists", "", have[key]
         types, tlps = self._list("ioc_types", self.cl.ioc_types), self._list("tlps", self.cl.tlps)
         kind, tlp = b.pop("type"), b.pop("tlp")
         if kind not in types or tlp not in tlps:
             raise IrisError(400, f"IRIS has no IOC type \"{kind}\" or no TLP \"{tlp}\"")
         got = self.cl.add_ioc(self.cid, {**b, "ioc_type_id": types[kind], "ioc_tlp_id": tlps[tlp]})
-        have[b["ioc_value"]] = got["ioc_id"]
+        have[key] = got["ioc_id"]
         known = got.get("ioc_description") != b["ioc_description"] or got.get("ioc_tlp_id") != tlps[tlp]
         return "created", "known from another case: linked, its text and TLP stay as they are" if known else "", got["ioc_id"]
 
@@ -709,7 +681,7 @@ class _Sender:
 
     def send(self, it):
         old = self.sent.get(it["key"])
-        if old and old["hash"] == it["hash"]:
+        if old and old["hash"] == it["hash"] and not it.get("relink"):
             return "unchanged", ""
         self.sent_hash = ""
         state, message, iris_id = getattr(self, it["kind"])(it)

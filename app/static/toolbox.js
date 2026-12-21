@@ -468,7 +468,7 @@ if (typeof document !== "undefined") (() => {
         const r = TB.iocs(v), groups = Object.entries(r).filter(([, a]) => a.length);
         if (!groups.length) return err("No indicators found.");
         result = groups.map(([, a]) => a.join("\n")).join("\n");
-        out.replaceChildren(...groups.map(([k, a]) => h("div", { class: "tb-layer" },
+        out.replaceChildren(can("analyst") ? h("button", { class: "small", style: "margin-bottom:8px", onclick: () => iocDialog(iocCase(), result, null, iocSaid) }, "Add to an investigation's IOC list") : "", ...groups.map(([k, a]) => h("div", { class: "tb-layer" },
           h("div", { class: "tb-step" }, h("b", {}, k.toUpperCase()), h("span", { class: "muted" }, ` · ${a.length}`),
             h("button", { class: "ghost small", onclick: () => navigator.clipboard && navigator.clipboard.writeText(a.join("\n")) }, "Copy")),
           tiList(k, a) || pre(a.join("\n")))));
@@ -531,7 +531,10 @@ if (typeof document !== "undefined") (() => {
   document.addEventListener("mousedown", (e) => { if (!pop.contains(e.target)) pop.hidden = true; });
 
   function selButtons(text, done) {
-    return [h("button", { title: "Open in the Toolbox", onclick: () => { done(); open(text); } }, "⚒ Decode"),
+    const drawer = document.getElementById("drawerBody"), sel = window.getSelection();
+    const row = drawerRow && drawer && sel && drawer.contains(sel.anchorNode) ? drawerRow : null;  // else the text is from a list
+    return [can("analyst") && (row ? iocKnown[row.case] : iocCase()) ? h("button", { title: "Add to the investigation's IOC list", onclick: () => { done(); iocDialog(row ? iocKnown[row.case] : iocCase(), text, row, iocSaid); } }, "+ IOC") : "",
+      h("button", { title: "Open in the Toolbox", onclick: () => { done(); open(text); } }, "⚒ Decode"),
       h("button", { title: "Open in CyberChef (new tab)", onclick: () => { done(); window.open(TB.cyberchefUrl(text, TB.guessTab(text) === "ioc" ? "magic" : TB.guessTab(text)), "_blank", "noopener"); } }, "CyberChef ↗")];
   }
 

@@ -56,7 +56,7 @@ function tabs(cid, active, show) {
   const t = $("#tabs");
   t.hidden = !show;
   if (!show) return;
-  const items = [["overview", "Overview"], ["findings", "Findings"], ["timeline", "Timeline"], ["chronicle", "Chronicle"], ["connections", "Connections"], ["evidence", "Evidence"], ["health", "Collection health"], ["log", "Parser log"]];
+  const items = [["overview", "Overview"], ["findings", "Findings"], ["timeline", "Timeline"], ["chronicle", "Chronicle"], ["connections", "Connections"], ["evidence", "Evidence"], ["iocs", "IOCs"], ["health", "Collection health"], ["log", "Parser log"]];
   t.replaceChildren(...items.map(([k, l]) => h("a", { href: `#/case/${cid}/${k}`, class: k === active ? "active" : "" }, l)));
 }
 function closeDrawer() { $("#drawer").hidden = true; document.querySelectorAll("table.g tr.sel").forEach((r) => r.classList.remove("sel")); }
@@ -83,6 +83,8 @@ async function route() {
       await settingsPage();
     } else if (parts[0] === "iris" && parts[1]) {
       await irisPage(parts[1]);
+    } else if (parts[0] === "iocs") {
+      await iocPage(parts[1] || "");
     } else if (parts[0] === "users") {
       await usersPage();
     } else {
@@ -137,6 +139,7 @@ async function home() {
         h("div", { class: "spacer" }),
         can("analyst") ? h("button", { class: "ghost", title: "Add files to this investigation", onclick: () => panel.target(inv.id) }, "Add evidence") : null,
         inv.iris ? h("a", { class: "pill info", href: inv.iris.url, target: "_blank", rel: "noopener noreferrer", title: `${inv.iris.name} · ${inv.iris.customer}` }, `IRIS #${inv.iris.id} ↗`) : null,
+        h("a", { class: "btn ghost", href: `#/iocs/${inv.id}`, title: "IOCs found in marked items or added by hand" }, "IOCs"),
         irisOn && can("analyst") ? h("a", { class: "btn ghost", href: `#/iris/${inv.id}`, title: "Preview, then send hosts, marked items, IOCs, evidence entries and notes to a DFIR-IRIS case" }, inv.iris ? "Update IRIS" : "Send to IRIS") : null,
         statusSel,
         h("button", { class: "ghost", title: "Notes", onclick: () => { notes.hidden = !notes.hidden; if (!notes.hidden) notes.focus(); } }, "Notes"),
@@ -187,6 +190,7 @@ async function caseView(cid, tab, node) {
   $("#tenantSel").hidden = true;
   setPoll(null);
   const c = await api(`/api/cases/${cid}`);
+  iocKnown[cid] = c.investigation;
   crumbs(h("span", {}, "›"), c.investigation_name ? h("a", { href: "#/", class: "muted" }, c.investigation_name) : null,
     c.investigation_name ? h("span", {}, "›") : null, h("b", {}, c.host || c.name),
     c.collections.length > 1 ? h("select", { title: "Collections of this host", style: "max-width:190px", onchange: (e) => (location.hash = `#/case/${e.target.value}/${tab}`) },
@@ -208,6 +212,7 @@ async function caseView(cid, tab, node) {
   if (tab === "timeline") return timelineView(cid, node);
   if (tab === "chronicle") return chronicleView(cid);
   if (tab === "connections") return connectionsView(cid, node || "map");
+  if (tab === "iocs") return iocView(c.investigation);
   if (tab === "health") return healthView(cid);
   if (tab === "log") return logView(cid);
   return overviewView(cid);
@@ -557,6 +562,7 @@ function markEditor(cid, node, rid, mark) {
     mark && mark.lost ? h("div", { class: "banner warn small" }, "This row was not found again after the case was re-parsed.") : null);
 }
 
+let drawerRow = null;  // where the open row panel comes from: the source of an IOC added from it
 async function openRow(cid, node, rid, label, extra, opts) {
   const onFilter = opts && opts.onFilter;
   const fx = (flt) => onFilter ? fxButtons((x) => { onFilter(x); }, { f: "field", node, ...flt }) : null;
@@ -571,6 +577,8 @@ async function openRow(cid, node, rid, label, extra, opts) {
   }
   const tiSec = tiDrawerSection(cid, d.fields);
   if (tiSec) head.push(tiSec);
+  head.push(iocRowSection(cid, node, rid));
+  drawerRow = { case: cid, node, row: Number(rid) };
   head.push(h("div", { class: "drawer-actions" },
     node !== view.evNode ? h("button", { onclick: () => { location.hash = `#/case/${cid}/evidence/${node}`; } }, "Open artifact") : null,
     extra || null));
@@ -1194,8 +1202,7 @@ async function connHost(cid, body) {
 function applyTheme() { document.documentElement.classList.toggle("light", localStorage.getItem("sungur-theme") === "light"); }
 $("#logoutBtn").onclick = async () => { await fetch("/api/logout", { method: "POST" }); location.replace("/login"); };
 $("#who").onclick = () => accountDialog();
-api("/api/me").then((m) => { ME = m; $("#who").textContent = m.user ? `${m.user} · ${m.role}` : ""; $("#defpw").hidden = !m.default_password; navBuild(); }).catch(() => {});
+api("/api/me").then((m) => { ME = m; $("#who").textContent = m.user ? `${m.user} · ${m.role}` : ""; $("#defpw").hidden = !m.default_password; navBuild(); }).catch(() => {}).finally(route);  // pages ask for the role
 $("#themeBtn").onclick = () => { localStorage.setItem("sungur-theme", localStorage.getItem("sungur-theme") === "light" ? "dark" : "light"); applyTheme(); };
 applyTheme();
 window.addEventListener("hashchange", route);
-route();
