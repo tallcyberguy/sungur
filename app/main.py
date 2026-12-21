@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import auth, chronicle as chron, dashboard, hxapi, hxstore, ioc, iocapi, iocseen, iris, irisapi, mfa, store, ti, tiapi, tihash, usersapi
+from . import auth, chronicle as chron, combined, dashboard, hxapi, hxstore, ioc, iocapi, iocseen, iris, irisapi, mfa, store, ti, tiapi, tihash, usersapi
 
 STATIC = Path(__file__).parent / "static"
 app = FastAPI(title="Sungur", docs_url=None, redoc_url=None)
@@ -54,6 +54,7 @@ iris.init()
 app.include_router(irisapi.router)
 ioc.init()
 app.include_router(iocapi.router)
+app.include_router(combined.router)
 app.include_router(usersapi.router)
 
 STATE_ORDER = ["not_uploaded", "missing_in_zip", "partial", "sparse", "empty", "complete"]
@@ -1018,6 +1019,15 @@ def parse_filters(text):
     return [x for x in data if isinstance(x, dict)][:50]
 
 
+def finding_cond(cid, min_level):
+    ranks = LEVELS[:LEVELS.index(min_level) + 1] if min_level in LEVELS else LEVELS
+    cond = "flevel IN (" + ",".join("?" * len(ranks)) + ")"
+    keys = sorted({f"{r['node']}:{r['row_id']}" for r in ti_finding_rows(cid) if r["level"] in ranks}) if cid else []
+    if not keys:
+        return cond, ranks
+    return f"({cond} OR (node || ':' || row_id) IN (" + ",".join("?" * len(keys)) + "))", ranks + keys
+
+
 def tl_where(start, end, q, groups, subs_off, mft, only_findings, min_level, cur=None, filters=(), cid=None):
     conds, params = [], []
     if not start and not end:
@@ -1040,16 +1050,9 @@ def tl_where(start, end, q, groups, subs_off, mft, only_findings, min_level, cur
     if not mft:
         conds.append("node <> 'mft'")
     if only_findings:
-        ranks = LEVELS[:LEVELS.index(min_level) + 1] if min_level in LEVELS else LEVELS
-        tirows = [r for r in ti_finding_rows(cid) if r["level"] in ranks] if cid else []
-        if tirows:
-            keys = sorted({(r["node"], r["row_id"]) for r in tirows})
-            conds.append("(flevel IN (" + ",".join("?" * len(ranks)) + ") OR (node || ':' || row_id) IN ("
-                         + ",".join("?" * len(keys)) + "))")
-            params += ranks + [f"{n}:{r}" for n, r in keys]
-        else:
-            conds.append("flevel IN (" + ",".join("?" * len(ranks)) + ")")
-            params += ranks
+        fc, fp = finding_cond(cid, min_level)
+        conds.append(fc)
+        params += fp
     if filters:
         fc, fp = filter_conds(cur, filters, cid)
         conds += fc
@@ -1078,17 +1081,9 @@ def timeline_facets(cid: str):
             "min": jv(rng[0]), "max": jv(rng[1]), "mft_rows": rng[2], "hide_subs": TL_HIDE_SUBS}
 
 
-@app.get("/api/cases/{cid}/timeline")
-def timeline(cid: str, start: str = "", end: str = "", q: str = "", groups: str = "", subs_off: str = "default",
-             mft: int = 0, only_findings: int = 0, min_level: str = "low", offset: int = 0, limit: int = 200,
-             order: str = "asc", filters: str = ""):
-    cur = need_db(cid)
-    where, params = tl_args(start, end, q, groups, subs_off, mft, only_findings, min_level, cur, filters, cid)
-    total = cur.execute(f"SELECT count(*) FROM tl {where}", params).fetchone()[0]
-    limit = max(1, min(limit, 500))
-    d = "DESC" if order == "desc" else "ASC"
-    rows = cur.execute(f"SELECT ts, descs, node, row_id, grp, sub, summary, fcount, flevel FROM tl {where} "
-                       f"ORDER BY ts {d}, node, row_id LIMIT {limit} OFFSET {max(0, offset)}", params).fetchall()
+def tl_rows(cid, cur, tail, params):
+    """Timeline rows as the pages need them, with marks and threat intel. tail: the SQL after FROM tl."""
+    rows = cur.execute(f"SELECT ts, descs, node, row_id, grp, sub, summary, fcount, flevel, rowid FROM tl {tail}", params).fetchall()
     labels = dict(cur.execute("SELECT id, label FROM nodes").fetchall())
     marks = case_marks(cid, cur)
     tif = {}
@@ -1107,9 +1102,20 @@ def timeline(cid: str, start: str = "", end: str = "", q: str = "", groups: str 
             return dict(fcount=fcount, flevel=flevel)
         best = t if not flevel or flevel not in LEVELS or LEVELS.index(t) < LEVELS.index(flevel) else flevel
         return dict(fcount=(fcount or 0) + 1, flevel=best, ti=True)
-    return {"total": total, "rows": [dict(ts=jv(r[0]), desc=r[1], node=r[2], label=labels.get(r[2], r[2]),
-                                          row_id=r[3], group=r[4], sub=r[5], summary=r[6],
-                                          **lv(r[2], r[3], r[7], r[8]), **mk(r[2], r[3])) for r in rows]}
+    return [dict(ts=jv(r[0]), desc=r[1], node=r[2], label=labels.get(r[2], r[2]), row_id=r[3], group=r[4], sub=r[5], summary=r[6],
+                 rowid=r[9], **lv(r[2], r[3], r[7], r[8]), **mk(r[2], r[3])) for r in rows]
+
+
+@app.get("/api/cases/{cid}/timeline")
+def timeline(cid: str, start: str = "", end: str = "", q: str = "", groups: str = "", subs_off: str = "default",
+             mft: int = 0, only_findings: int = 0, min_level: str = "low", offset: int = 0, limit: int = 200,
+             order: str = "asc", filters: str = ""):
+    cur = need_db(cid)
+    where, params = tl_args(start, end, q, groups, subs_off, mft, only_findings, min_level, cur, filters, cid)
+    total = cur.execute(f"SELECT count(*) FROM tl {where}", params).fetchone()[0]
+    limit = max(1, min(limit, 500))
+    d = "DESC" if order == "desc" else "ASC"
+    return {"total": total, "rows": tl_rows(cid, cur, f"{where} ORDER BY ts {d}, node, row_id LIMIT {limit} OFFSET {max(0, offset)}", params)}
 
 
 def epoch_of(text):

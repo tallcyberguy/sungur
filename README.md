@@ -214,6 +214,33 @@ The Timeline tab filters the way Kibana Discover does:
 - Histogram: click a bar to zoom into it, or press and drag across bars to select any range (Esc cancels). **Zoom out**
   steps back through earlier ranges; **All time** resets.
 
+## All hosts of an investigation together
+
+Click the name of an investigation on the Cases page, or **Timeline** and **Connections** beside it.
+
+**Overview:** hosts and collections, findings, first and last finding, and what a second collection of a host added.
+
+**Timeline:** one timeline of all hosts, with the same search, filters, verdicts and tags as on a host.
+- It opens with findings (medium or higher) and rows that have a verdict. Take the tick away to see every row.
+- Hosts and single collections can be switched off and on. A mark made here is the same mark on the host.
+- A host that was collected more than once: rows that are identical in both collections are shown once, marked ×2. A copy
+  with a verdict is never the one left out. **Only new since the last collection** shows what the newer one added; it
+  compares collections of the same kind. An HX triage and a Velociraptor collection describe events differently, so their
+  rows stay side by side.
+- The worker compares the collections by itself after processing. Until it is done, rows can show twice.
+
+**Connections:** who went from which computer to which. Pick a user to see each jump in order, as a map and as a list, with
+the jump that brought the user to the computer before.
+- A jump is one session: RDP, SSH, WinRM, WMI, VNC. Events with the same start, target and user that are at most 5
+  minutes apart count as one, also when they come from both computers. Click a jump for the events behind it.
+- File shares and network logons, failed attempts, and computer or system accounts are hidden until you tick them.
+- `CORP\john.doe`, `PC-1\john.doe` and `john.doe@corp.example` are listed as one user, `john.doe`. The account column shows
+  the names as recorded, so a local account with the same name can be told apart.
+- An address becomes a host of the investigation when exactly one host had it (network interfaces, collector, local side of
+  its connections). An address that two hosts had stays an address. Computers without evidence are grey.
+- It can only show what was logged and collected: cleared or short event logs leave gaps, and a session through a tool
+  without a logon event (for example a remote support program) is not a jump.
+
 ## Investigator Toolbox and CyberChef
 
 **⚒ Toolbox** in the top bar (shortcut `T`) opens a floating panel. Decoding runs entirely in the browser and
@@ -516,6 +543,9 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/`, tick it and click **Imp
 | `app/static/evidence.js` | Upload queue, inbox, moving collections |
 | `app/ioc.py`, `app/iocapi.py`, `app/static/ioc.js` | IOC list: reading values, finding them in rows, storage; API; page and dialog |
 | `app/iocseen.py` | Searches all collections for the IOCs on the lists; started by the worker at low priority |
+| `app/combined.py`, `app/static/investigation.js` | All hosts of an investigation: overview, timeline and connections, API and pages |
+| `app/twins.py` | Which timeline rows the collections of one host have in common; runs in the `app/iocseen.py` process |
+| `app/jumps.py` | Jumps of users between computers, from the connection events of all hosts |
 | `app/static/iris.js` | Send to IRIS page and its settings card |
 | `app/static/toolbox.js`, `app/static/ti.js` | Investigator Toolbox; threat intel UI |
 | `app/dashboard.py` | `/api/dashboard`: the dashboard and TV mode summary (read-only, from app.db) |

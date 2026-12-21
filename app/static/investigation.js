@@ -1,0 +1,164 @@
+/* Sungur: the pages of an investigation, all its hosts together: overview, timeline (timelineView in app.js),
+ * connections between computers, IOCs (ioc.js). Uses the helpers of app.js at call time. */
+"use strict";
+
+const HOST_COLORS = ["--s1", "--s2", "--s3", "--s4", "--s7", "--s5", "--s6", "--s8"];
+const hostDot = (i) => h("span", { class: "hostdot", style: `background:var(${HOST_COLORS[i % HOST_COLORS.length]}, var(--accent))` });
+const invUrl = (iid, tab, arg) => `#/inv/${iid}/${tab || "overview"}${arg ? `/${encodeURIComponent(arg)}` : ""}`;
+
+async function invPage(iid, tab, arg) {
+  $("#tenantSel").hidden = true;
+  setPoll(null);
+  view = { name: `inv-${tab}`, cid: "" };
+  const inv = await api(`/api/investigations/${iid}`);
+  crumbs(h("span", {}, "›"), h("a", { href: "#/", class: "muted" }, "Cases"), h("span", {}, "›"), h("b", {}, inv.name));
+  const t = $("#tabs");
+  t.hidden = false;
+  t.replaceChildren(...[["overview", "Overview"], ["timeline", "Timeline"], ["connections", "Connections"], ["iocs", "IOCs"]]
+    .map(([k, l]) => h("a", { href: invUrl(iid, k), class: k === tab ? "active" : "" }, l)));
+  if (tab === "timeline") return timelineView("", arg, inv);
+  if (tab === "connections") return invConnections(inv, arg);
+  if (tab === "iocs") return iocView(iid);
+  return invOverview(inv);
+}
+
+const invBusy = (inv) => inv.comparing || inv.hosts.some((x) => x.cases.some((c) => ["queued", "running"].includes(c.status)));
+const collName = (c) => `${SOURCE_LABEL[c.source_format] || c.source_format} · ${collectedAt(c.collected) || c.zip_name}`;
+
+function invOverview(inv) {
+  const box = h("div"), notes = h("textarea", { class: "notes", rows: 2, placeholder: "Investigation notes (scope, ticket, contacts)…",
+    onchange: (e) => jsend(`/api/investigations/${inv.id}`, { notes: e.target.value }, "PATCH") });
+  notes.value = inv.notes || "";
+  function draw() {
+    const all = inv.hosts.flatMap((x) => x.cases);
+    const sum = (k) => all.reduce((a, c) => a + (((c.summary || {}).levels || {})[k] || 0), 0);
+    box.replaceChildren(
+      h("div", { class: "kpis" }, kpi(fmt(inv.hosts.length), "Hosts"), kpi(fmt(all.length), "Collections"),
+        kpi(fmt(sum("critical")), "Critical findings", sum("critical") ? "var(--bad)" : null), kpi(fmt(sum("high")), "High findings", sum("high") ? "var(--warn)" : null),
+        kpi(fmt(all.reduce((a, c) => a + (c.timeline ? c.timeline.rows - c.timeline.repeated : 0), 0)), "Timeline rows")),
+      inv.failed.length ? h("div", { class: "banner warn" }, `Could not read: ${inv.failed.join(", ")}`) : "",
+      inv.comparing ? h("div", { class: "muted small", style: "margin-bottom:8px" }, h("span", { class: "spin" }), " Comparing the collections of the same host…") : "",
+      h("div", { class: "card" }, h("h3", {}, "Hosts and collections"), h("table", { class: "t" },
+        h("tr", {}, ["Host", "Collection", "Findings", "First and last finding, medium or higher (UTC)", "Timeline rows", "Host notes"].map((x) => h("th", {}, x))),
+        inv.hosts.map((x, i) => x.cases.map((c, n) => {
+          const lv = (c.summary || {}).levels || {}, t = c.timeline;
+          return h("tr", { class: `click ${n < x.cases.length - 1 ? "samehost" : ""}`, onclick: () => { location.hash = `#/case/${c.id}/overview`; } },
+            h("td", {}, n ? h("span", { class: "muted small" }, "same host") : [hostDot(i), h("b", {}, x.name)]),
+            h("td", {}, collName(c), h("div", { class: "muted small ellip", style: "max-width:220px", title: c.zip_name }, c.zip_name),
+              c.status === "done" ? null : pill(c.status, STATUS_PILL[c.status] || "muted")),
+            h("td", {}, h("span", { class: "lvls" }, ["critical", "high", "medium"].map((l) => (lv[l] ? h("span", {}, lvl(l), " ", fmt(lv[l]), " ") : null)))),
+            h("td", { class: "small" }, t && t.first ? [t.first.slice(0, 19), h("br"), t.last.slice(0, 19)] : ""),
+            h("td", { class: "small" }, t ? fmt(t.rows) : "",
+              t && t.repeated ? h("div", { class: "muted" }, `${fmt(t.repeated)} also in a newer collection`) : null,
+              t && t.new != null ? h("div", {}, `${fmt(t.new)} new since the last collection`) : null),
+            h("td", { class: "muted small ellip", style: "max-width:200px" }, c.notes || ""));
+        })))));
+  }
+  main(h("div", { class: "page" }, box, h("div", { class: "card", style: "margin-top:12px" }, h("h3", {}, "Notes"), notes)));
+  draw();
+  if (invBusy(inv)) setPoll(async () => {
+    const n = await api(`/api/investigations/${inv.id}`);
+    if (view.name !== "inv-overview") return;
+    inv = n;
+    draw();
+    if (!invBusy(inv)) setPoll(null);
+  }, 3000);
+}
+
+/* ---------------- connections between computers ---------------- */
+const jumpState = {};
+
+async function invConnections(inv, who) {
+  const st = jumpState[inv.id] || (jumpState[inv.id] = { user: "", q: "", service: "", start: "", end: "", failed: false, network: false, machines: false, inside: false, open: new Set() });
+  if (who) { st.user = who.toLowerCase(); st.q = ""; }
+  const bar = h("div", { class: "fbar" }), note = h("div", { class: "muted small", style: "margin-bottom:10px" }), title = h("h3");
+  const people = h("div", { class: "card jumpusers" }), graph = h("div", { class: "jumpmap" }), rowsBox = h("div", { style: "overflow-x:auto" });
+  main(h("div", { class: "page wide" }, bar, note, h("div", { class: "jumpwrap" }, people, h("div", { class: "card" }, title, graph)), h("div", { class: "card", style: "margin-top:12px" }, rowsBox)));
+  let timer = null, d = null, cy = null, asked = 0;
+  const index = new Map(inv.hosts.map((x, i) => [x.id, i]));
+  const place = (k) => { const p = d.places[k]; return h("span", { class: "nowrap", title: p.names.join(", ") }, p.inside ? hostDot(index.get(k) || 0) : null, p.label, p.inside ? null : h("span", { class: "muted small" }, p.names.length ? ` (${p.names[0]})` : "")); };
+  const pick = (u) => { st.user = st.user === u ? "" : u; st.open.clear(); load(); };
+
+  function drawBar() {
+    const text = (k, ph, width) => h("input", { type: "text", class: "mono", placeholder: ph, value: st[k], style: `width:${width}px`, onchange: (e) => { st[k] = e.target.value.trim(); load(); } });
+    const box = (k, label, tip) => h("label", { class: "muted", title: tip || "" }, h("input", { type: "checkbox", checked: st[k], onchange: (e) => { st[k] = e.target.checked; load(); } }), ` ${label}`);
+    bar.replaceChildren(
+      h("div", { class: "frow" }, h("input", { type: "search", placeholder: "User, host or address…", value: st.q, style: "width:240px",
+        oninput: (e) => { st.q = e.target.value; clearTimeout(timer); timer = setTimeout(load, 300); } }),
+      text("start", "from (UTC)", 165), h("span", { class: "muted" }, "→"), text("end", "to (UTC)", 165),
+      box("failed", "failed attempts"),
+      box("network", "file shares and network logons", "SMB, RPC and logon type 3. On a domain controller these are mostly normal work."),
+      box("machines", "computer and system accounts"),
+      box("inside", "only between hosts of this case")),
+      h("div", { class: "chips svc" }));
+  }
+  function drawServices() {
+    const names = new Set([...Object.keys(d.services), ...(st.service ? [st.service] : [])]);
+    bar.querySelector(".svc").replaceChildren(...[...names].sort((a, b) => (d.services[b] || 0) - (d.services[a] || 0)).map((s) => h("span", { class: `chip ${st.service === s ? "on" : ""}`,
+      onclick: () => { st.service = st.service === s ? "" : s; load(); } }, s, h("span", { class: "muted" }, ` ${fmt(d.services[s] || 0)}`))));
+  }
+  function drawPeople() {
+    people.replaceChildren(h("h3", {}, "Users"), d.users.length ? h("table", { class: "t" }, h("tr", {}, ["User", "To", "Jumps"].map((x) => h("th", {}, x))),
+      d.users.map((u) => h("tr", { class: `click ${u.user === st.user && st.user ? "sel" : ""}`, title: `${fmt(u.hosts)} computers · ${fmtTs(u.first)} → ${fmtTs(u.last)} UTC`, onclick: () => (u.user ? pick(u.user) : null) },
+        h("td", { style: "overflow-wrap:anywhere" }, u.user || h("span", { class: "muted" }, "not recorded")), h("td", { class: "num" }, fmt(u.hosts)), h("td", { class: "num" }, fmt(u.jumps))))) : h("div", { class: "muted" }, "None"));
+  }
+  /** Computers from left to right in the order they were reached; an arrow carries the numbers of its jumps. */
+  function drawMap() {
+    if (cy) { cy.destroy(); cy = null; }
+    graph.hidden = !d.jumps.length || typeof cytoscape !== "function";
+    if (graph.hidden) return;
+    const depth = new Map(), ways = new Map(), rowsAt = [], p = nmPalette();
+    for (const j of d.jumps) {
+      if (!depth.has(j.from)) depth.set(j.from, 0);
+      if (!depth.has(j.to)) depth.set(j.to, depth.get(j.from) + 1);
+      const k = `${j.from}\n${j.to}`;
+      if (!ways.has(k)) ways.set(k, []);
+      ways.get(k).push(j);
+    }
+    const nodes = [...depth].map(([k, x]) => { const y = rowsAt[x] = (rowsAt[x] || 0) + 1; return { data: { id: k, label: nmShort(d.places[k].label, 18), color: d.places[k].inside ? nmVar(HOST_COLORS[(index.get(k) || 0) % HOST_COLORS.length], p.host) : p.other }, position: { x: x * 125, y: y * 70 + (x % 2) * 34 } }; });
+    const edges = [...ways].map(([k, js]) => ({ data: { id: `e${k}`, source: js[0].from, target: js[0].to, n: js[0].n, failed: js.every((j) => j.result === "failed") ? 1 : 0,
+      label: js.length > 4 ? `${js.slice(0, 3).map((j) => j.n).join(", ")} … ${js[js.length - 1].n}` : js.map((j) => j.n).join(", ") } }));
+    graph.style.height = `${Math.min(420, Math.max(170, Math.max(...rowsAt.filter(Boolean)) * 70 + 90))}px`;
+    cy = cytoscape({ container: graph, elements: [...nodes, ...edges], layout: { name: "preset", fit: true, padding: 34 }, maxZoom: 1.4, minZoom: 0.1, wheelSensitivity: 0.2, style: [
+      { selector: "node", style: { width: 26, height: 26, shape: "round-rectangle", "background-color": "data(color)", label: "data(label)", color: p.text, "font-size": 12, "text-valign": "bottom", "text-margin-y": 5, "text-outline-color": p.panel, "text-outline-width": 2 } },
+      { selector: "edge", style: { width: 2, "curve-style": "bezier", "control-point-step-size": 50, "line-color": p.remote, "target-arrow-color": p.remote, "target-arrow-shape": "triangle", label: "data(label)", color: p.text, "font-size": 11, "text-background-color": p.panel, "text-background-opacity": 1, "text-background-padding": 2 } },
+      { selector: "edge[failed = 1]", style: { "line-color": p.failed, "target-arrow-color": p.failed, "line-style": "dashed" } }] });
+    cy.on("tap", "edge", (e) => { st.open.add(e.target.data("n")); drawRows(); const tr = rowsBox.querySelector(`tr[data-n="${e.target.data("n")}"]`); if (tr) tr.scrollIntoView({ block: "center" }); });
+  }
+  const RESULT = { success: ["logged on", "ok"], connection: ["connected", "info"], failed: ["failed", "bad"] };
+  function drawRows() {
+    rowsBox.replaceChildren(d.jumps.length ? h("table", { class: "t" },
+      h("tr", {}, ["#", "Time (UTC)", "From", "To", "Service", "Account", "Result", "Events"].map((x) => h("th", {}, x))),
+      d.jumps.map((j) => {
+        const open = st.open.has(j.n), via = j.via && d.jumps[j.via - 1];
+        const tr = h("tr", { class: "click", "data-n": j.n, onclick: () => { open ? st.open.delete(j.n) : st.open.add(j.n); drawRows(); } },
+          h("td", { class: "num" }, j.n), h("td", { class: "mono small nowrap" }, fmtTs(j.first)), h("td", {}, place(j.from), via ? h("div", { class: "small muted nowrap", title: "The user came to this computer with that jump" }, `after jump ${via.n}, ${span(j.first - via.first)}`) : null), h("td", {}, place(j.to)), h("td", {}, j.services.join(", ")),
+          h("td", { class: "small", style: "overflow-wrap:anywhere;min-width:90px" }, j.accounts.length ? j.accounts.map((a) => h("div", {}, a)) : h("span", { class: "muted" }, "not recorded")), h("td", {}, pill(...RESULT[j.result])), h("td", { class: "num" }, fmt(j.count)));
+        if (!open) return tr;
+        return [tr, h("tr", {}, h("td", { colspan: 8 }, h("table", { class: "t" }, h("tr", {}, ["Recorded on", "First (UTC)", "Service", "Result", "Events", "Source", ""].map((x) => h("th", {}, x))),
+          j.seen.map((s) => h("tr", {}, h("td", {}, s.host), h("td", { class: "mono small" }, fmtTs(s.first)), h("td", {}, s.service), h("td", {}, s.result), h("td", { class: "num" }, fmt(s.count)), h("td", { class: "muted small" }, s.source),
+            h("td", {}, s.node ? h("button", { class: "small", onclick: () => openRow(s.case, s.node, s.row_id, `${s.host} · ${s.service}`) }, "Open first row") : null)))),
+        h("a", { class: "btn small", href: invUrl(inv.id, "timeline", fmtTs(j.first)) }, "Timeline of all hosts around this time")))];
+      })) : h("div", { class: "muted" }, "No jump matches."));
+  }
+  const span = (s) => (s < 90 ? `${Math.round(s)} s` : s < 5400 ? `${Math.round(s / 60)} min` : s < 172800 ? `${Math.round(s / 3600)} h` : `${Math.round(s / 86400)} days`);
+
+  async function load() {
+    const mine = ++asked, n = (k) => (st[k] ? 1 : 0);
+    let r;
+    try { r = await api(`/api/investigations/${inv.id}/connections?${new URLSearchParams({ user: st.user, q: st.q, service: st.service, start: st.start, end: st.end, failed: n("failed"), network: n("network"), machines: n("machines"), inside: n("inside") })}`); } catch (e) { if (mine === asked) err(note, e); return; }
+    if (mine !== asked || !document.body.contains(rowsBox)) return;
+    d = r;
+    const jumpsText = `${fmt(d.total)} jump${d.total === 1 ? "" : "s"}`, ends = new Set(d.jumps.map((j) => j.to)).size;
+    title.replaceChildren(st.user ? `${st.user}: ${jumpsText} to ${fmt(ends)} computer${ends === 1 ? "" : "s"}` : `All users: ${jumpsText}`,
+      st.user ? h("button", { class: "ghost small", style: "margin-left:8px", onclick: () => pick(st.user) }, "All users") : "");
+    note.replaceChildren("A jump is one session or logon from one computer to another. Events on both computers within 5 minutes count as one. Grey computers are not part of this case. ",
+      [d.hidden.network && `${fmt(d.hidden.network)} by file share or network logon`, d.hidden.machines && `${fmt(d.hidden.machines)} by computer or system accounts`].filter(Boolean).join(" and ") + (d.hidden.network || d.hidden.machines ? " are hidden. " : ""),
+      d.total > d.jumps.length ? h("b", {}, `Only the first ${fmt(d.jumps.length)} are shown: choose a user or a time range. `) : "",
+      d.cut.length ? h("b", {}, `Too many events, only the earliest were read: ${d.cut.join(", ")}. Set a time range. `) : "",
+      d.failed.length ? h("b", {}, `Could not read: ${d.failed.join(", ")}. `) : "");
+    drawServices(); drawPeople(); drawRows(); drawMap();
+  }
+  drawBar();
+  await load();
+}

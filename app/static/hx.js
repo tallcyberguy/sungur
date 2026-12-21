@@ -45,7 +45,7 @@ function navBuild() {
 }
 function navMark() {
   const hsh = location.hash || "#/";
-  const key = hsh.startsWith("#/settings") ? "settings" : hsh.startsWith("#/users") ? "users" : hsh.startsWith("#/dashboard") ? "dash" : hsh.startsWith("#/iocs") ? "iocs" : hsh.startsWith("#/case") || hsh === "#/" || hsh === "#" ? "cases"
+  const key = hsh.startsWith("#/settings") ? "settings" : hsh.startsWith("#/users") ? "users" : hsh.startsWith("#/dashboard") ? "dash" : hsh.startsWith("#/iocs") ? "iocs" : hsh.startsWith("#/case") || hsh.startsWith("#/inv/") || hsh === "#/" || hsh === "#" ? "cases"
     : { "": "hx", alerts: "alerts", hosts: "hosts", host: "hosts", acquisitions: "acq", sweeps: "sweeps", sweep: "sweeps", searches: "searches", search: "searches", rules: "rules", containment: "cont", tenants: "tenants", audit: "audit" }[(hsh.split("/")[2] || "")];
   document.querySelectorAll("#sidenav a").forEach((a) => a.classList.toggle("active", a.dataset.key === key));
 }
