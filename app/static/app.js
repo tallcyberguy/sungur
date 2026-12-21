@@ -22,10 +22,10 @@ async function api(path, opts) {
   const r = await fetch(path, opts);
   if (r.status === 401) { location.replace("/login"); throw new Error("login required"); }
   if (!r.ok) {
-    let m = r.statusText;
-    try { m = (await r.json()).detail || m; } catch (e) { /* not json */ }
+    let m = r.statusText, data = null;
+    try { data = await r.json(); m = data.detail || m; } catch (e) { /* not json */ }
     if (typeof m !== "string") m = Array.isArray(m) ? m.map((x) => `${(x.loc || []).slice(-1)[0] || ""}: ${x.msg || JSON.stringify(x)}`).join("; ") : JSON.stringify(m);
-    throw new Error(m);
+    throw Object.assign(new Error(m), { data });
   }
   return r.json();
 }
@@ -101,67 +101,19 @@ async function home() {
   tabs(null, null, false);
   crumbs();
   const list = h("div");
-  const inbox = h("div");
-  const bar = h("div");
-  const status = h("div", { class: "muted", style: "margin-top:8px" });
-  const pw = h("input", { type: "password", placeholder: "Archive password (optional)", autocomplete: "off",
-    title: "For a password-protected .7z or ZIP of .evtx files. Also used by Import below.", style: "width:220px" });
-  const input = h("input", { type: "file", accept: ".zip,.evtx,.7z", hidden: true, onchange: () => input.files[0] && upload(input.files[0]) });
-  const drop = h("div", { class: "drop" },
-    h("div", { style: "font-size:15px;color:var(--text);margin-bottom:6px" }, "Drop a Velociraptor, KAPE or Trellix HX collection, or Windows event logs here"),
-    h("div", {}, "Velociraptor hunt export or offline collection (Windows.Triage.Targets uploads), KAPE target output such as KapeTriage or SANS_Triage (ZIP or .7z), a Trellix HX triage package (.mans), one .evtx file, or a ZIP or .7z of .evtx files."),
-    h("div", { style: "margin-top:12px;display:flex;gap:8px;justify-content:center;align-items:center" },
-      h("button", { class: "primary", onclick: () => input.click() }, "Choose file…"), pw),
-    input, bar, status);
-  drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
-  drop.addEventListener("dragleave", () => drop.classList.remove("over"));
-  drop.addEventListener("drop", (e) => { e.preventDefault(); drop.classList.remove("over"); if (e.dataTransfer.files[0]) upload(e.dataTransfer.files[0]); });
-
-  function upload(file) {
-    if (!/\.(zip|evtx|7z)$/i.test(file.name)) { status.textContent = "Only .zip, .7z or .evtx files"; return; }
-    const prog = h("div"); bar.replaceChildren(h("div", { class: "progress" }, prog));
-    const xhr = new XMLHttpRequest();
-    xhr.open("PUT", "/api/upload?name=" + encodeURIComponent(file.name));
-    if (pw.value) xhr.setRequestHeader("X-Archive-Password", encodeURIComponent(pw.value));
-    xhr.upload.onprogress = (e) => {
-      if (!e.lengthComputable) return;
-      prog.style.width = `${(100 * e.loaded) / e.total}%`;
-      status.textContent = `Uploading ${file.name}: ${bytes(e.loaded)} of ${bytes(e.total)}`;
-    };
-    xhr.onload = () => {
-      if (xhr.status === 401) { location.replace("/login"); return; }
-      if (xhr.status === 200) {
-        pw.value = "";
-        const r = JSON.parse(xhr.responseText);
-        if (r.cases.length === 1) location.hash = `#/case/${r.id}/overview`;
-        else { status.textContent = `${r.cases.length} hosts found: one case per host, processed one after the other.`; bar.replaceChildren(); refresh(); }
-      }
-      else {
-        let m = xhr.responseText;
-        try { m = JSON.parse(m).detail || m; } catch (e) { /* not json */ }
-        status.textContent = "Upload failed: " + m; bar.replaceChildren();
-      }
-    };
-    xhr.onerror = () => { status.textContent = "Upload failed"; };
-    xhr.send(file);
-  }
+  let invs = [];
+  const panel = evidencePanel((item) => {
+    if (view.name !== "home") return;
+    const r = item.result;  // one file, one host, new investigation: straight to its progress, as there is nothing to compare
+    if (item.batch.items === 1 && r.cases.length === 1 && !item.target && !r.warning && !upq.items.some((i) => i !== item && i.state !== "added")) location.hash = `#/case/${r.cases[0]}/overview`;
+    else refresh();
+  });
 
   async function refresh() {
-    const [invs, files] = await Promise.all([api("/api/investigations"), api("/api/inbox")]);
-    inbox.replaceChildren(files.length
-      ? h("table", { class: "t" }, files.map((f) => h("tr", {},
-          h("td", { class: "mono" }, f.name), h("td", { class: "num muted" }, bytes(f.size)),
-          h("td", { class: "num" }, h("button", { onclick: async (e) => {
-            const btn = e.target;
-            btn.disabled = true;
-            let r;
-            try {
-              r = await api("/api/import", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: f.name, password: pw.value }) });
-            } catch (err) { status.textContent = `Import of ${f.name} failed: ${err.message}`; btn.disabled = false; return; }
-            pw.value = "";
-            if (r.cases.length === 1) location.hash = `#/case/${r.id}/overview`; else refresh();
-          } }, "Import")))))
-      : h("div", { class: "muted" }, "Empty. Copy .zip, .7z or .evtx files into ", h("span", { class: "mono" }, "data/inbox/"), " to import large files without uploading."));
+    const [all, files] = await Promise.all([api("/api/investigations"), api("/api/inbox")]);
+    if (view.name !== "home") return;
+    invs = all;
+    panel.update(invs, files);
     list.replaceChildren(invs.length ? h("div", {}, invs.map(invCard)) : h("div", { class: "muted" }, "No cases yet."));
     const busy = invs.some((i) => i.cases.some((c) => ["queued", "running"].includes(c.status)));
     setPoll(busy ? refresh : null, 3000);
@@ -172,13 +124,15 @@ async function home() {
     notes.value = inv.notes || "";
     const statusSel = h("select", { onchange: (e) => api(`/api/investigations/${inv.id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ status: e.target.value }) }) },
       ["open", "in review", "closed"].map((s) => h("option", { value: s, selected: s === (inv.status || "open") }, s)));
-    const done = inv.cases.filter((c) => c.status === "done").length;
+    const done = inv.cases.filter((c) => c.status === "done").length, groups = hostGroups(inv);
+    const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
     const exp = (fmt_) => `/api/investigations/${inv.id}/export/findings?format=${fmt_}&levels=critical,high,medium,low`;
     return h("div", { class: `inv ${inv.status === "closed" ? "closed" : ""}` },
       h("div", { class: "invhead" },
         h("b", { class: "invname" }, inv.name),
-        h("span", { class: "muted" }, `${inv.cases.length} host${inv.cases.length === 1 ? "" : "s"} · ${done} done · ${when(inv.created)}`),
+        h("span", { class: "muted" }, `${plural(groups.length, "host")}${inv.cases.length > groups.length ? ` · ${plural(inv.cases.length, "collection")}` : ""} · ${done} done · ${when(inv.created)}`),
         h("div", { class: "spacer" }),
+        can("analyst") ? h("button", { class: "ghost", title: "Add files to this investigation", onclick: () => panel.target(inv.id) }, "Add evidence") : null,
         statusSel,
         h("button", { class: "ghost", title: "Notes", onclick: () => { notes.hidden = !notes.hidden; if (!notes.hidden) notes.focus(); } }, "Notes"),
         h("button", { class: "ghost", title: "Rename", onclick: async () => {
@@ -188,33 +142,37 @@ async function home() {
         done ? h("a", { class: "btn ghost", href: exp("csv"), title: "Findings of all hosts (critical to low, not suppressed)" }, "Export CSV") : null,
         done ? h("a", { class: "btn ghost", href: exp("json") }, "JSON") : null,
         h("button", { class: "ghost danger", onclick: async () => {
-          if (!confirm(`Delete investigation ${inv.name} with ${inv.cases.length} host(s), the ZIP and all parsed data?`)) return;
+          if (!confirm(`Delete investigation ${inv.name} with ${plural(groups.length, "host")}, the evidence files and all parsed data?`)) return;
           await api(`/api/investigations/${inv.id}`, { method: "DELETE" }); refresh();
         } }, "Delete")),
       notes,
       h("table", { class: "t" },
-        h("tr", {}, ["Host", "Processing", "Findings", "Case status", "Notes", ""].map((x) => h("th", {}, x))),
-        inv.cases.map((c) => {
-          const lv = (c.summary || {}).levels || {};
-          return h("tr", { class: "click", onclick: () => (location.hash = `#/case/${c.id}/overview`) },
-            h("td", {}, h("b", {}, c.host || "…")),
+        h("tr", {}, ["Host", "Evidence", "Processing", "Findings", "Case status", "Notes", ""].map((x) => h("th", {}, x))),
+        groups.map((g) => g.cases.map((c, n) => {
+          const lv = (c.summary || {}).levels || {}, at = collectedAt((c.facts || {}).collected);
+          const twin = c.same_name && groups.find((x) => x.id === c.same_name);
+          return h("tr", { class: `click ${n < g.cases.length - 1 ? "samehost" : ""}`, onclick: () => (location.hash = `#/case/${c.id}/overview`) },
+            h("td", {}, n ? h("span", { class: "muted small" }, "same host") : h("b", {}, c.host || "…"),
+              !n && g.cases.length > 1 ? h("div", { class: "muted small" }, plural(g.cases.length, "collection")) : null,
+              twin && !n ? h("div", { class: "small", style: "color:var(--warn)", title: "Same computer name, but not grouped: the network cards differ, or more than one host matches. Use Move if it is the same computer." }, "same name as another host") : null),
+            h("td", {}, SOURCE_LABEL[c.source_format] || c.source_format, at ? h("span", { class: "muted" }, ` · ${at}`) : null,
+              h("div", { class: "muted small ellip", style: "max-width:170px", title: c.zip_name }, c.zip_name)),
             h("td", {}, pill(c.status, STATUS_PILL[c.status] || "muted"), " ",
               h("span", { class: "muted small" }, c.status === "running" ? `${c.stage}: ${c.message}` : c.status === "done" ? "" : c.message || "")),
             h("td", {}, c.summary ? h("span", { class: "lvls" }, ["critical", "high", "medium"].map((l) => lv[l] ? h("span", {}, lvl(l), " ", fmt(lv[l]), " ") : null),
               !lv.critical && !lv.high && !lv.medium ? h("span", { class: "muted" }, "no medium+ hits") : null) : ""),
             h("td", {}, h("span", { class: `pill ${c.case_status === "closed" ? "ok" : c.case_status === "in review" ? "info" : "muted"}` }, c.case_status || "open")),
-            h("td", { class: "muted small ellip", style: "max-width:260px" }, c.notes || ""),
-            h("td", { class: "num" }, h("button", { class: "ghost danger", title: "Delete this host", onclick: async (e) => {
-              e.stopPropagation();
-              if (!confirm(`Delete host ${c.host || c.name} and its parsed data?`)) return;
-              await api(`/api/cases/${c.id}`, { method: "DELETE" }); refresh();
-            } }, "Delete")));
-        })));
+            h("td", { class: "muted small ellip", style: "max-width:160px" }, c.notes || ""),
+            h("td", { class: "num", style: "white-space:nowrap" },
+              can("analyst") ? h("button", { class: "ghost", title: "Move to another host or investigation", onclick: (e) => { e.stopPropagation(); moveDialog(c, inv, invs, refresh); } }, "Move") : null,
+              h("button", { class: "ghost danger", title: "Delete this collection", onclick: async (e) => {
+                e.stopPropagation();
+                if (!confirm(`Delete ${c.zip_name} of ${c.host || c.name} and its parsed data?`)) return;
+                await api(`/api/cases/${c.id}`, { method: "DELETE" }); refresh();
+              } }, "Delete")));
+        }))));
   }
-  main(h("div", { class: "page" },
-    h("div", { class: "grid2", style: "margin-bottom:14px" },
-      h("div", { class: "card" }, h("h3", {}, "New case"), drop),
-      h("div", { class: "card" }, h("h3", {}, "Inbox"), inbox)),
+  main(h("div", { class: "page" }, panel.el,
     h("div", { class: "card" }, h("h3", {}, "Investigations"), list)));
   await refresh();
 }
@@ -226,6 +184,8 @@ async function caseView(cid, tab, node) {
   const c = await api(`/api/cases/${cid}`);
   crumbs(h("span", {}, "›"), c.investigation_name ? h("a", { href: "#/", class: "muted" }, c.investigation_name) : null,
     c.investigation_name ? h("span", {}, "›") : null, h("b", {}, c.host || c.name),
+    c.collections.length > 1 ? h("select", { title: "Collections of this host", style: "max-width:190px", onchange: (e) => (location.hash = `#/case/${e.target.value}/${tab}`) },
+      c.collections.map((x) => h("option", { value: x.id, selected: x.id === cid }, `${SOURCE_LABEL[x.source_format] || x.source_format} · ${collectedAt(x.collected) || x.zip_name}`))) : null,
     c.status === "done" ? null : pill(c.status, STATUS_PILL[c.status] || "muted"));
   if (!c.ready) {
     tabs(cid, "", false);
@@ -369,7 +329,7 @@ async function overviewView(cid) {
       isEvtx ? h("div", { class: "card" }, h("h3", {}, "Evidence"),
         kv([["Source", { zip: "ZIP of .evtx files", "7z": ".7z of .evtx files" }[src.container] || "Single .evtx file"],
           ["Upload", (i.zip || {}).name], ["Password protected", src.encrypted ? "yes (password kept with the evidence, not in case data)" : null], ["SHA-256", h("span", { class: "mono" }, (i.zip || {}).sha256 || "")],
-          ["Computers in events", ((i.host || {}).computers || []).join(", ")]]),
+          ["Computer names, oldest first", ((i.host || {}).computers || []).join(", ")]]),
         h("table", { class: "t", style: "margin-top:8px" },
           h("tr", {}, ["File", "Records", "Size", "SHA-256"].map((x) => h("th", {}, x))),
           (src.files || []).map((f) => h("tr", {},

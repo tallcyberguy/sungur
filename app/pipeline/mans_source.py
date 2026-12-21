@@ -24,7 +24,7 @@ import zipfile
 
 from .. import store
 from . import qi, slug
-from .evtx_source import sha256_file
+from ..store import sha256_file
 
 ISO = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$")
 SKEW = re.compile(r"^([+-])?P?T?(\d+(?:\.\d+)?)S$")

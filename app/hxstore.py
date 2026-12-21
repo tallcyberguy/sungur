@@ -419,7 +419,7 @@ def find_job(tid, kind, hx_id):
 
 def open_job_case(j):
     """Parse a downloaded triage package (.mans) as a Sungur case and return the case id. The package is
-    hard-linked or copied into a new investigation, so removing the job later does not touch the case.
+    hard-linked or copied into a new investigation (the case can be moved to another one later), so removing the job later does not touch the case.
     Raises ValueError with a readable reason."""
     import shutil
     import zipfile
@@ -433,20 +433,21 @@ def open_job_case(j):
     src = Path(j["local_path"])
     if HX_DIR.resolve() not in src.resolve().parents:
         raise ValueError("bad path")
-    iid = store.new_investigation(f"{j.get('hostname') or j['agent_id']} HX triage", src.name)
-    dest = store.inv_dir(iid) / "original"
-    dest.mkdir(parents=True)
-    target = dest / src.name
+    sid = store.new_stage()
+    target = store.STAGE / sid / src.name
     try:
         try:
             os.link(src, target)
         except OSError:
             shutil.copy2(src, target)
-        cids = store.cases_for_evidence(iid, target, src.name)
+        cids = store.add_evidence([target], title=f"{j.get('hostname') or j['agent_id']} HX triage",
+                                  user=j.get("requested_by"))[1]
+    except store.DuplicateEvidence as e:
+        cids = [e.cases[0]["id"]]  # the same package is a case already: open that one
     except (ValueError, zipfile.BadZipFile) as e:
-        msg = store.evidence_error(target, e)
-        store.delete_investigation(iid)
-        raise ValueError(msg)
+        raise ValueError(store.evidence_error(target, e))
+    finally:
+        store.drop_stage(sid)
     update_job(j["id"], case_id=cids[0], auto_case=0)
     return cids[0]
 

@@ -95,6 +95,11 @@ table.t tr.click { cursor: pointer; } table.t tr.click:hover td { background: va
 .progress { height: 6px; background: var(--panel2); border-radius: 3px; overflow: hidden; margin-top: 10px; }
 .progress > div { height: 100%; background: var(--accent); width: 0; transition: width .2s; }
 
+.upq { display: flex; align-items: center; gap: 12px; padding: 8px 2px; border-bottom: 1px solid var(--line); }
+.upq-main { flex: 1; min-width: 0; word-break: break-word; }
+.upq-act { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+table.t tr.samehost td { border-bottom-style: dashed; }
+
 /* evidence layout */
 .evidence { display: grid; grid-template-columns: 310px 1fr; height: 100%; min-height: 0; }
 .tree { border-right: 1px solid var(--line); background: var(--panel); display: flex;
@@ -204,6 +209,8 @@ details.subs summary { cursor: pointer; color: var(--muted); padding: 5px 9px; b
 /* case management */
 .inv { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-bottom: 12px; }
 .inv.closed { opacity: .6; }
+.inv .lvls { white-space: normal; } .inv .lvls > span { white-space: nowrap; }
+.inv { overflow-x: auto; }
 .invhead { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; flex-wrap: wrap; }
 .invname { font-size: 15px; }
 textarea.notes { width: 100%; box-sizing: border-box; margin: 6px 0 8px; background: var(--bg); color: var(--text);
