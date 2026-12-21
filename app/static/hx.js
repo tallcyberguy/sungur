@@ -360,21 +360,36 @@ async function hxAcq() {
 
 /* ---------------- sweeps ---------------- */
 const IOC_GUESS = [
-  [/^[a-f0-9]{32}$/i, "File MD5 Hash"], [/^[a-f0-9]{64}$/i, "File SHA256 Hash"],
+  [/^[a-f0-9]{32}$/i, "File MD5 Hash"], [/^[a-f0-9]{40}$/i, "File SHA1 Hash"], [/^[a-f0-9]{64}$/i, "File SHA256 Hash"],
   [/^(\d{1,3}\.){3}\d{1,3}$/, "Remote IP Address"], [/^[a-z]:\\|^\\\\/i, "File Full Path"],
   [/^https?:\/\//i, "URL"],
   [/\.(exe|dll|sys|js|jse|vbs|vbe|ps1|psm1|bat|cmd|hta|lnk|scr|msi|zip|rar|7z|iso|img|docm?|xlsm?|xlsx|pptm?|pdf|aspx?|ashx|php|jsp|jar|py|sh|elf|bin|dat|tmp)$/i, "File Name"],
   [/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i, "DNS Hostname"], [/./, "File Name"]];
+let hxSweepWith = null;  // {name, terms: [[field, value, operator]]} from the IOC list, for the next new sweep
+
+/** Save rows as CSV that a spreadsheet shows as text: evidence can hold formulas, also behind a ";" where that separates cells. */
+function csvSave(name, cols, rows) {
+  const esc = (v) => `"${String(v ?? "").replace(/^(?=[=+\-@\t\r])/, "'").replace(/([;\t\r\n]\s*)(?=[=+\-@])/g, "$1'").replace(/"/g, '""')}"`;
+  const text = [cols, ...rows].map((r) => r.map(esc).join(",")).join("\n");
+  const a = h("a", { href: URL.createObjectURL(new Blob(["\ufeff", text], { type: "text/csv" })), download: `${name.replace(/[^\w.-]+/g, "_")}.csv` });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+
 async function hxSweeps() {
+  const given = hxSweepWith;
+  hxSweepWith = null;
   hxCrumbs("IOC sweeps");
   const [meta, sum] = await Promise.all([api("/api/hx/sweeps/fields"), api("/api/hx/summary")]);
   HXSUM = sum;
   const list = h("div");
   const msg = h("div");
   const terms = h("div");
-  const name = h("input", { type: "text", placeholder: "Sweep name (case, ticket or threat)", style: "width:360px" });
+  const name = h("input", { type: "text", placeholder: "Sweep name (case, ticket or threat)", style: "width:360px", value: given ? given.name : "" });
   const paste = h("textarea", { class: "notes", rows: 4, placeholder: "Paste IOCs, one per line: hashes, IPs, domains, paths, file names. Sungur picks the HX field for each; change it below if needed." });
-  const tsel = sum.tenants.map((t) => ({ t, cb: h("input", { type: "checkbox", checked: t.enabled && (!hxTenant() || hxTenant() === t.id) }) }));
+  const tsel = sum.tenants.map((t) => ({ t, cb: h("input", { type: "checkbox", 
+    // a list belongs to one customer: with several tenants the analyst picks where to search
+    checked: t.enabled && (given ? sum.tenants.length === 1 : !hxTenant() || hxTenant() === t.id) }) }));
   function termRow(field = meta.fields[0], value = "", op = "equals") {
     const f = h("select", {}, meta.fields.map((x) => h("option", { value: x, selected: x === field }, x)));
     const o = h("select", {}, meta.operators.map((x) => h("option", { value: x, selected: x === op }, x)));
@@ -388,13 +403,14 @@ async function hxSweeps() {
     paste.value = "";
     [...terms.children].forEach((r) => { if (!r.get().value) r.remove(); });
   };
-  termRow();
+  if (given) given.terms.forEach((t) => termRow(...t));
+  else termRow();
   const form = can("analyst") ? h("div", { class: "card", style: "margin-bottom:14px" }, h("h3", {}, "New sweep (enterprise search)"),
     h("div", { class: "frow", style: "margin-bottom:8px" }, name),
     h("div", { class: "frow", style: "margin-bottom:8px" }, h("span", { class: "muted" }, "Tenants:"), tsel.map(({ t, cb }) => h("label", { title: t.enabled ? "" : "tenant disabled" }, cb, t.name))),
     paste, terms,
     h("div", { class: "frow" }, h("button", { onclick: () => termRow() }, "+ Term"), h("div", { class: "spacer" }),
-      h("span", { class: "muted small" }, "Each tenant searches its default sweep host set. HX limits how many searches run at once."),
+      h("span", { class: "muted small" }, "A host matches with any of the terms: every field is a search of its own. Each tenant searches its default sweep host set. HX limits how many searches run at once."),
       h("button", { class: "primary", onclick: async () => {
         const body = { name: name.value || "IOC sweep", tenants: tsel.filter((x) => x.cb.checked).map((x) => x.t.id), terms: [...terms.children].map((r) => r.get()).filter((x) => x.value.trim()) };
         try { const r = await jsend("/api/hx/sweeps", body); location.hash = `#/hx/sweep/${r.id}`; } catch (e) { err(msg, e); }
@@ -405,7 +421,11 @@ async function hxSweeps() {
       rows.map((s) => h("tr", { class: "click", onclick: () => (location.hash = `#/hx/sweep/${s.id}`) },
         h("td", { class: "small" }, when(s.created)), h("td", {}, h("b", {}, s.name), " ", pill(s.status, s.status === "running" ? "info" : "ok")),
         h("td", { class: "mono small ellip", style: "max-width:320px" }, s.terms.map((t) => t.value).join(", ")),
-        h("td", {}, s.runs.map((r) => h("span", { class: "chip", style: "cursor:default;margin-right:4px" }, `${r.tenant || "?"} ${r.state === "FAILED" ? "failed" : `${r.hosts_done}/${r.hosts_total || "?"}`}`))),
+        h("td", {}, [...new Set(s.runs.map((r) => r.tenant_id))].map((tid) => {  // the slowest search of each tenant
+          const all = s.runs.filter((r) => r.tenant_id === tid), ok = all.filter((r) => r.state !== "FAILED"), bad = all.length - ok.length;
+          return h("span", { class: "chip", style: "cursor:default;margin-right:4px" }, `${all[0].tenant || "?"} `,
+            ok.length ? `${Math.min(...ok.map((r) => r.hosts_done))}/${Math.max(...ok.map((r) => r.hosts_total || 0)) || "?"}` : "failed", ok.length && bad ? ` · ${bad} of ${all.length} searches failed` : null);
+        })),
         h("td", { class: "num" }, h("b", { style: s.runs.some((r) => r.matched) ? "color:var(--bad)" : null }, fmt(s.runs.reduce((a, r) => a + (r.matched || 0), 0)))),
         h("td", { class: "muted" }, s.created_by))))
       : h("div", { class: "empty" }, "No sweeps yet."));
@@ -423,21 +443,16 @@ async function hxSweep(sid) {
     crumbs(h("a", { href: "#/hx/sweeps" }, "IOC sweeps"), h("span", {}, "›"), h("b", {}, s.name));
     const rows = [];
     s.runs.forEach((r) => (r.results || []).forEach((e) => (e.results || []).forEach((x) => rows.push({ tenant: r.tenant, tid: r.tenant_id, host: e.host || {}, type: x.type, data: x.data || {} }))));
-    const csv = () => {
-      const cols = ["tenant", "host", "agent_id", "type", "data"];
-      const esc = (v) => { v = String(v ?? ""); if (/^[=+\-@\t\r]/.test(v)) v = "'" + v; return `"${v.replace(/"/g, '""')}"`; };
-      const text = [cols.join(","), ...rows.map((r) => [r.tenant, r.host.hostname, r.host._id, r.type, JSON.stringify(r.data)].map(esc).join(","))].join("\n");
-      const a = h("a", { href: URL.createObjectURL(new Blob([text], { type: "text/csv" })), download: `sweep_${s.name.replace(/[^\w.-]+/g, "_")}.csv` });
-      a.click();
-    };
+    const csv = () => csvSave(`sweep_${s.name}`, ["tenant", "host", "agent_id", "type", "data"],
+      rows.map((r) => [r.tenant, r.host.hostname, r.host._id, r.type, JSON.stringify(r.data)]));
     page.replaceChildren(
       h("div", { class: "hosthead" }, h("h2", {}, s.name), pill(s.status, s.status === "running" ? "info" : "ok"), h("span", { class: "muted" }, `started ${when(s.created)} by ${s.created_by}`), h("div", { class: "spacer" }),
         rows.length ? h("button", { onclick: csv }, "Export CSV") : null,
         can("analyst") && s.status === "running" ? h("button", { onclick: async () => { await jsend(`/api/hx/sweeps/${sid}/stop`); refresh(); } }, "Stop") : null,
         can("analyst") ? h("button", { class: "danger", onclick: async () => { if (!confirm("Delete this sweep here and its searches on the controllers?")) return; await api(`/api/hx/sweeps/${sid}`, { method: "DELETE" }); location.hash = "#/hx/sweeps"; } }, "Delete") : null),
       h("div", { class: "card", style: "margin-bottom:14px" }, h("h3", {}, "Terms"), h("div", { class: "mono small" }, s.terms.map((t) => h("div", {}, `${t.field} ${t.operator} ${t.value}`)))),
-      h("div", { class: "card", style: "padding:0;margin-bottom:14px" }, h("table", { class: "t" }, h("tr", {}, ["Tenant", "State", "Hosts done", "Matched hosts", "HX search", "Message"].map((x) => h("th", {}, x))),
-        s.runs.map((r) => h("tr", {}, h("td", {}, h("b", {}, r.tenant || r.tenant_id)), h("td", {}, pill(r.state || "?", STATE_CLS(r.state))),
+      h("div", { class: "card", style: "padding:0;margin-bottom:14px" }, h("table", { class: "t" }, h("tr", {}, ["Tenant", "Field", "State", "Hosts done", "Matched hosts", "HX search", "Message"].map((x) => h("th", {}, x))),
+        s.runs.map((r) => h("tr", {}, h("td", {}, h("b", {}, r.tenant || r.tenant_id)), h("td", {}, r.field || "all terms"), h("td", {}, pill(r.state || "?", STATE_CLS(r.state))),
           h("td", {}, r.hosts_total ? h("div", { class: "progress", style: "width:160px;margin:0" }, h("div", { style: `width:${(100 * r.hosts_done) / r.hosts_total}%` })) : "", h("span", { class: "muted small" }, `${r.hosts_done}/${r.hosts_total || "?"}`)),
           h("td", { class: "num" }, h("b", { style: r.matched ? "color:var(--bad)" : null }, fmt(r.matched))), h("td", { class: "muted mono" }, r.search_id ?? ""), h("td", { class: "muted small" }, r.message || ""))))),
       h("div", { class: "card", style: "padding:0" }, h("div", { class: "lhead" }, h("b", {}, "Matches"), h("span", { class: "muted" }, ` · ${rows.length}`)),

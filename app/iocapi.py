@@ -1,4 +1,6 @@
 """/api/iocs: the IOC list of an investigation. See ioc.py. Roles: viewer reads; analyst adds, changes and removes."""
+import ipaddress
+
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
@@ -15,29 +17,46 @@ def built(iid):
         raise HTTPException(404, "investigation not found")
 
 
-def shown(inv):
+def everyone(lists):
+    """{key: the investigations that have this IOC on their list}"""
+    out = {}
+    for inv, _, entries, _ in lists:
+        for e in entries:
+            out.setdefault(e["key"], []).append({"id": inv["id"], "name": inv["name"], "verdict": e["verdict"]})
+    return out
+
+
+def shown(inv, having):
     """The entries as the pages need them, with their investigation. Copies: the originals may be kept in iocseen._lists."""
     from . import main
     cached = ti.cached_many([e["value"] for e in inv["iocs"] if e["type"] in ("ip", "md5", "sha1", "sha256")])
     return [{**e, "investigation": inv["id"], "case": inv["name"],
+             "also": [x for x in having.get(e["key"], []) if x["id"] != inv["id"]],
              "ti": ti.compact(e["value"], "ip" if e["type"] == "ip" else "hash", cached[e["value"]]) if e["value"] in cached else None,
              # after a new parse the row numbers may be different: no link then
              "source": [{**s, "open": bool(store.case_dir(s["case"]).is_dir() and s.get("db") == main.db_stamp(s["case"]))} for s in e["source"]]}
             for e in inv["iocs"]]
 
 
+def actions(scope):
+    """What the page needs for the buttons: is there a key, is there an HX tenant, and the lookup that runs."""
+    return {"keyed": any(ti.api_key(s) for s in ti.SOURCES), "hx": bool(hxstore.list_tenants()), "job": ti.active_job(scope, "ioc")}
+
+
 @router.get("")
 def everywhere():
     """The IOCs of all investigations, newest investigation first."""
     lists, failed = iocseen.lists()
-    return {"iocs": [e for inv, _, entries, _ in lists for e in shown({"id": inv["id"], "name": inv["name"], "iocs": entries})],
+    having = everyone(lists)
+    return {**actions("iocs"),
+            "iocs": [e for inv, _, entries, _ in lists for e in shown({"id": inv["id"], "name": inv["name"], "iocs": entries}, having)],
             "searching": sum(n for *_, n in lists), "failed": failed, "types": ioc.TYPES, "tlps": ioc.TLPS}
 
 
 @router.get("/{iid}")
 def listing(iid: str):
     inv = built(iid)
-    return {"name": inv["name"], "iocs": shown(inv), "searching": inv["searching"], "types": ioc.TYPES, "tlps": ioc.TLPS, "iris": iris.links().get(iid)}
+    return {**actions(iid), "name": inv["name"], "iocs": shown(inv, everyone(iocseen.lists()[0])), "searching": inv["searching"], "types": ioc.TYPES, "tlps": ioc.TLPS, "iris": iris.links().get(iid)}
 
 
 @router.get("/row/{cid}/{node}/{row_id}")
@@ -72,6 +91,38 @@ def parse(iid: str, req: ParseReq, request: Request):
     have = ioc.stored(iid)
     return {"iocs": [{**e, "listed": ioc.fold(e["value"]) in have, "warning": "" if "error" in e else ioc.warning(e["type"], e["value"])}
                      for e in ioc.parse(req.text)], "types": ioc.TYPES, "tlps": ioc.TLPS}
+
+
+class LookupReq(BaseModel):
+    values: list[str]
+    investigation: str = ""   # empty: from the page with all investigations
+
+
+@router.post("/lookup")
+def lookup(req: LookupReq, request: Request):
+    """Queue IPs and hashes for VirusTotal and AbuseIPDB (tisync works through them within the limits)."""
+    user = need(request, "analyst")
+    inv = store.get_investigation(req.investigation) if req.investigation else {"name": "all IOC lists"}
+    if not inv:
+        raise HTTPException(404, "investigation not found")
+    if not 1 <= len(req.values) <= 10_000:
+        raise HTTPException(400, "give 1 to 10,000 IOCs")
+    if not any(ti.api_key(s) for s in ti.SOURCES):
+        raise HTTPException(409, "no threat intel key configured: add one on Administration > Settings, or in .env")
+    scope = req.investigation or "iocs"
+    if running := ti.active_job(scope, "ioc"):
+        return {"job": running["id"], "existing": True}
+    kinds = {}
+    for v in req.values:
+        kind, refused = ti.allowed(v)
+        if kind and not refused:  # internal addresses, names and URLs never leave
+            kinds[str(ipaddress.ip_address(v.strip())) if kind == "ip" else v.strip().lower()] = kind
+    todo, cap = [v for v, k in kinds.items() if ti.missing_sources(v, k)], ti.bulk_cap()
+    out = {"job": None, "queued": len(todo[:cap]), "over_cap": max(0, len(todo) - cap), "recent": len(kinds) - len(todo)}
+    if todo:
+        out["job"] = ti.new_job(scope, "ioc", todo[:cap], user)
+        hxstore.audit(user, "ti.enrich", None, inv["name"], detail={**out, "kind": "ioc"})
+    return out
 
 
 class Entry(BaseModel):

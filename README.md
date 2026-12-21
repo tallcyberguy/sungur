@@ -103,7 +103,7 @@ in the sidebar under **Trellix HX**:
 | Alerts | Alerts of every tenant in one queue, polled from each controller. Filter by tenant, SOC status, source (IOC, MAL, EXD), time and text. Each alert has a SOC status, an assignee and a note in Sungur (nothing is changed on the controller) |
 | Hosts | Live host search on every controller at once; a host page with summary, system info, alerts, acquisitions and containment history |
 | Acquisitions | Triage (standard or around a UTC time) and single-file acquisitions (raw NTFS read by default). **Fetch** downloads a finished package to `data/hx/<tenant>/`, **Download** saves it to your computer |
-| IOC sweeps | One enterprise search on several tenants at once. Paste IOCs (hashes, IPs, domains, paths, file names) and Sungur picks the HX field for each; matches per host, CSV export |
+| IOC sweeps | One enterprise search on several tenants at once. Paste IOCs (hashes, IPs, domains, paths, file names) and Sungur picks the HX field for each; matches per host, CSV export. A host matches with any of the terms: HX itself wants all fields of one search to match (AND), so Sungur starts one search per field, with at most 25 terms each |
 | Enterprise searches | Every enterprise search on the controllers, including ones started in the HX console: state, host set, matches, who started it. **Stop**, **Delete**, **Run again** (same query and host set; simple-field searches only) and a detail page with matches and per-host state. New searches start from IOC sweeps |
 | Rules | HX indicators (real-time detection rules). An editor like HXTool's: name, description, category, platforms, and presence or execution conditions whose tests are AND'ed (conditions are OR'ed). Push a rule to one tenant, several, or **All**; push it to more tenants later, or remove it from some or all. If a controller refuses a condition, the half-made indicator is deleted again. The live list shows the indicators on the controllers (vendor categories hidden unless asked), their conditions and alerted hosts, and **Copy to…** copies any indicator to other tenants. Vendor categories cannot be written or deleted; deleting an indicator Sungur did not create needs the admin role |
 | Containment | Request with a reason on a host page; an admin approves (their own requests too, unless `SUNGUR_HX_FOUR_EYES=1` requires a different admin). Sungur then calls the controller: the request with the tenant's API account, the approval or release with its `api_admin` account |
@@ -306,6 +306,14 @@ all investigations together, with a search and filters for case, host, type and 
   list, also when an IOC or a collection is added later or a case is parsed again. **Show where** lists artifacts, rows,
   first and last time; a click opens exactly these rows. Only whole values count: `evil.com` is not found in
   `notevil.com`. `HKLM` and `HKEY_LOCAL_MACHINE` are the same. Values marked "not an IOC" are not searched.
+- **Also in:** an IOC that is on the list of another investigation too shows its name and verdict there. The lists stay apart.
+- **Look up threat intel** asks VirusTotal and AbuseIPDB about the whole list, within the same limits as "Enrich". Only
+  public IPs and hashes are sent; internal addresses and values with TLP:red are left out.
+- **Sweep in HX** opens a new IOC sweep with these values. With several tenants none is chosen for you: check that you
+  search the right customer. E-mail addresses are left out, HX has no field for them.
+- **Export CSV** saves value, verdict, hosts, times, threat intel and notes. Text that a spreadsheet would run as a formula
+  gets a `'` in front. These three work on the ticked IOCs, or on all that the filters show when none is ticked. Values
+  marked "not an IOC" are never included.
 - **Types:** IP, domain, URL, MD5, SHA-1, SHA-256, file name, file path, registry key, e-mail address.
 - **Copy** gives a value defanged. Values with `<`, `>`, `"` or control characters are refused.
 - Viewers can read the list; adding and changing needs the analyst role and is in the audit log.

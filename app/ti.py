@@ -540,12 +540,13 @@ def compact(value, kind, by_source):
 # ---------------- bulk jobs ----------------
 
 def new_job(case_id, kind, values, user):
+    """kind: ip or hash of a case, ioc for a list with both (case_id is then the investigation, or "iocs" for all)."""
     jid = hxstore.new_id()
     now = time.time()
     with store.db() as c:
         c.execute("INSERT INTO ti_jobs(id,case_id,kind,state,total,message,created_by,created,updated) VALUES(?,?,?,?,?,?,?,?,?)",
                   (jid, case_id, kind, "running" if values else "done", len(values), "Queued", user, now, now))
-        c.executemany("INSERT OR IGNORE INTO ti_queue(job_id,value,kind) VALUES(?,?,?)", [(jid, v, kind) for v in values])
+        c.executemany("INSERT OR IGNORE INTO ti_queue(job_id,value,kind) VALUES(?,?,?)", [(jid, v, kind_of(v)) for v in values])
     return jid
 
 
