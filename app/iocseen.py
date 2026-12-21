@@ -2,7 +2,7 @@
 
 Runs next to the parser (started by worker.py) at low priority. There is no job list: what has to be searched follows
 from the IOC lists and from what was searched before, so new IOCs, new collections and new parses are all covered.
-One pass over a collection takes all its open IOCs together.
+One pass over a collection takes all its open IOCs together. The same process compares the collections of a host (twins.py).
 
 A value counts only as a whole, as in ioc.mentions(): evil.com is not in notevil.com.
 """
@@ -12,7 +12,7 @@ import re
 import secrets
 import time
 
-from . import ioc, store
+from . import ioc, store, twins
 
 log = logging.getLogger("sungur.iocseen")
 PAUSE, RETRY = 3, 600      # seconds between looks for work; before a failed collection is tried again
@@ -192,9 +192,9 @@ def main_loop():
     ioc.init()
     while True:
         try:
-            busy = work_once()
+            busy = twins.work_once() or work_once()
         except Exception as e:  # noqa: BLE001  what is missing is found again on the next look
-            log.exception("IOC search: %s", e)
+            log.exception("IOC search or comparing collections: %s", e)
             busy = False
             time.sleep(30)
         if not busy:

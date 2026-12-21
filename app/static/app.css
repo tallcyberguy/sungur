@@ -551,6 +551,8 @@ tr.dim td { opacity: .6; }
 .ch-v-confirmed { fill: var(--bad); } .ch-v-suspicious { fill: var(--warn); } .ch-v-benign { fill: var(--ok); }
 .ch-brush { fill: color-mix(in srgb, var(--accent) 18%, transparent); stroke: var(--accent); pointer-events: none; }
 td.nowrap { white-space: nowrap; }
+table.tl.inv td:nth-child(2), table.tl.inv td:nth-child(4) { max-width: 150px; overflow: hidden; text-overflow: ellipsis; }
+table.tl.inv td.wrap { min-width: 300px; }
 
 /* investigator toolbox (toolbox.js): floating, above the drawer so both stay visible */
 .toolbox { position: fixed; top: 58px; left: 200px; width: min(680px, 94vw);  /* left of the row drawer by default */ max-height: calc(100vh - 80px);
@@ -598,3 +600,16 @@ button .ticell { flex-wrap: wrap; }
 .tiline:hover .mono { text-decoration: underline; }
 .tiseen { margin-top: 4px; }
 .toast { position: fixed; right: 20px; bottom: 20px; z-index: 60; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; }
+
+/* ---- investigation: all hosts together ---- */
+.hostdot { display: inline-block; width: 9px; height: 9px; border-radius: 3px; margin-right: 6px; vertical-align: baseline; }
+.nowrap { white-space: nowrap; }
+table.tl.inv td:nth-child(2), table.tl.inv td:nth-child(4) { max-width: 150px; overflow: hidden; text-overflow: ellipsis; }
+table.tl.inv td.wrap { min-width: 300px; }
+.invname { color: var(--text); }
+.jumpwrap { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 12px; align-items: start; }
+.jumpusers { max-height: 400px; overflow: auto; padding: 12px 10px; }
+.jumpusers table.t th, .jumpusers table.t td { padding-left: 6px; padding-right: 6px; }
+.jumpusers tr.sel td { background: var(--sel); }
+.jumpmap { width: 100%; border: 1px solid var(--line); border-radius: 8px; margin-top: 8px; }
+@media (max-width: 900px) { .jumpwrap { grid-template-columns: 1fr; } }

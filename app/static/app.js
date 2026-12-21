@@ -83,6 +83,8 @@ async function route() {
       await settingsPage();
     } else if (parts[0] === "iris" && parts[1]) {
       await irisPage(parts[1]);
+    } else if (parts[0] === "inv" && parts[1]) {
+      await invPage(parts[1], parts[2] || "overview", parts[3] || "");
     } else if (parts[0] === "iocs") {
       await iocPage(parts[1] || "");
     } else if (parts[0] === "users") {
@@ -134,10 +136,12 @@ async function home() {
     const exp = (fmt_) => `/api/investigations/${inv.id}/export/findings?format=${fmt_}&levels=critical,high,medium,low`;
     return h("div", { class: `inv ${inv.status === "closed" ? "closed" : ""}` },
       h("div", { class: "invhead" },
-        h("b", { class: "invname" }, inv.name),
+        h("a", { class: "invname", href: invUrl(inv.id), title: "All hosts together: timeline, connections, IOCs" }, h("b", {}, inv.name)),
         h("span", { class: "muted" }, `${plural(groups.length, "host")}${inv.cases.length > groups.length ? ` · ${plural(inv.cases.length, "collection")}` : ""} · ${done} done · ${when(inv.created)}`),
         h("div", { class: "spacer" }),
         can("analyst") ? h("button", { class: "ghost", title: "Add files to this investigation", onclick: () => panel.target(inv.id) }, "Add evidence") : null,
+        done ? h("a", { class: "btn ghost", href: invUrl(inv.id, "timeline"), title: "One timeline of all hosts and collections" }, "Timeline") : null,
+        done ? h("a", { class: "btn ghost", href: invUrl(inv.id, "connections"), title: "Who went from which computer to which" }, "Connections") : null,
         inv.iris ? h("a", { class: "pill info", href: inv.iris.url, target: "_blank", rel: "noopener noreferrer", title: `${inv.iris.name} · ${inv.iris.customer}` }, `IRIS #${inv.iris.id} ↗`) : null,
         h("a", { class: "btn ghost", href: `#/iocs/${inv.id}`, title: "IOCs found in marked items or added by hand" }, "IOCs"),
         irisOn && can("analyst") ? h("a", { class: "btn ghost", href: `#/iris/${inv.id}`, title: "Preview, then send hosts, marked items, IOCs, evidence entries and notes to a DFIR-IRIS case" }, inv.iris ? "Update IRIS" : "Send to IRIS") : null,
@@ -191,7 +195,7 @@ async function caseView(cid, tab, node) {
   setPoll(null);
   const c = await api(`/api/cases/${cid}`);
   iocKnown[cid] = c.investigation;
-  crumbs(h("span", {}, "›"), c.investigation_name ? h("a", { href: "#/", class: "muted" }, c.investigation_name) : null,
+  crumbs(h("span", {}, "›"), c.investigation_name ? h("a", { href: invUrl(c.investigation), class: "muted", title: "All hosts of this case" }, c.investigation_name) : null,
     c.investigation_name ? h("span", {}, "›") : null, h("b", {}, c.host || c.name),
     c.collections.length > 1 ? h("select", { title: "Collections of this host", style: "max-width:190px", onchange: (e) => (location.hash = `#/case/${e.target.value}/${tab}`) },
       c.collections.map((x) => h("option", { value: x.id, selected: x.id === cid }, `${SOURCE_LABEL[x.source_format] || x.source_format} · ${collectedAt(x.collected) || x.zip_name}`))) : null,
@@ -884,11 +888,14 @@ function fxButtons(add, flt) {
   return h("span", { class: "fx" }, b(false, "+", "Filter for this value"), b(true, "−", "Filter out this value"));
 }
 
-async function timelineView(cid, around) {
-  view = { name: "timeline", cid };
-  const f = await api(`/api/cases/${cid}/timeline/facets`);
+/** The timeline of one collection, or with inv (see investigation.js) of all hosts of an investigation. */
+async function timelineView(cid, around, inv) {
+  if (!inv) view = { name: "timeline", cid };
+  const url = inv ? `/api/investigations/${inv.id}/timeline` : `/api/cases/${cid}/timeline`, key = inv ? `inv ${inv.id}` : cid;
+  const off = () => (inv ? [...st.off].join(",") : "");
+  let f = await api(`${url}/facets?${new URLSearchParams({ off: inv && tState[key] ? [...tState[key].off].join(",") : "" })}`);
   if (!f.available) { main(h("div", { class: "page" }, h("div", { class: "banner warn" }, "No timeline yet: re-run detections from the Parser log tab."))); return; }
-  const st = tState[cid] || (tState[cid] = { start: "", end: "", q: "", groups: new Set(), subsOff: new Set(f.hide_subs), mft: false, onlyF: false, minLevel: "medium", offset: 0, order: "asc", focus: null, filters: [], zoom: [] });
+  const st = tState[key] || (tState[key] = { start: "", end: "", q: "", groups: new Set(), subsOff: new Set(f.hide_subs), mft: false, onlyF: !!inv, minLevel: "medium", offset: 0, order: "asc", focus: null, filters: [], zoom: [], off: new Set(), onlyNew: false });
   st.filters = st.filters || []; st.zoom = st.zoom || [];
   if (around) {
     const t = Date.parse(around.replace(" ", "T") + "Z") / 1000;
@@ -902,14 +909,16 @@ async function timelineView(cid, around) {
   main(h("div", { class: "page wide" }, ctl, pills, h("div", { class: "card", style: "margin-bottom:12px" }, hist, histInfo), tableBox));
   let timer = null;
   const allFilters = () => [...st.filters.filter((x) => !x.off), ...parseTlQuery(st.q)].map(({ label, off, ...x }) => x);
-  const params = () => new URLSearchParams({ start: st.start, end: st.end, groups: [...st.groups].join(","), subs_off: [...st.subsOff].join(",") || "none",
+  const hostAt = new Map(inv ? inv.hosts.flatMap((x, i) => x.cases.map((c) => [c.id, i])) : []), rowKey = (c, node, rid) => (inv ? `${c} ` : "") + markKey(node, rid);
+  const params = () => new URLSearchParams({ off: off(), new: st.onlyNew ? 1 : 0, start: st.start, end: st.end, groups: [...st.groups].join(","), subs_off: [...st.subsOff].join(",") || "none",
     mft: st.mft ? 1 : 0, only_findings: st.onlyF ? 1 : 0, min_level: st.minLevel, filters: JSON.stringify(allFilters()) });
-  const refresh = () => { st.offset = 0; drawPills(); loadHist(); loadRows(); };
+  const refresh = () => { st.offset = 0; drawPills(); Promise.all([loadHist(), loadRows()]).catch((e) => { if (inv) err(histInfo, e); else throw e; }); };
   const reload = () => { drawCtl(); refresh(); };
+  const loadFacets = async () => { f = await api(`${url}/facets?${new URLSearchParams({ off: off() })}`); if (document.body.contains(tableBox)) reload(); };
   let rowMarkCell = null;
   const onMarked = (e) => {
-    if (e.detail.cid !== cid || !document.body.contains(tableBox)) { window.removeEventListener("sungur:marked", onMarked); return; }
-    const td = tableBox.querySelector(`td.vcell[data-k="${CSS.escape(e.detail.key)}"]`);
+    if ((!inv && e.detail.cid !== cid) || !document.body.contains(tableBox)) { window.removeEventListener("sungur:marked", onMarked); return; }
+    const td = tableBox.querySelector(`td.vcell[data-k="${CSS.escape((inv ? `${e.detail.cid} ` : "") + e.detail.key)}"]`);
     if (!td || !rowMarkCell) return;
     const m = e.detail.mark || {};
     const [node, rid] = [e.detail.key.slice(0, e.detail.key.lastIndexOf(":")), e.detail.key.slice(e.detail.key.lastIndexOf(":") + 1)];
@@ -948,7 +957,15 @@ async function timelineView(cid, around) {
     const subsBox = h("details", { class: "subs" }, h("summary", {}, `Channels (${st.subsOff.size} hidden)`),
       h("div", { class: "subslist" }, f.subs.map((s) => h("label", {}, h("input", { type: "checkbox", checked: !st.subsOff.has(s.name),
         onchange: (e) => { e.target.checked ? st.subsOff.delete(s.name) : st.subsOff.add(s.name); reload(); } }), ` ${s.name} `, h("span", { class: "muted" }, fmt(s.count))))));
-    ctl.replaceChildren(
+    const flip = (ids) => { const hide = ids.some((id) => !st.off.has(id)); ids.forEach((id) => st.off[hide ? "add" : "delete"](id)); loadFacets(); };
+    const cases = inv ? inv.hosts.flatMap((x) => x.cases.map((c) => [x, c])) : [], fresh = cases.reduce((a, [, c]) => a + ((c.timeline || {}).new || 0), 0);
+    ctl.replaceChildren(!inv ? "" : h("div", { class: "frow", style: "margin-bottom:8px" },
+      h("div", { class: "chips", style: "margin:0" }, inv.hosts.map((x, i) => h("span", { class: `chip ${x.cases.some((c) => !st.off.has(c.id)) ? "on" : ""}`, title: "Show or hide this host", onclick: () => flip(x.cases.map((c) => c.id)) }, hostDot(i), x.name))),
+      cases.length > inv.hosts.length ? h("details", { class: "subs" }, h("summary", {}, `Collections (${st.off.size} hidden)`),
+        h("div", { class: "subslist" }, cases.map(([x, c]) => h("label", {}, h("input", { type: "checkbox", checked: !st.off.has(c.id), onchange: () => flip([c.id]) }), ` ${x.name} · ${collName(c)}`)))) : null,
+      cases.some(([, c]) => c.timeline && c.timeline.new != null) ? h("label", { class: "muted", title: "Rows that no earlier collection of the same kind has, for hosts collected more than once" }, h("input", { type: "checkbox", checked: st.onlyNew, onchange: (e) => { st.onlyNew = e.target.checked; reload(); } }), ` only new since the last collection (${fmt(fresh)})`) : null,
+      f.comparing ? h("span", { class: "muted small" }, h("span", { class: "spin" }), " Comparing collections: until this is done, rows can show twice.") : null,
+      f.failed.length ? h("span", { class: "small", style: "color:var(--warn)" }, `Could not read: ${f.failed.join(", ")}`) : null),
       h("div", { class: "frow" }, inp("start", "from (UTC)"), h("span", { class: "muted" }, "→"), inp("end", "to (UTC)"),
         st.zoom.length ? h("button", { class: "ghost", title: "Back to the previous range", onclick: () => { const [a, b] = st.zoom.pop(); setRange(a, b, false); } }, "⤺ Zoom out") : null,
         (st.start || st.end) ? h("button", { class: "ghost", onclick: () => { st.zoom = []; setRange("", "", false); } }, "All time") : null,
@@ -960,13 +977,14 @@ async function timelineView(cid, around) {
           h("option", { value: "" }, "Verdict…"), h("option", { value: "*" }, "any verdict"), VERDICTS.map(([v, l]) => h("option", { value: v }, l))),
         h("label", { class: "muted" }, h("input", { type: "checkbox", checked: st.onlyF, onchange: (e) => { st.onlyF = e.target.checked; reload(); } }), " only rows with findings ≥ "),
         h("select", { onchange: (e) => { st.minLevel = e.target.value; if (st.onlyF) reload(); } }, LEVELS.map((l) => h("option", { value: l, selected: l === st.minLevel }, l))),
+        inv ? h("span", { class: "muted" }, "or a verdict") : null,
         h("label", { class: "muted" }, h("input", { type: "checkbox", checked: st.mft, onchange: (e) => { st.mft = e.target.checked; reload(); } }), ` $MFT file creations (${fmt(f.mft_rows)})`),
         subsBox),
       h("div", { class: "chips" }, f.groups.map((g) => h("span", { class: `chip ${st.groups.has(g.name) ? "on" : ""}`,
         onclick: () => { st.groups.has(g.name) ? st.groups.delete(g.name) : st.groups.add(g.name); reload(); } }, g.name, h("span", { class: "muted" }, ` ${fmt(g.count)}`)))));
   }
   async function loadHist() {
-    const d = await api(`/api/cases/${cid}/timeline/hist?${params()}&bins=150`);
+    const d = await api(`${url}/hist?${params()}&bins=150`);
     if (!d.bins.length) { hist.replaceChildren(); histInfo.textContent = "No events."; return; }
     const max = Math.max(1, ...d.bins.map((b) => b[0]));
     const n = d.bins.length, edge = (i) => d.start + i * d.width;
@@ -1003,7 +1021,7 @@ async function timelineView(cid, around) {
     hist.onpointercancel = cancel;
   }
   async function loadRows() {
-    const d = await api(`/api/cases/${cid}/timeline?${params()}&offset=${st.offset}&limit=200&order=${st.order}`);
+    const d = await api(`${url}?${params()}&offset=${st.offset}&limit=200&order=${st.order}`);
     const cellF = (content, flt, cls) => h("td", { class: `cf ${cls || ""}` }, content, fxButtons(addFilter, flt));
     const markCell = (r) => [r.flevel ? h("span", {}, lvl(r.flevel)) : null,
       r.verdict ? h("span", { class: "vclick", title: "Filter on this verdict", onclick: (e) => { e.stopPropagation(); addFilter({ f: "verdict", v: r.verdict, neg: false }); } }, vbadge(r.verdict)) : null,
@@ -1018,15 +1036,17 @@ async function timelineView(cid, around) {
         p.trim() ? fxButtons(addFilter, { f: "summary", v: p.trim() }) : null)));
     };
     tableBox.replaceChildren(
-      h("table", { class: "g tl" }, h("tr", {}, h("th", { onclick: () => { st.order = st.order === "asc" ? "desc" : "asc"; st.offset = 0; loadRows(); } }, "Time (UTC) ", h("span", { class: "arr" }, st.order === "asc" ? "▲" : "▼")),
-        ["", "Artifact", "Time type", "Summary"].map((x) => h("th", {}, x))),
+      h("table", { class: `g tl ${inv ? "inv" : ""}` }, h("tr", {}, h("th", { onclick: () => { st.order = st.order === "asc" ? "desc" : "asc"; st.offset = 0; loadRows(); } }, "Time (UTC) ", h("span", { class: "arr" }, st.order === "asc" ? "▲" : "▼")),
+        [...(inv ? ["Host"] : []), "", "Artifact", "Time type", "Summary"].map((x) => h("th", {}, x))),
         d.rows.map((r) => {
           const tr = h("tr", { onclick: () => {
             if (String(window.getSelection() || "").trim()) return;  // selecting text is not a click
             document.querySelectorAll("table.g tr.sel").forEach((x) => x.classList.remove("sel")); tr.classList.add("sel");
-            openRow(cid, r.node, r.row_id, r.label, null, { onFilter: addFilter }); } },
+            openRow(r.case || cid, r.node, r.row_id, inv ? `${r.host} · ${r.label}` : r.label, null, { onFilter: addFilter }); } },
             h("td", { class: "ts" }, (r.ts || "").slice(0, 23)),
-            h("td", { class: "cf vcell", "data-k": markKey(r.node, r.row_id) }, ...markCell(r)),
+            inv ? h("td", { title: r.host + (r.also.length ? `: the same row is in ${r.also.length + 1} collections of this host` : "") }, hostDot(hostAt.get(r.case) || 0), r.also.length ? h("span", { class: "muted small" }, `×${r.also.length + 1} `) : null,
+              h("a", { href: `#/case/${r.case}/timeline/${encodeURIComponent(r.ts)}`, title: `${r.host} alone, 30 minutes around this row`, onclick: (e) => e.stopPropagation() }, r.host)) : null,
+            h("td", { class: "cf vcell", "data-k": rowKey(r.case, r.node, r.row_id) }, ...markCell(r)),
             cellF(h("span", { class: "muted", title: r.sub ? `${r.label} · ${r.sub}` : r.label }, r.sub ? r.sub.replace(/^Microsoft-Windows-/, "") : r.label),
               r.sub ? { f: "channel", v: r.sub } : { f: "artifact", v: r.node, label: r.label }),
             cellF(h("span", { class: "muted small" }, r.desc), { f: "type", v: r.desc }),
@@ -1034,6 +1054,7 @@ async function timelineView(cid, around) {
           return tr;
         })),
       h("div", { class: "pager" }, h("span", { class: "muted" }, d.total ? `${fmt(st.offset + 1)}–${fmt(Math.min(st.offset + 200, d.total))} of ${fmt(d.total)}` : "0 events"),
+        inv && !d.total && st.onlyF ? h("button", { onclick: () => { st.onlyF = false; reload(); } }, "Show rows without findings too") : null,
         h("button", { disabled: st.offset === 0, onclick: () => { st.offset = Math.max(0, st.offset - 200); loadRows(); } }, "‹ Prev"),
         h("button", { disabled: st.offset + 200 >= d.total, onclick: () => { st.offset += 200; loadRows(); } }, "Next ›")));
     if (st.focus) {  // highlight the first event at or after the jump target
@@ -1058,6 +1079,13 @@ async function timelineView(cid, around) {
   const obs = new MutationObserver(() => { if (!document.body.contains(tableBox)) { pop.remove(); obs.disconnect(); } });
   obs.observe(document.body, { childList: true, subtree: true });
   drawCtl(); drawPills();
+  if (inv && f.comparing) setPoll(async () => {
+    const n = await api(`/api/investigations/${inv.id}`);
+    if (n.comparing || !document.body.contains(tableBox)) return;
+    setPoll(null);
+    inv = n;
+    await loadFacets();
+  }, 3000);
   await Promise.all([loadHist(), loadRows()]);
 }
 
