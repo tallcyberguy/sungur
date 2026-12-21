@@ -167,19 +167,17 @@ class Work(Base):
         """Started the way worker.py does it: without the settings of the web server."""
         self.add("evil.exe")
         env = {k: v for k, v in os.environ.items() if k not in ("SUNGUR_ADMIN_PASSWORD", "SUNGUR_ALLOW_DEFAULT_PASSWORD", "SUNGUR_SECRET")}
+        env["SUNGUR_DATA"] = str(store.DATA)  # other test modules change the variable
         store.close_case_db(self.a), store.close_case_db(self.b)
         p = subprocess.Popen([sys.executable, "-m", "app.iocseen"], env=env, stderr=subprocess.PIPE, text=True)
         try:
-            for line in p.stderr:
-                if "1 IOCs searched" in line and self.b in line or "Traceback" in line or "refusing" in line:
-                    break
-            for _ in range(50):
-                if not iocapi.listing(self.iid)["searching"]:
-                    break
-                time.sleep(.2)
+            end = time.time() + 40
+            while iocapi.listing(self.iid)["searching"] and p.poll() is None and time.time() < end:
+                time.sleep(.3)
         finally:
             p.kill()
-            p.communicate()
+            log = p.communicate()[1]
+        self.assertEqual(iocapi.listing(self.iid)["searching"], 0, log)
         self.assertEqual(self.seen()["evil.exe"], [("PC-1", "t", 2)])
 
     def test_the_search_never_writes_the_marks(self):
