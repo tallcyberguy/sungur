@@ -9,6 +9,12 @@ const ROLE_HELP = {
   admin: "everything, plus tenants, settings, users, and approving containment",
 };
 
+const MFA_HELP = {
+  on: "Signs in with password and authenticator code",
+  off: "No authenticator app yet: asked to set one up at the next sign-in",
+  exempt: "The master admin signs in with its password only",
+};
+
 function modal(title, ...body) {
   const close = () => wrap.remove();
   const wrap = h("div", { class: "modal-bg", onclick: (e) => e.target === wrap && close() },
@@ -59,11 +65,17 @@ async function usersPage() {
         h("td", {}, env ? pill(u.break_glass ? ".env · break-glass" : ".env", "info") : pill("Sungur", "muted")),
         h("td", { title: ROLE_HELP[u.role] || "" }, roleSel),
         h("td", {}, env ? pill("active", "ok") : status),
+        h("td", { title: MFA_HELP[u.mfa] || "" }, u.mfa === "on" ? pill("on", "ok") : u.mfa === "exempt" ? pill("password only", "info") : pill("not set up", "warn")),
         h("td", { class: "small", style: "white-space:nowrap", title: when(u.last_sign_in) }, u.last_sign_in ? ago(u.last_sign_in) : h("span", { class: "muted" }, "never")),
         h("td", { class: "small muted", style: "white-space:nowrap", title: u.created ? `${when(u.created)}${u.created_by ? ` by ${u.created_by}` : ""}` : "" },
           u.created ? new Date(u.created * 1000).toLocaleDateString("en-GB") : ""),
-        h("td", { style: "text-align:right;white-space:nowrap" }, env || own ? h("span", { class: "muted small" }, own ? "you" : "change in .env") : [
-          h("button", { class: "small", onclick: async () => {
+        h("td", { style: "text-align:right;white-space:nowrap" }, own ? h("span", { class: "muted small" }, "you") : [
+          env ? h("span", { class: "muted small" }, "change in .env") : null,
+          u.mfa === "on" ? [" ", h("button", { class: "small", title: "Lost phone: they set up two-step sign-in again at the next sign-in", onclick: async () => {
+            if (!confirm(`Reset two-step sign-in for ${u.username}? Their sessions end now; at the next sign-in they enter their password and set up their authenticator app again.`)) return;
+            try { await jsend(`/api/users/${encodeURIComponent(u.username)}/mfa-reset`, {}); flash(msg, `Two-step sign-in reset for ${u.username}.`); draw(); } catch (e) { err(msg, e); }
+          } }, "Reset MFA")] : null,
+          env ? null : [" ", h("button", { class: "small", onclick: async () => {
             if (!confirm(`Reset the password of ${u.username}? Their sessions end now, and they must set a new password at the next sign-in.`)) return;
             try { const r = await jsend(`/api/users/${encodeURIComponent(u.username)}/reset`, {}); showTempPassword(r.username, r.password, draw); } catch (e) { err(msg, e); }
           } }, "Reset password"), " ",
@@ -71,10 +83,10 @@ async function usersPage() {
             const off = !u.disabled;
             if (off && !confirm(`Disable ${u.username}? They are signed out everywhere and cannot sign in until enabled again.`)) return;
             try { await jsend(`/api/users/${encodeURIComponent(u.username)}`, { disabled: off }, "PATCH"); flash(msg, `${u.username} ${off ? "disabled" : "enabled"}.`); draw(); } catch (e) { err(msg, e); }
-          } }, u.disabled ? "Enable" : "Disable")]));
+          } }, u.disabled ? "Enable" : "Disable")]]));
     });
     box.replaceChildren(h("div", { class: "card", style: "overflow-x:auto" }, h("table", { class: "t", style: "width:100%" },
-      h("tr", {}, ["User", "Source", "Role", "Status", "Last sign-in", "Created", ""].map((x) => h("th", {}, x))), rows)),
+      h("tr", {}, ["User", "Source", "Role", "Status", "Two-step", "Last sign-in", "Created", ""].map((x) => h("th", {}, x))), rows)),
     h("p", { class: "muted small" }, Object.entries(ROLE_HELP).map(([r, t]) => h("span", { style: "margin-right:16px" }, h("b", {}, r), `: ${t}`))));
   }
 
