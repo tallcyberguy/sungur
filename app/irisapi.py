@@ -102,16 +102,24 @@ def preview(iid: str, request: Request):
     inv, items, pending = investigation(iid)
     linked = iris.links().get(iid)
     sent = iris.sent_items(linked["id"]) if linked else {}
+    no = iris.declined(iid)
     for i in items:
         old = sent.get(i["key"])
-        i["state"] = "new" if not old else "sent" if old["hash"] == i["hash"] else "changed"
+        if i["key"] in no:
+            i["tick"] = False
+        # an IOC is shared with other cases, so Sungur never updates one: once sent it stays sent
+        i["state"] = "new" if not old else "sent" if old["hash"] == i["hash"] or i["kind"] == "ioc" else "changed"
+    here = {i["key"] for i in items}
+    unmarked = sorted(r["iris_id"] for k, r in sent.items() if k not in here and k.startswith("event:")
+                      and k.split(":", 2)[1] in inv["hosts"])
     out = {"name": inv["name"], "items": items, "pending": pending, "iris": linked, "job": iris.last_job(iid),
-           "compromise": list(iris.COMPROMISE)}
+           "compromise": list(iris.COMPROMISE), "tlps": iris.TLPS, "ip_types": iris.IP_TYPES, "unmarked": unmarked}
 
     def lists():
         cl = iris.client()
         cl.check_version()
         out["asset_types"] = sorted(t for t in cl.asset_types() if "account" not in t.lower())
+        out["categories"] = list(cl.categories())
         if not linked:
             out.update(customers=cl.customers(), templates=cl.templates(),
                        cases=[{k: c[k] for k in ("id", "name", "customer", "state")} for c in cl.cases()
@@ -136,8 +144,10 @@ class NewCase(BaseModel):
 class Pick(BaseModel):
     key: str
     hash: str                  # of the item the analyst saw
-    type: str = ""             # assets only
-    compromise: str = ""
+    type: str = ""             # assets and IP addresses
+    compromise: str = ""       # assets
+    tlp: str = ""              # IOCs
+    category: str = ""         # events; empty keeps what Sungur suggests, or what the event has in IRIS
 
 
 class SendReq(BaseModel):
@@ -161,7 +171,15 @@ def send(iid: str, req: SendReq, request: Request):
             if p.compromise and p.compromise not in iris.COMPROMISE:
                 raise HTTPException(400, "unknown compromise status")
             it["body"].update({k: v for k, v in (("type", p.type), ("compromise", p.compromise)) if v})
+        elif it["kind"] == "ioc":
+            is_ip = it["body"]["type"] in iris.IP_TYPES
+            if (p.tlp and p.tlp not in iris.TLPS) or (p.type and p.type not in (iris.IP_TYPES if is_ip else [it["body"]["type"]])):
+                raise HTTPException(400, "unknown IOC type or TLP")
+            it["body"].update({k: v for k, v in (("type", p.type), ("tlp", p.tlp)) if v})
+        elif it["kind"] == "event" and p.category:
+            it["body"].update(category=p.category[:100], chosen=True)
         out.append(it)
+    out.sort(key=lambda i: iris.KINDS.index(i["kind"]))  # events link to assets and IOCs, so those go first
     if not out:
         raise HTTPException(400, "nothing selected")
     linked, target = iris.links().get(iid), {}
@@ -185,6 +203,9 @@ def send(iid: str, req: SendReq, request: Request):
                 raise HTTPException(400, "this case template is no longer in IRIS")
             target = {"new": {"name": name, "customer": customer["id"], "customer_name": customer["name"],
                               "template": req.new.template, "ticket": iris.clean(req.new.ticket).strip()[:100]}}
+    chosen, sent = {i["key"] for i in out}, iris.sent_items(linked["id"]) if linked else {}
+    iris.set_declined(iid, [i["key"] for i in items if i["key"] not in chosen
+                            and (i["key"] not in sent or sent[i["key"]]["hash"] != i["hash"])])
     jid = iris.queue(iid, target, out, user)
     kinds = {k: sum(i["kind"] == k for i in out) for k in iris.KINDS}
     hxstore.audit(user, "iris.send", None, inv["name"], "queued",
