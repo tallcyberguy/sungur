@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import auth, chronicle as chron, combined, dashboard, hxapi, hxstore, ioc, iocapi, iocseen, iris, irisapi, mfa, store, ti, tiapi, tihash, usersapi
+from . import auth, chronicle as chron, combined, dashboard, hxapi, hxstore, ioc, iocapi, iocseen, iris, irisapi, mfa, spread, store, ti, tiapi, tihash, usersapi
 
 STATIC = Path(__file__).parent / "static"
 app = FastAPI(title="Sungur", docs_url=None, redoc_url=None)
@@ -55,6 +55,7 @@ app.include_router(irisapi.router)
 ioc.init()
 app.include_router(iocapi.router)
 app.include_router(combined.router)
+app.include_router(spread.router)
 app.include_router(usersapi.router)
 
 STATE_ORDER = ["not_uploaded", "missing_in_zip", "partial", "sparse", "empty", "complete"]
@@ -446,7 +447,7 @@ def node_meta(cur, node):
 
 @app.get("/api/cases/{cid}/nodes/{node}/rows")
 def rows(cid: str, node: str, offset: int = 0, limit: int = 100, sort: str = "", dir: str = "asc",
-         q: str = "", ioc: str = ""):
+         q: str = "", ioc: str = "", part: int = 0):
     cur = need_db(cid)
     table, label, group, hide, status, note, count = node_meta(cur, node)
     if not table:
@@ -461,8 +462,8 @@ def rows(cid: str, node: str, offset: int = 0, limit: int = 100, sort: str = "",
         where = ("WHERE concat_ws(' | ', " + ", ".join(f"CAST({qi(c)} AS VARCHAR)" for c in names)
                  + ") ILIKE ?")
         params.append(f"%{q}%")
-    if ioc:  # the rows that count for this IOC on the list
-        cond, p = iocseen.where(cur, table, ioc[:1000])
+    if ioc:  # the rows that count for this IOC on the list, or that the search over all hosts found
+        cond, p = iocseen.where(cur, table, ioc[:1000], bool(part))
         where, params = (f"{where} AND {cond}" if where else f"WHERE {cond}"), params + p
     order = "row_id" if "row_id" in names else "1"
     if sort and sort in names:

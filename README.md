@@ -229,6 +229,16 @@ Click the name of an investigation on the Cases page, or **Timeline** and **Conn
   rows stay side by side.
 - The worker compares the collections by itself after processing. Until it is done, rows can show twice.
 
+**Findings:** every rule with the hosts it hit, for example "4 of 6". Order by severity, by most or fewest hosts, or by time.
+- Click a rule for its hosts, and a host for the hits there. **Suppress** hides a rule on all hosts of the investigation.
+- A hit that two collections of one host share (same rule, time and text) counts once. A row marked benign does not count.
+
+**Search:** one hash, address, account, file name or text in every artifact of every host, not only in the timeline. The
+host with the earliest time comes first. Click a host for the artifacts, and an artifact for the rows.
+- An IP address has to match as a whole: `10.0.0.1` is not in `10.0.0.12`. Everything else is also found inside a longer
+  text, `john.doe` also in `CORP\john.doe`. **whole value only** changes that.
+- It looks at the text of the parsed artifacts, not into the collected files themselves.
+
 **Connections:** who went from which computer to which. Pick a user to see each jump in order, as a map and as a list, with
 the jump that brought the user to the computer before.
 - A jump is one session: RDP, SSH, WinRM, WMI, VNC. Events with the same start, target and user that are at most 5
@@ -544,6 +554,7 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/`, tick it and click **Imp
 | `app/ioc.py`, `app/iocapi.py`, `app/static/ioc.js` | IOC list: reading values, finding them in rows, storage; API; page and dialog |
 | `app/iocseen.py` | Searches all collections for the IOCs on the lists; started by the worker at low priority |
 | `app/combined.py`, `app/static/investigation.js` | All hosts of an investigation: overview, timeline and connections, API and pages |
+| `app/spread.py` | Findings by rule over all hosts, and the search in every artifact of a collection |
 | `app/twins.py` | Which timeline rows the collections of one host have in common; runs in the `app/iocseen.py` process |
 | `app/jumps.py` | Jumps of users between computers, from the connection events of all hosts |
 | `app/static/iris.js` | Send to IRIS page and its settings card |

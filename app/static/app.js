@@ -433,7 +433,7 @@ function selectNode(node) {
 
 async function loadGrid(cid, node, st) {
   const pane = $("#gridPane");
-  const qs = new URLSearchParams({ offset: st.offset, limit: st.limit, sort: st.sort, dir: st.dir, q: st.q, ioc: st.ioc || "" });
+  const qs = new URLSearchParams({ offset: st.offset, limit: st.limit, sort: st.sort, dir: st.dir, q: st.q, ioc: st.ioc || "", part: st.part ? 1 : 0 });
   let d;
   try { d = await api(`/api/cases/${cid}/nodes/${encodeURIComponent(node)}/rows?${qs}`); }
   catch (e) { pane.replaceChildren(h("div", { class: "empty" }, e.message)); return; }
@@ -444,7 +444,7 @@ async function loadGrid(cid, node, st) {
   const head = h("div", { class: "gridbar" },
     h("div", {}, h("div", { class: "path" }, d.group), h("h2", {}, d.label)),
     h("span", { class: "pill muted" }, `${fmt(d.total)} rows`),
-    st.ioc ? h("button", { class: "small", title: "Only rows with this IOC. Click to show all rows", style: "max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap", onclick: () => { st.ioc = ""; st.offset = 0; loadGrid(cid, node, st); } }, `IOC: ${st.ioc} ✕`) : null,
+    st.ioc ? h("button", { class: "small", title: `Only rows with this ${st.found ? "text" : "IOC"}. Click to show all rows`, style: "max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap", onclick: () => { st.ioc = ""; st.offset = 0; loadGrid(cid, node, st); } }, `${st.found ? "Found" : "IOC"}: ${st.ioc} ✕`) : null,
     h("div", { class: "spacer" }), d.columns.length ? filter : null);
   if (!d.columns.length) {
     pane.replaceChildren(head, h("div", { class: "empty" }, d.note || (d.status === "empty" ? "Not collected" : "No data")));
