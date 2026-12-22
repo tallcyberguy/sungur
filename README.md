@@ -72,8 +72,11 @@ A Velociraptor offline collector built for Linux is accepted like a Windows one.
 | `Linux.Sys.BashHistory` | Shell history rules |
 | `Linux.Ssh.KnownHosts`, `Linux.Applications.Docker.Info` / `.Ps` | Velociraptor result tables |
 
-`Linux.Forensics.Targets` overlaps UAC and misses `wtmp`, `btmp` and the audit log; files it uploads under
-`uploads/auto/` are still parsed if present.
+`Linux.Forensics.Targets` overlaps UAC and misses `wtmp`, `btmp` and the audit log, but on the test host it was the
+only artifact that brought the Firefox profile (history, cookies): collect it too. Its files are under `uploads/auto/`.
+
+If the collected host itself runs Sungur, files inside its case and evidence folders are left out, because they are
+evidence of other hosts. Collection health says how many and from which folders.
 
 Tables built for Linux (evidence tree):
 
@@ -83,9 +86,20 @@ Tables built for Linux (evidence tree):
   login shell and privileged groups (sudo, wheel, adm, docker, lxd);
 - **Persistence**: one row per meaningful line of cron, systemd `Exec*=` lines, `rc.local`, `ld.so.preload`, shell
   profiles, sudoers, PAM, udev `RUN`, XDG autostart, motd, `authorized_keys` and `sshd_config`, with the file's times;
+- **systemd journal**: read by Sungur's own reader (`app/pipeline/journal.py`), because Plaso drops the rest of a file
+  after one field that is not UTF-8 text. Besides message, program and pid it keeps the unit, executable, command line,
+  uid, login uid and session; other fields are in the `fields` column. The number of entries read is compared with the
+  count in each file's header, and a file that falls short is listed in Collection health;
+- **User activity**: vim commands, searches, copied text and edited files, files moved to the Trash, recently used files
+  (GTK), `less` history and the hosts `wget` reached over HTTPS, per user;
+- **Last logon per account** (`/var/log/lastlog`);
+- **Service logs**: xrdp, PostgreSQL and libvirt / QEMU. xrdp sessions also appear in Connections as RDP;
 - **Executable hashes** (UAC `hash_executables`) and **Live response** (UAC command output, one row per line).
 
-Plaso runs with its Linux parsers (systemd journal, `wtmp`/`btmp`, syslog and `auth.log`, the audit log, apt and dpkg,
+xrdp and Trash entries hold local time. Sungur converts them with `/etc/localtime`, else `timedatectl` from UAC, else
+`/etc/timezone`; the pipeline log names the zone used.
+
+Plaso runs with its Linux parsers (`wtmp`/`btmp`, syslog and `auth.log`, the audit log, apt and dpkg,
 shell history, Docker logs, SQLite browser history). Own rules for Linux are in `app/rules/linux.yaml`: accounts with
 UID 0 or no password, persistence entries that download code, open a shell or run from temporary folders,
 `ld.so.preload`, passwordless sudo, PAM `pam_exec`, SSH key options, unusual SUID files, executables in `/tmp` or
@@ -560,7 +574,7 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/`, tick it and click **Imp
 | `app/static/iris.js` | Send to IRIS page and its settings card |
 | `app/static/toolbox.js`, `app/static/ti.js` | Investigator Toolbox; threat intel UI |
 | `app/dashboard.py` | `/api/dashboard`: the dashboard and TV mode summary (read-only, from app.db) |
-| `app/pipeline/` | intake, extract, plaso_stage, mft_stage, usn_stage, gaps, velo_results, registry, connections, detect; `kape_source`, `evtx_source`, `mans_source` adapt the other input formats |
+| `app/pipeline/` | intake, extract, plaso_stage, mft_stage, usn_stage, gaps, velo_results, registry, connections, detect; `kape_source`, `evtx_source`, `mans_source` adapt the other input formats; `linux_source`, `journal`, `linux_activity` handle Linux collections |
 | `app/rules/` | Own SQL detection rules (YAML) |
 | `app/findings.yaml` | Level overrides, suppressions, list settings, hidden timeline channels |
 | `app/nodes.yaml` | Evidence tree: Plaso data_type to group/label/columns |
@@ -568,7 +582,7 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/`, tick it and click **Imp
 
 ## Development
 
-Tests: `python -m unittest tests.test_ti tests.test_tihash tests.test_security tests.test_tls tests.test_users tests.test_mfa tests.test_evidence tests.test_iris` (needs `requirements.txt`) and `node --test tests/toolbox.test.js`.
+Tests: `python -m unittest tests.test_ti tests.test_tihash tests.test_security tests.test_tls tests.test_users tests.test_mfa tests.test_evidence tests.test_iris tests.test_linux` (needs `requirements.txt`) and `node --test tests/toolbox.test.js`.
 CI runs both, plus `ruff check --select F`, on every pull request; the Security workflow adds Trivy and pip-audit.
 The Image scan workflow builds the Docker image and runs Trivy on it weekly and when the Dockerfile or `requirements.txt` changes.
 

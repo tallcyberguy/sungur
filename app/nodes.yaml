@@ -145,8 +145,6 @@ plaso:
   # ---- Linux
   syslog:line:
     {group: Event logs, label: Syslog / auth.log, columns: [Content Modification Time, reporter, pid, body, hostname]}
-  systemd:journal:
-    {group: Event logs, label: systemd journal, columns: [Content Modification Time, reporter, pid, body, hostname]}
   syslog:ssh:login:
     {group: Accounts, label: SSH logons (auth.log), columns: [Content Modification Time, username, ip_address, port, authentication_method, protocol, body]}
   syslog:ssh:failed_connection:
