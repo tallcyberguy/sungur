@@ -368,24 +368,41 @@ def linux_events(tabs):
                   NULL, NULL, coalesce(ProcInfo.Name, CallChain), 'velociraptor:netstat',
                   concat_ws(' ', Status, 'pid ' || Pid, left(ProcInfo.CommandLine, 200)),
                   'velo_linux_network_netstatenriched', CAST(row_id AS VARCHAR) FROM {qi(t)}""")
-    # sshd logons and failures from syslog / auth.log; the journal only when there is no syslog (same lines).
+    # sshd logons and failures from syslog / auth.log. The journal holds the same lines and often reaches further
+    # back, so it only adds what is older than the first sshd line there (everything when there is no syslog).
     # Plaso's ssh plugin misses ISO-timestamped auth.log (Ubuntu 22.04+), so the generic lines are read here.
-    src = tabs.get("syslog_line") or tabs.get("systemd_journal")
-    node = "syslog_line" if tabs.get("syslog_line") else "systemd_journal"
-    if src:
-        label = "auth.log" if node == "syslog_line" else "journal"
-        ok = r"^Accepted (\S+) for (\S+) from (\S+) port (\d+)"
-        bad = (r"^(?:Failed (?:\S+) for (?:invalid user )?(\S+)|Invalid user (\S*)) from (\S+) port (\d+)")
-        where = "reporter LIKE 'sshd%' AND (source IS NULL OR NOT starts_with(source, '/var/lib/'))"
+    ok = r"^Accepted (\S+) for (\S+) from (\S+) port (\d+)"
+    bad = (r"^(?:Failed (?:\S+) for (?:invalid user )?(\S+)|Invalid user (\S*)) from (\S+) port (\d+)")
+    where = "reporter LIKE 'sshd%' AND (source IS NULL OR NOT starts_with(source, '/var/lib/'))"
+    syslog, src = tabs.get("syslog_line"), None
+    for node, label in (("syslog_line", "auth.log"), ("systemd_journal", "journal")):
+        t = tabs.get(node)
+        if not t:
+            continue
+        src = t
+        cond = where
+        if syslog and node == "systemd_journal":
+            cond += (f""" AND "Content Modification Time" < coalesce((SELECT min("Content Modification Time") FROM {qi(syslog)}
+                     WHERE {where}), TIMESTAMP '9999-01-01')""")
         out.append(f"""SELECT CAST("Content Modification Time" AS VARCHAR), 'in', 'SSH', 'success', NULL, NULL,
                   regexp_extract(body, {ql(ok)}, 3), regexp_extract(body, {ql(ok)}, 4), NULL,
                   regexp_extract(body, {ql(ok)}, 2), 'sshd', {ql(label)}, regexp_extract(body, {ql(ok)}, 1),
-                  {ql(node)}, CAST(row_id AS VARCHAR) FROM {qi(src)} WHERE {where} AND regexp_matches(body, {ql(ok)})""")
+                  {ql(node)}, CAST(row_id AS VARCHAR) FROM {qi(t)} WHERE {cond} AND regexp_matches(body, {ql(ok)})""")
         out.append(f"""SELECT CAST("Content Modification Time" AS VARCHAR), 'in', 'SSH', 'failed', NULL, NULL,
                   regexp_extract(body, {ql(bad)}, 3), regexp_extract(body, {ql(bad)}, 4), NULL,
                   coalesce(nullif(regexp_extract(body, {ql(bad)}, 1), ''), regexp_extract(body, {ql(bad)}, 2)),
-                  'sshd', {ql(label)}, left(body, 200), {ql(node)}, CAST(row_id AS VARCHAR) FROM {qi(src)}
-                  WHERE {where} AND regexp_matches(body, {ql(bad)})""")
+                  'sshd', {ql(label)}, left(body, 200), {ql(node)}, CAST(row_id AS VARCHAR) FROM {qi(t)}
+                  WHERE {cond} AND regexp_matches(body, {ql(bad)})""")
+    # xrdp: remote desktop sessions into this host (sesman logs the account and the client address)
+    t = tabs.get("linux_service_logs")
+    if t:
+        ok = r"access granted\): username (\S+), ip (?:::ffff:)?(\S+?):(\d+)(?: |$)"
+        bad = r"AUTHFAIL: user=(\S*) ip=(?:::ffff:)?(\S+?)(?: |$)"
+        for rx, result, port in ((ok, "success", f"regexp_extract(message, {ql(ok)}, 3)"), (bad, "failed", "NULL")):
+            out.append(f"""SELECT CAST("Event Time" AS VARCHAR), 'in', 'RDP', {ql(result)}, NULL, NULL,
+                  regexp_extract(message, {ql(rx)}, 2), {port}, NULL, regexp_extract(message, {ql(rx)}, 1), 'xrdp',
+                  'xrdp', left(message, 200), 'linux_service_logs', CAST(row_id AS VARCHAR) FROM {qi(t)}
+                  WHERE service = 'xrdp-sesman' AND regexp_matches(message, {ql(rx)})""")
     # wtmp / btmp (type 7 = user logon; btmp holds failed logons) only when auth.log is missing: same events
     t = tabs.get("linux_utmp_event")
     if t and not src:

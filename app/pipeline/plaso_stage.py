@@ -17,7 +17,8 @@ from . import REGISTRY, ql, qi, slug
 
 PARSERS = ("winevtx,winreg,prefetch,lnk,olecf,custom_destinations,recycle_bin,esedb,sqlite,text,"
            "windefender_history,winpca_db0,winpca_dic,winjob")
-LINUX_PARSERS = ("systemd_journal,utmp,text/syslog,text/syslog_traditional,text/apt_history,text/dpkg,"
+# the systemd journal is read by journal.py: Plaso drops the rest of a file after one field that is not UTF-8
+LINUX_PARSERS = ("utmp,text/syslog,text/syslog_traditional,text/apt_history,text/dpkg,"
                  "text/bash_history,text/zsh_extended_history,text/selinux,text/vsftpd,text/popularity_contest,"
                  "text/snort_fastlog,jsonl,sqlite")
 EPOCH = dt.datetime(1970, 1, 1)

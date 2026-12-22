@@ -99,6 +99,8 @@ def run(ctx):
                 stats["skipped"] += 1
                 skipped.append(rel)
                 continue
+            if linux and linux_source.skip_nested(rest, info.file_size, stats):
+                continue
             low = [p.lower() for p in rest]
             if linux:
                 base, key = ctx.fs, "files"
@@ -131,6 +133,8 @@ def run(ctx):
     if skipped:
         ctx.info["extract_skipped"] = skipped[:200]
     if linux:
+        if w := linux_source.nested_warning(stats):
+            ctx.warnings.append(w)
         return (f"{stats['files']} files, {stats['uac_archives']} UAC archive(s) with {stats['uac_files']} output "
                 f"files ({stats['uac_skipped']} links/specials skipped), {stats['results']} result sets")
     return (f"{stats['files']} files, {stats['ntfs']} NTFS metadata, {stats['excluded']} excluded, "

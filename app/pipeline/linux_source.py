@@ -14,6 +14,8 @@ Stage "linux" (this module's run) builds
                     profiles, sudoers, PAM, udev, XDG autostart, motd and authorized_keys
   l_exec_hashes     MD5/SHA1 of executables (UAC hash_executables)
   l_live_response   UAC live-response command output, one row per line
+  p_systemd_journal the systemd journal, every entry (journal.py)
+  l_user_activity, l_lastlog, l_service_logs   (linux_activity.py)
 and adds file and process times to the case timeline.
 """
 import csv
@@ -24,10 +26,14 @@ import tarfile
 import time
 from pathlib import Path, PurePosixPath
 
+from . import journal, linux_activity
 
 ROOT = "linux"   # fs/<ROOT>/... holds the host's file system
 UAC_RE = re.compile(r"^uac-.*\.tar(\.gz)?$")
 MAX_LINE = 2000
+# A Sungur server that is itself collected: its case folders hold evidence of other hosts. Parsed as this host's
+# files they would show up as its activity. Case and evidence ids are 12 hex digits (store.py).
+NESTED_RE = re.compile(r"^(.*?/(?:cases/[0-9a-f]{12}(?=/(?:extracted|parsed|logs|original)/)|evidence/[0-9a-f]{12}(?=/)))")
 
 
 def is_linux(info: dict) -> bool:
@@ -50,6 +56,27 @@ def _safe(parts):
     return parts and not any(p in ("", ".", "..") or "\x00" in p for p in parts)
 
 
+def skip_nested(parts, size, stats):
+    """True for a file inside a Sungur case or evidence folder on the collected host; counted per folder."""
+    m = NESTED_RE.match("/" + "/".join(parts))
+    if not m:
+        return False
+    e = stats.setdefault("nested", {}).setdefault(m.group(1), [0, 0])
+    e[0] += 1
+    e[1] += size
+    return True
+
+
+def nested_warning(stats):
+    nested = stats.get("nested")
+    if not nested:
+        return None
+    files, size = (sum(v[i] for v in nested.values()) for i in (0, 1))
+    return (f"{files:,} files ({size / 1e6:.0f} MB) left out: they are in Sungur's own case folders on this host and "
+            f"hold evidence of other hosts. Folders: " + ", ".join(sorted(nested)[:10])
+            + (f" and {len(nested) - 10} more" if len(nested) > 10 else ""))
+
+
 def unpack_uac(ctx, tar_path: Path, stats: dict):
     """Stream the UAC archive: only regular files, no links or devices, no path escapes."""
     fs_root = (ctx.fs / ROOT).resolve()
@@ -66,6 +93,8 @@ def unpack_uac(ctx, tar_path: Path, stats: dict):
                 base, rest = uac_root, parts
             if not _safe(rest):
                 stats["uac_skipped"] += 1
+                continue
+            if base == fs_root and skip_nested(rest, m.size, stats):
                 continue
             dest = base.joinpath(*rest)
             if not dest.resolve().is_relative_to(base):
@@ -246,7 +275,8 @@ def persistence(ctx):
     con = ctx.con
     con.execute("DROP TABLE IF EXISTS l_persist_raw")
     con.execute("CREATE TEMP TABLE l_persist_raw(kind VARCHAR, path VARCHAR, file VARCHAR, line_no INTEGER, line VARCHAR)")
-    con.executemany("INSERT INTO l_persist_raw VALUES (?,?,?,?,?)", rows)
+    if rows:   # DuckDB refuses an empty list
+        con.executemany("INSERT INTO l_persist_raw VALUES (?,?,?,?,?)", rows)
     body = "LEFT JOIN l_bodyfile b ON b.path = r.path" if _has(con, "l_bodyfile") else \
         "LEFT JOIN (SELECT NULL::VARCHAR path, NULL::TIMESTAMP modified, NULL::TIMESTAMP changed, NULL::TIMESTAMP born) b ON FALSE"
     con.execute("DROP TABLE IF EXISTS l_persist")
@@ -276,9 +306,10 @@ def exec_hashes(ctx):
     con.execute("DROP TABLE IF EXISTS l_exec_hashes")
     con.execute("CREATE TABLE l_exec_hashes(row_id BIGINT, path VARCHAR, md5 VARCHAR, sha1 VARCHAR, "
                 "sha256 VARCHAR, list VARCHAR)")
-    con.executemany("INSERT INTO l_exec_hashes VALUES (?,?,?,?,?,?)",
-                    [(i + 1, p, v.get("md5"), v.get("sha1"), v.get("sha256"), v["list"])
-                     for i, (p, v) in enumerate(sorted(data.items()))])
+    if data:
+        con.executemany("INSERT INTO l_exec_hashes VALUES (?,?,?,?,?,?)",
+                        [(i + 1, p, v.get("md5"), v.get("sha1"), v.get("sha256"), v["list"])
+                         for i, (p, v) in enumerate(sorted(data.items()))])
     if _has(con, "l_bodyfile"):
         con.execute("ALTER TABLE l_exec_hashes RENAME TO l_exec_hashes_raw")
         con.execute("""CREATE TABLE l_exec_hashes AS
@@ -401,6 +432,13 @@ def add_timeline(ctx):
     if _has(con, "l_exec_hashes") and "File Born" in {c[0] for c in con.execute("DESCRIBE l_exec_hashes").fetchall()}:
         n += con.execute("""INSERT INTO timeline SELECT "File Born", 'File Born', 'linux_exec_hashes', row_id
                             FROM l_exec_hashes WHERE "File Born" IS NOT NULL""").fetchone()[0]
+    for table, node, col in (("p_systemd_journal", "systemd_journal", "Content Modification Time"),
+                             ("l_user_activity", "linux_user_activity", "Event Time"),
+                             ("l_lastlog", "linux_lastlog", "Last Logon"),
+                             ("l_service_logs", "linux_service_logs", "Event Time")):
+        if _has(con, table):
+            n += con.execute(f"""INSERT INTO timeline SELECT "{col}", '{col}', '{node}', row_id FROM {table}
+                                 WHERE "{col}" IS NOT NULL""").fetchone()[0]
     ps = "r_linux_sys_pslist"
     if _has(con, ps) and "CreateTime" in {c[0] for c in con.execute(f"DESCRIBE {ps}").fetchall()}:
         n += con.execute(f"""INSERT INTO timeline SELECT try_cast(CreateTime AS TIMESTAMP), 'Process Started',
@@ -413,6 +451,7 @@ def run(ctx):
     if not is_linux(ctx.info):
         return "not a Linux collection"
     out = []
+    root = ctx.fs / ROOT
     steps = [
         ("l_bodyfile", "linux_bodyfile", "File system", "File timeline (bodyfile)", bodyfile,
          ["path", "modified", "born", "changed", "accessed", "mode", "uid", "gid", "size", "link_target"]),
@@ -422,6 +461,14 @@ def run(ctx):
         ("l_audit", "linux_audit", "Event logs", "Audit log (auditd)", audit,
          ["Event Time", "type", "acct", "exe", "comm", "cmd", "proctitle", "addr", "hostname", "res", "auid", "uid",
           "pid", "ses", "key", "op", "unit", "terminal"]),
+        ("p_systemd_journal", "systemd_journal", "Event logs", "systemd journal", lambda c: journal.build(c, root),
+         journal.VIEW),
+        ("l_service_logs", "linux_service_logs", "Event logs", "Service logs (xrdp, PostgreSQL, libvirt)",
+         lambda c: linux_activity.service_logs(c, root), ["Event Time", "service", "level", "account", "message"]),
+        ("l_user_activity", "linux_user_activity", "Execution", "User activity (vim, Trash, recent files, wget)",
+         lambda c: linux_activity.user_activity(c, root), ["Event Time", "username", "kind", "item", "detail"]),
+        ("l_lastlog", "linux_lastlog", "Accounts", "Last logon per account (lastlog)",
+         lambda c: linux_activity.lastlog(c, root), []),
         ("l_exec_hashes", "linux_exec_hashes", "Execution", "Executable hashes", exec_hashes, []),
         ("l_live_response", "linux_live_response", "System", "Live response (UAC)", live_response, []),
     ]
@@ -431,13 +478,14 @@ def run(ctx):
             n = fn(ctx)
         except Exception as e:
             ctx.add_node(node, group, label, None, "sungur:linux", status="error", note=str(e)[:300])
-            ctx.add_run(f"linux {table}", "tv 0.1", fn.__name__, t0, "failed", message=str(e)[:300])
+            ctx.add_run(f"linux {table}", "tv 0.1", node, t0, "failed", message=str(e)[:300])
             ctx.warnings.append(f"linux/{table}: {e}")
             continue
         if n is None:
             continue
         ctx.add_node(node, group, label, table, "sungur:linux", columns=cols)
-        ctx.add_run(f"linux {table}", "tv 0.1", fn.__name__, t0, "ok", rows=n)
+        if table != "p_systemd_journal":  # logs its own run, with the entry counts
+            ctx.add_run(f"linux {table}", "tv 0.1", node, t0, "ok", rows=n)
         out.append(f"{table} {n:,}")
     try:
         out.append(f"timeline +{add_timeline(ctx):,}")
