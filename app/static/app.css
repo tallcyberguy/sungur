@@ -122,7 +122,7 @@ table.t tr.samehost td { border-bottom-style: dashed; }
 .tn .tag { font-size: 10px; padding: 0 5px; border-radius: 4px; border: 1px solid currentColor; }
 .tag.planned { color: var(--info); } .tag.error { color: var(--bad); }
 .gridpane { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-.gridbar { display: flex; align-items: center; gap: 10px; padding: 10px 14px;
+.gridbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 14px;
   border-bottom: 1px solid var(--line); background: var(--panel); }
 .gridbar h2 { margin: 0; font-size: 15px; font-weight: 650; }
 .gridbar .path { color: var(--muted); }
@@ -614,3 +614,13 @@ table.tl.inv td.wrap { min-width: 300px; }
 .jumpusers tr.sel td { background: var(--sel); }
 .jumpmap { width: 100%; border: 1px solid var(--line); border-radius: 8px; margin-top: 8px; }
 @media (max-width: 900px) { .jumpwrap { grid-template-columns: 1fr; } }
+
+/* conclusions and "what this proves" */
+.concl { margin-bottom: 12px; }
+.concl-t { flex: 1; font-size: 15px; font-weight: 600; min-width: 0; }
+.concl-r { margin-top: 8px; }
+.about { font-size: 12.5px; }
+.gridbar .about { flex-basis: 100%; }
+.about summary { cursor: pointer; color: var(--muted); }
+.about ul { margin: 4px 0 8px; padding-left: 18px; }
+.about-b { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 0 18px; margin-top: 6px; }

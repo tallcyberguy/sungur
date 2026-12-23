@@ -445,7 +445,7 @@ async function loadGrid(cid, node, st) {
     h("div", {}, h("div", { class: "path" }, d.group), h("h2", {}, d.label)),
     h("span", { class: "pill muted" }, `${fmt(d.total)} rows`),
     st.ioc ? h("button", { class: "small", title: `Only rows with this ${st.found ? "text" : "IOC"}. Click to show all rows`, style: "max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap", onclick: () => { st.ioc = ""; st.offset = 0; loadGrid(cid, node, st); } }, `${st.found ? "Found" : "IOC"}: ${st.ioc} ✕`) : null,
-    h("div", { class: "spacer" }), d.columns.length ? filter : null);
+    h("div", { class: "spacer" }), d.columns.length ? filter : null, d.about ? aboutArtifact(d.about) : null);
   if (!d.columns.length) {
     pane.replaceChildren(head, h("div", { class: "empty" }, d.note || (d.status === "empty" ? "Not collected" : "No data")));
     return;
@@ -582,7 +582,8 @@ async function openRow(cid, node, rid, label, extra, opts) {
   }
   const tiSec = tiDrawerSection(cid, d.fields);
   if (tiSec) head.push(tiSec);
-  head.push(iocRowSection(cid, node, rid));
+  head.push(iocRowSection(cid, node, rid), conclusionRowSection(cid, node, Number(rid)));
+  if (d.about) head.push(h("div", { class: "field" }, aboutArtifact(d.about)));
   drawerRow = { case: cid, node, row: Number(rid) };
   head.push(h("div", { class: "drawer-actions" },
     node !== view.evNode ? h("button", { onclick: () => { location.hash = `#/case/${cid}/evidence/${node}`; } }, "Open artifact") : null,

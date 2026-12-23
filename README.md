@@ -286,6 +286,22 @@ the jump that brought the user to the computer before.
 - It can only show what was logged and collected: cleared or short event logs leave gaps, and a session through a tool
   without a logon event (for example a remote support program) is not a jump.
 
+## Conclusions
+
+The **Conclusions** tab of an investigation says what happened, with the evidence behind each statement.
+
+- A conclusion has a title, a text, a type (execution, persistence, lateral movement, ...), an ATT&CK technique and a
+  status: open, supported or rejected.
+- Open a row anywhere and choose **Add to conclusion** to link it. One conclusion can hold rows of several hosts. Linking
+  does not change the verdict of the row.
+- Linked rows are found again after a new parse, like marks. When a row or its collection is gone, its text stays and
+  the conclusion says so.
+- **Questions of this case:** what the investigation has to answer. A conclusion can answer one; open ones are easy to see.
+- Viewers can read them. Writing needs the analyst role, and every change is in the audit log.
+
+**ⓘ What ... proves** on an artifact and in the row panel says what a row shows, what it does not, and what its time means.
+Shimcache, for example, shows that a file was there, not that it ran. The texts are in `app/artifact_notes.yaml`.
+
 ## Investigator Toolbox and CyberChef
 
 **⚒ Toolbox** in the top bar (shortcut `T`) opens a floating panel. Decoding runs entirely in the browser and
@@ -589,6 +605,8 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/`, tick it and click **Imp
 | `app/ioc.py`, `app/iocapi.py`, `app/static/ioc.js` | IOC list: reading values, finding them in rows, storage; API; page and dialog |
 | `app/iocseen.py` | Searches all collections for the IOCs on the lists; started by the worker at low priority |
 | `app/combined.py`, `app/static/investigation.js` | All hosts of an investigation: overview, timeline and connections, API and pages |
+| `app/conclusions.py`, `app/static/conclusions.js` | Conclusions and questions of an investigation: storage and API; page and row panel |
+| `app/artifact_notes.yaml` | What each artifact proves and does not prove |
 | `app/spread.py` | Findings by rule over all hosts, and the search in every artifact of a collection |
 | `app/twins.py` | Which timeline rows the collections of one host have in common; runs in the `app/iocseen.py` process |
 | `app/jumps.py` | Jumps of users between computers, from the connection events of all hosts |
@@ -603,7 +621,7 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/`, tick it and click **Imp
 
 ## Development
 
-Tests: `python -m unittest tests.test_ti tests.test_tihash tests.test_security tests.test_tls tests.test_users tests.test_mfa tests.test_evidence tests.test_iris tests.test_linux tests.test_windows` (needs `requirements.txt`) and `node --test tests/toolbox.test.js`.
+Tests: `python -m unittest tests.test_ti tests.test_tihash tests.test_security tests.test_tls tests.test_users tests.test_mfa tests.test_evidence tests.test_iris tests.test_conclusions tests.test_linux tests.test_windows` (needs `requirements.txt`) and `node --test tests/toolbox.test.js`.
 CI runs both, plus `ruff check --select F`, on every pull request; the Security workflow adds Trivy and pip-audit.
 The Image scan workflow builds the Docker image and runs Trivy on it weekly and when the Dockerfile or `requirements.txt` changes.
 

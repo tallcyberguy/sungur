@@ -1,0 +1,219 @@
+# What an artifact proves and what it does not: shown on the artifact page and in the row panel.
+#   nodes: ids of the evidence tree, * allowed; the first match wins
+#   proves / not: what a row can and cannot show
+#   time: what the time in the row means
+#   note: a common mistake, or what else to know
+#
+# The Windows entries marked (fk) are shortened and adapted from forensic-knowledge,
+# https://github.com/AppliedIR/forensic-knowledge, under this licence:
+#
+#   MIT License. Copyright (c) 2026 AppliedIncidentResponse.com
+#   Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+#   documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
+#   rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit
+#   persons to whom the Software is furnished to do so, subject to the following conditions:
+#   The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
+#   Software.
+#   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+#   WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+#   COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+#   OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+# ---- Execution
+- nodes: [windows_prefetch_execution]   # (fk)
+  title: Prefetch
+  proves: [The program was executed, How many times it ran and up to 8 last run times, Which files it used in the first seconds]
+  not: [Who ran it, What it did after it started, That it ran to its end]
+  time: Each run time is a start of the program.
+  note: Can be switched off, for example on servers. No Prefetch file does not mean that the program never ran.
+- nodes: [windows_registry_appcompatcache]   # (fk)
+  title: Shimcache (AppCompatCache)
+  proves: [The file was present at this path when Windows looked at it]
+  not: [The program was executed, When it was executed]
+  time: Last modification of the file itself, not an execution time.
+  note: Written to the registry at shutdown, so the newest entries can be missing.
+- nodes: [windows_registry_amcache]   # (fk)
+  title: Amcache
+  proves: [The file was present on the system, The SHA-1 of the file when it was recorded]
+  not: [The program was executed, An execution time]
+  time: When the entry was written, or the link time of the program. Often mistaken for an execution time.
+  note: The SHA-1 covers only the first 31 MB of a file, so it does not match for larger ones.
+- nodes: [windows_registry_bam]   # (fk)
+  title: BAM / DAM
+  proves: [The program was executed, Which account ran it, The last run of this program by this account]
+  not: [How often it ran, What it did, Earlier runs]
+  time: Last execution only.
+  note: Old entries are removed after about a week. Programs on network shares or removable drives can be missing.
+- nodes: [windows_registry_userassist]   # (fk)
+  title: UserAssist
+  proves: [The account started the program from the desktop or Explorer, How often and when last]
+  not: [Starts from a command line, a service or a task, That it ran to its end]
+  time: Last start by this account.
+  note: No entry does not mean the account never ran it, only that it was not started from the desktop.
+- nodes: [reg_muicache]
+  title: MuiCache
+  proves: [Windows read the name of this program for this account, usually because it was started from the desktop]
+  not: [A run time, How often it ran]
+- nodes: [bash_history_command, shell_zsh_history]
+  title: Shell history
+  proves: [The command was typed or pasted in a shell of this account]
+  not: [That the command worked, That the owner of the account typed it, That the history is complete]
+  time: Only there when the shell writes times. Then it is the time the command was entered.
+  note: Easy to edit, delete or switch off. Bash writes it when the shell closes, so an open or killed session can be missing.
+- nodes: [linux_user_activity]
+  title: User activity (vim, Trash, recent files, wget)
+  proves: [The account edited, deleted, opened or downloaded the named item with this program]
+  not: [What was changed or read, Activity with other programs]
+- nodes: [linux_exec_hashes]
+  title: Executable hashes
+  proves: [The file was present at the collection, with this hash]
+  not: [The file was executed]
+
+# ---- Persistence
+- nodes: [windows_registry_run]   # (fk)
+  title: Run keys
+  proves: [This command is set to start at logon]
+  not: [It was ever started, Who made the entry, That it is malicious]
+  time: Last change of the whole key. It does not say which value was changed.
+- nodes: [windows_registry_service]
+  title: Services
+  proves: [The service is installed, with this program and start type]
+  not: [The service ever ran, Who installed it]
+  time: Last change of the registry key, not necessarily the installation. Event 7045 or 4697 has the installation.
+- nodes: [tasks_xml, task_scheduler_task_cache_entry]   # (fk)
+  title: Scheduled tasks
+  proves: [The task is set up, with this action, trigger and account]
+  not: [The task ever ran, Who made it]
+  time: The registration date in the XML can be written freely by whoever made the task.
+  note: Event 4698 names who made it. The Task Scheduler log or Prefetch shows runs.
+- nodes: [wmi_persistence]
+  title: WMI event subscriptions
+  proves: [A filter, a consumer or their binding is in the WMI repository]
+  not: [It ever ran, When it was made]
+  note: It works only with all three parts bound together. Rows found in free space were deleted.
+- nodes: [bits_jobs]
+  title: BITS jobs
+  proves: [A transfer job was made for this account, with this address and target file]
+  not: [The transfer finished, unless the state says so, What was in the file]
+  note: Browsers and Windows Update use BITS too. A command set to run at the end of a job is rare in normal use.
+- nodes: [linux_persist]
+  title: Linux persistence
+  proves: [The entry is in the file at the time of the collection]
+  not: [It ever ran, Who wrote it]
+  time: Time of the file, not of the single line.
+
+# ---- User activity
+- nodes: [windows_lnk_link]   # (fk)
+  title: LNK files
+  proves: [The target was opened or a shortcut to it was made, Path, size and volume of the target at that moment]
+  not: [The target was executed, The target still exists]
+  time: Times inside the file belong to the target when the shortcut was written, not to the opening.
+- nodes: [olecf_dest_list_entry]   # (fk)
+  title: Jump lists
+  proves: [The account opened the file with this application, also from network shares]
+  not: [What was read or changed, How long it was open]
+  time: Last time the entry was updated.
+  note: Some applications fill their list by themselves.
+- nodes: [windows_registry_bagmru]   # (fk)
+  title: ShellBags
+  proves: [The account looked at the folder in Explorer, also on USB devices, shares and in ZIP files]
+  not: [Any file in the folder was opened or copied, The folder still exists]
+  time: Last change of the key. Changing the view of the folder updates it as well.
+- nodes: [ps_history]
+  title: PowerShell history (PSReadLine)
+  proves: [The command was typed or pasted in an interactive PowerShell of this account]
+  not: [When it was entered, That it worked, Commands of scripts and remote sessions]
+  time: The file has no time per line.
+
+# ---- File system
+- nodes: [mft, mft_*]   # (fk)
+  title: $MFT
+  proves: [The file or folder exists or existed on the volume, Size, location and times]
+  not: [The file was executed, Who made or changed it]
+  time: The standard times (SI) can be set by any program. The file name times (FN) are harder to change.
+  note: SI earlier than FN can mean changed times, but copying and installing cause it too.
+- nodes: [usn, usn_*]   # (fk)
+  title: USN journal
+  proves: [The file was made, changed, renamed or deleted at this time]
+  not: [Who or which program did it, What was in the file, The file was executed]
+  note: Old entries are overwritten, often after days. Nothing in the journal does not mean that nothing happened.
+- nodes: [logfile, logfile_*]
+  title: $LogFile
+  proves: [NTFS made, renamed or deleted the file, or changed its times]
+  not: [Who or which program did it, What was in the file]
+  time: Taken from the attributes in the record. The log itself has no time per operation.
+  note: Covers only the last hours or less on a busy volume.
+- nodes: [windows_metadata_deleted_item]   # (fk)
+  title: Recycle Bin
+  proves: [The file was moved to the bin of this account, Its old path, size and the time]
+  not: [A person did it on purpose, The file is destroyed]
+  note: Deleting from a command line, with Shift or on a share does not use the bin.
+- nodes: [linux_bodyfile]
+  title: File timeline (bodyfile)
+  proves: [The file existed at the collection, with these times, owner and permissions]
+  not: [Who changed it, The file was executed]
+  time: The modification time can be set freely. The change time (ctime) is set by the system.
+
+# ---- Event logs
+- nodes: [evtx_security]   # (fk)
+  title: Security event log
+  proves: [The logon, process start or other audited event happened, Account, logon type and source address where recorded]
+  not: [What was done after a logon, That someone sat at the keyboard, Events that the audit policy leaves out]
+  time: Reliable as long as the clock of the computer was right.
+  note: Logon type 3 is network, 10 is RDP. 4672 is written for every administrator logon. 4688 has a command line only when that is switched on.
+- nodes: [evtx_microsoft_windows_sysmon_operational]
+  title: Sysmon
+  proves: [The process, connection or file event happened, with process, parent and hashes where recorded]
+  not: [What the Sysmon configuration leaves out]
+  note: Check event 16 (configuration changed) and gaps before you say that something did not happen.
+- nodes: [evtx_*, windows_evtx_record]
+  title: Event logs
+  proves: [The program or service wrote this event at this time]
+  not: [Something did not happen because there is no event]
+  note: A log has a maximum size, and the oldest events are overwritten.
+- nodes: [systemd_journal, syslog_line, linux_service_logs]
+  title: Linux system logs
+  proves: [The program or service wrote this message]
+  not: [Something did not happen because there is no message]
+  note: Any local program can write to syslog under any name. In the journal, fields that start with _ are set by the system.
+- nodes: [linux_audit, selinux_line]
+  title: Audit log
+  proves: [The kernel or a login program recorded this event, with the logon account (auid)]
+  not: [Program starts, unless a rule records them]
+  note: auid stays the same after su or sudo, so it shows who logged on.
+
+# ---- Accounts, network
+- nodes: [linux_utmp_event, linux_lastlog, syslog_ssh_*]
+  title: Linux logons
+  proves: [A logon or an attempt with this account, from this address where recorded]
+  not: [What was done in the session]
+  note: These files can be edited by root. Compare wtmp, lastlog, the journal and auth.log with each other.
+- nodes: [windows_registry_sam_users]
+  title: SAM users
+  proves: [The local account exists, with its last logon and password change]
+  not: [Logons of domain accounts, Earlier logons]
+- nodes: [windows_srum_*]   # (fk)
+  title: SRUM
+  proves: [The program ran, for which account, How many bytes it sent and received]
+  not: [The exact time, The address it talked to, Which files were sent]
+  time: When about an hour of use was written down, not a start of the program.
+- nodes: [conn_events, conn_endpoints, c_masstin]
+  title: Connections
+  proves: [The source named in the row recorded a connection or logon between these addresses]
+  not: [What was sent, Connections that no source recorded]
+- nodes: [chrome_history_page_visited, firefox_places_page_visited]
+  title: Browser history
+  proves: [The page was opened in this browser profile]
+  not: [Who used the profile, That the page was opened on purpose]
+  note: Redirects and synchronised devices make entries too. Private windows leave none.
+- nodes: [chrome_history_file_downloaded, firefox_downloads_download]
+  title: Browser downloads
+  proves: [A download from this address was started in this browser profile]
+  not: [The file was opened or executed]
+
+# ---- Devices
+- nodes: [reg_usb, windows_registry_usb, setupapi_log_line]
+  title: USB devices
+  proves: [The device was connected to this computer]
+  not: [Files were copied, Who connected it]
+  note: Compare with LNK files, jump lists and ShellBags for what was opened on it.
