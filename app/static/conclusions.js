@@ -1,4 +1,4 @@
-/* Sungur: the Conclusions tab of an investigation, "Add to conclusion" in the row panel, and the note on what an artifact
+/* Sungur: the Conclusions and Report tabs of an investigation, "Add to conclusion" in the row panel, and the note on what an artifact
  * proves. Uses the helpers of app.js, hx.js and users.js at call time. Row text comes from evidence: textContent only. */
 "use strict";
 
@@ -90,7 +90,7 @@ async function invConclusions(inv) {
         const answers = d.conclusions.filter((c) => c.question === q.id && c.status !== "rejected");
         return h("tr", {}, h("td", { class: "wrap" }, q.text), h("td", { class: "small" }, answers.length ? answers.map((c) => h("div", {}, c.title, " ", pill(...CONCL_STATUS[c.status]))) : h("span", { class: "muted" }, "not answered yet")),
           edit ? h("td", { style: "width:30px" }, h("button", { class: "ghost small", title: "Remove the question", onclick: () => { if (confirm("Remove this question? Its conclusions stay.")) act(() => jsend(`${url}/questions/${q.id}`, {}, "DELETE"))(); } }, "✕")) : null);
-      })) : h("div", { class: "muted small" }, "None yet. Write down what this case has to answer."),
+      })) : h("div", { class: "muted small" }, "None yet. Write down what this case has to answer. The report lists the open ones too."),
       edit ? h("form", { class: "frow", style: "margin-top:10px;gap:8px", onsubmit: (e) => { e.preventDefault(); if (text.value.trim()) act(() => jsend(`${url}/questions`, { text: text.value }))(); } }, text, h("button", { type: "submit" }, "Add question")) : "");
   }
 
@@ -148,4 +148,34 @@ async function invConclusions(inv) {
     draw();
   }
   await load();
+}
+
+/* ---------------- report ---------------- */
+async function invReport(inv) {
+  const url = `/api/investigations/${inv.id}/report`, d = await api(url), edit = can("analyst"), said = h("span", { class: "muted small" }), msg = h("div");
+  const field = (el, k) => { el.value = d[k] || ""; el.disabled = !edit; el.addEventListener("change", save); return el; };
+  const title = field(h("input", { type: "text", maxlength: 200, placeholder: inv.name, style: "width:100%" }), "title");
+  const author = field(h("input", { type: "text", maxlength: 200, placeholder: "Name or team", style: "width:100%" }), "author");
+  const summary = field(h("textarea", { class: "notes", rows: 8, maxlength: 20000, placeholder: "What happened, how bad it is, and what to do next. For readers who read nothing else." }), "summary");
+  let saving = Promise.resolve();
+  function save() {
+    saving = saving.then(() => jsend(url, { title: title.value, author: author.value, summary: summary.value }, "PUT"))
+      .then(() => { said.textContent = "saved"; }, (e) => { said.textContent = `not saved: ${e.message}`; });
+  }
+  const ticks = Object.entries(d.sections).map(([k, l]) => ({ k, l, box: h("input", { type: "checkbox", checked: d.default.includes(k) }) }));
+  const get = (format, inline) => async () => {
+    await saving;  // a text typed just now belongs in it
+    const picked = ticks.filter((t) => t.box.checked).map((t) => t.k);
+    if (!picked.length) { flash(msg, "Tick at least one section.", "warn"); return; }
+    msg.replaceChildren();
+    const href = `${url}/file?${new URLSearchParams({ format, sections: picked.join(","), inline: inline ? 1 : 0 })}`;
+    const a = h("a", { href, ...(inline ? { target: "_blank", rel: "noopener" } : { download: "" }) });
+    a.click();
+  };
+  const label = (t, el) => h("div", { style: "margin-bottom:10px" }, h("div", { class: "muted small" }, t), el);
+  main(h("div", { class: "page" }, msg, h("div", { class: "card" }, h("h3", {}, "Report"), label("Title", title), label("Prepared by", author), label("Summary", summary), said),
+    h("div", { class: "card", style: "margin-top:12px" }, h("h3", {}, "Sections"),
+      ticks.map((t) => h("label", { style: "display:block;margin:4px 0;cursor:pointer" }, t.box, ` ${t.l}`, t.k === "notes" ? h("span", { class: "muted small" }, " (often internal)") : null)),
+      h("div", { class: "frow", style: "margin-top:12px" }, h("button", { class: "primary", onclick: get("html", true) }, "Open report"), h("button", { onclick: get("html") }, "Download HTML"), h("button", { onclick: get("json") }, "Download JSON")),
+      h("div", { class: "muted small", style: "margin-top:8px" }, "One file that opens without a network. Print it to get a PDF. Benign rows, suppressed findings and values that are “not an IOC” are left out."))));
 }
