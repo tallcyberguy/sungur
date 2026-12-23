@@ -1,0 +1,72 @@
+# Rules over Sungur's own Windows parsers: WMI event subscriptions, BITS jobs and the $LogFile.
+
+- id: tv-wmi-consumer-exec
+  title: WMI event subscription runs a command or script
+  level: high
+  node: wmi_persistence
+  mitre: [T1546.003]
+  where: >
+    status = 'active' AND NOT windows_default AND starts_with(kind, 'binding')
+    AND consumer_class IN ('CommandLineEventConsumer', 'ActiveScriptEventConsumer')
+  summary: "consumer_name || ' → ' || left(action, 300)"
+  time: '"Registered Time"'
+
+- id: tv-wmi-consumer-other
+  title: WMI event subscription that Windows does not ship
+  level: medium
+  node: wmi_persistence
+  mitre: [T1546.003]
+  where: >
+    status = 'active' AND NOT windows_default AND starts_with(kind, 'binding')
+    AND consumer_class NOT IN ('CommandLineEventConsumer', 'ActiveScriptEventConsumer')
+  summary: "consumer_class || ' ' || consumer_name || ' → ' || left(action, 300)"
+  time: '"Registered Time"'
+
+- id: tv-wmi-consumer-removed
+  title: Removed WMI consumer that ran a command or script
+  level: medium
+  node: wmi_persistence
+  mitre: [T1546.003]
+  where: >
+    status = 'leftover' AND consumer_name <> ''
+    AND consumer_class IN ('CommandLineEventConsumer', 'ActiveScriptEventConsumer')
+  summary: "consumer_name || ' → ' || left(action, 300)"
+  time: '"Registered Time"'
+
+- id: tv-bits-notify-command
+  title: BITS job runs a program when it finishes
+  level: high
+  node: bits_jobs
+  mitre: [T1197]
+  where: "coalesce(notify_program, '') <> ''"
+  summary: "name || ' → ' || notify_program || ' ' || coalesce(notify_arguments, '')"
+  time: '"Creation Time"'
+
+- id: tv-bits-raw-ip
+  title: BITS job transfers from or to a raw IP address
+  level: medium
+  node: bits_jobs
+  mitre: [T1197, T1105]
+  where: "regexp_matches(coalesce(urls, ''), '(?i)https?://[0-9]{1,3}(\\.[0-9]{1,3}){3}[:/]')"
+  summary: "name || ' → ' || left(urls, 300)"
+  time: '"Creation Time"'
+
+- id: tv-bits-script-host
+  title: BITS job created from a command line tool
+  level: low
+  node: bits_jobs
+  mitre: [T1197]
+  where: "regexp_matches(lower(coalesce(created_by, '')), '\\\\(bitsadmin|powershell|pwsh|cmd|wscript|cscript|mshta|rundll32|regsvr32)\\.exe$')"
+  summary: "name || ' → ' || left(coalesce(urls, ''), 200) || ' by ' || created_by"
+  time: '"Creation Time"'
+
+- id: tv-logfile-timestomp
+  title: Creation time of a program or script set back by more than a day ($LogFile)
+  level: medium
+  node: logfile
+  mitre: [T1070.006]
+  where: >
+    action = 'timestamps set' AND old_created - new_created > INTERVAL 1 DAY
+    AND regexp_matches(lower(name), '\.(exe|dll|sys|scr|ps1|bat|cmd|vbs|vbe|js|jse|wsf|hta|msi|lnk|aspx|asp|jsp|php)$')
+  summary: "full_path || ': ' || old_created || ' → ' || new_created"
+  time: '"Event Time"'

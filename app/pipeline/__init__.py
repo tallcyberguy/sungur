@@ -30,6 +30,13 @@ def ql(text: str) -> str:
     return "'" + text.replace("'", "''") + "'"
 
 
+def columns_first(con, table, first):
+    """Reorder a table: row_id, then `first`, then the rest. The evidence grid shows columns in table order."""
+    cols = ", ".join(qi(c) for c in first)
+    con.execute(f"CREATE OR REPLACE TABLE {qi(table)} AS SELECT row_id, {cols}, * EXCLUDE (row_id, {cols}) "
+                f"FROM {qi(table)} ORDER BY row_id")
+
+
 class Ctx:
     def __init__(self, cid: str, fresh: bool = True):
         self.cid = cid
@@ -167,7 +174,7 @@ def _finalize(ctx: Ctx):
 
 
 def run_case(cid: str) -> int:
-    from . import (connections, detect, extract, gaps, intake, linux_source, mft_stage, plaso_stage, registry,
+    from . import (connections, detect, extract, gaps, intake, linux_source, logfile_stage, mft_stage, plaso_stage, registry,
                    usn_stage, velo_results)
 
     marker = store.case_dir(cid) / "redetect"
@@ -183,6 +190,7 @@ def run_case(cid: str) -> int:
         ("plaso", plaso_stage.run, False),
         ("mft", mft_stage.run, False),
         ("usn", usn_stage.run, False),
+        ("logfile", logfile_stage.run, False),
         ("gaps", gaps.run, False),
         ("velociraptor", velo_results.run, False),
         ("linux", linux_source.run, False),
@@ -194,7 +202,7 @@ def run_case(cid: str) -> int:
         ("finalize", _finalize, True),
     ]
     failed = 0
-    windows_only = {"mft", "usn", "gaps", "registry"}  # $MFT, $J, task XML / PowerShell, registry hives
+    windows_only = {"mft", "usn", "logfile", "gaps", "registry"}  # $MFT, $J, $LogFile, task XML / PowerShell, registry hives
     for name, fn, fatal in plan:
         if name in windows_only and ctx.info.get("os") == "linux":
             store.stage_set(cid, name, "done", "skipped: Linux collection")

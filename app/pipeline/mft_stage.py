@@ -103,11 +103,4 @@ def run(ctx):
         ctx.add_run("mft (record-based)", "mft 0.11", f"PyMftParser({drive}:\\$MFT)", t0, "ok",
                     rows=count, warnings=errors)
         msgs.append(f"{drive}: {count:,} records")
-
-    # collected NTFS artifacts whose parsers come in phase 2
-    for rel, label in (("$LogFile", "$LogFile"),):
-        hits = list(ctx.ntfs.glob(f"*/{rel}"))
-        if hits:
-            ctx.add_node(f"todo_{slug(label)}", "File system", label, None, "planned", status="planned",
-                         note="Collected; no parser yet")
     return "; ".join(msgs)

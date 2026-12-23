@@ -120,6 +120,37 @@ def ft2s(ft):
         return ""
 
 
+def folder_paths(ctx, drive, jdirs):
+    """folder(entry, sequence) -> (path, where the path comes from). jdirs: folders seen in the journal or log."""
+    mft = f"mft_{slug(drive)}"   # folder paths from $MFT: entry -> (sequence, path)
+    dirs = {}
+    if ctx.con.execute("SELECT count(*) FROM information_schema.tables WHERE table_name = ?", [mft]).fetchone()[0]:
+        for e, s, p in ctx.con.execute(f"SELECT entry, seq, path FROM {qi(mft)} WHERE is_dir").fetchall():
+            dirs[e] = (s, p.rstrip("\\") if p and p != f"{drive}:\\" else f"{drive}:")
+    cache = {}
+
+    def folder(e, s, depth=0):
+        key = (e, s)
+        if key in cache:
+            return cache[key]
+        if e == 5:
+            res = (f"{drive}:", "mft")
+        elif e in dirs and dirs[e][0] == s:
+            res = (dirs[e][1], "mft")
+        elif key in jdirs and depth < 64:
+            name, pe, ps = jdirs[key]
+            parent, src = folder(pe, ps, depth + 1)
+            res = (f"{parent}\\{name}", "journal" if src != "unresolved" else "unresolved")
+        elif e in dirs:
+            res = (f"{dirs[e][1]} [entry reused]", "mft (entry reused)")
+        else:
+            res = (f"{drive}:\\[entry {e}-{s}]", "unresolved")
+        cache[key] = res
+        return res
+
+    return folder
+
+
 def run(ctx):
     ctx.nodes = [n for n in ctx.nodes if not n["id"].startswith("usn")]
     journals = sorted(ctx.ntfs.glob("*/$Extend/$UsnJrnl:$J"))
@@ -130,38 +161,13 @@ def run(ctx):
         drive = path.parent.parent.name
         t0 = time.time()
         ctx.log(f"Parsing {drive}:\\$Extend\\$UsnJrnl:$J")
-        # folder paths from $MFT: entry -> (sequence, path)
-        mft = f"mft_{slug(drive)}"
-        dirs = {}
-        if ctx.con.execute("SELECT count(*) FROM information_schema.tables WHERE table_name = ?", [mft]).fetchone()[0]:
-            for e, s, p in ctx.con.execute(f"SELECT entry, seq, path FROM {qi(mft)} WHERE is_dir").fetchall():
-                dirs[e] = (s, p.rstrip("\\") if p and p != f"{drive}:\\" else f"{drive}:")
         recs = list(records(path))
         # folders seen in the journal (also deleted ones): (entry, seq) -> (name, parent entry, parent seq)
         jdirs = {}
         for e, s, pe, ps, _u, _ft, _r, _src, attr, name in recs:
             if attr & 0x10:
                 jdirs[(e, s)] = (name, pe, ps)
-        cache = {}
-
-        def folder(e, s, depth=0):
-            key = (e, s)
-            if key in cache:
-                return cache[key]
-            if e == 5:
-                res = (f"{drive}:", "mft")
-            elif e in dirs and dirs[e][0] == s:
-                res = (dirs[e][1], "mft")
-            elif key in jdirs and depth < 64:
-                name, pe, ps = jdirs[key]
-                parent, src = folder(pe, ps, depth + 1)
-                res = (f"{parent}\\{name}", "journal" if src != "unresolved" else "unresolved")
-            elif e in dirs:
-                res = (f"{dirs[e][1]} [entry reused]", "mft (entry reused)")
-            else:
-                res = (f"{drive}:\\[entry {e}-{s}]", "unresolved")
-            cache[key] = res
-            return res
+        folder = folder_paths(ctx, drive, jdirs)
 
         csv_path = ctx.parsed / f"usn_{drive}.csv"
         with open(csv_path, "w", newline="") as f:

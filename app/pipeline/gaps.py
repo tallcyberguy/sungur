@@ -1,17 +1,19 @@
-"""Stage 5: own parsers for artifacts Plaso does not cover well.
-
-Phase 1: scheduled task XML files and PowerShell PSReadLine history.
-"""
+"""Stage 5: own parsers for artifacts Plaso does not cover well: scheduled task XML files, PowerShell history,
+WMI event subscriptions (wmi.py) and BITS jobs (bits.py)."""
 import csv
 import re
+import struct
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
+
+from . import bits, columns_first, qi, ql, wmi
 
 TASK_COLS = ["row_id", "task_path", "registration_date", "author", "user_id", "run_level",
              "logon_type", "enabled", "hidden", "triggers", "command", "arguments", "working_dir",
              "com_class", "description", "uri", "source"]
 PSH_COLS = ["row_id", "user", "line", "command", "source"]
+EVTX = "p_windows_evtx_record"
 
 
 def ci_child(base: Path, *parts):
@@ -129,7 +131,102 @@ def run(ctx):
                 rows=n, message=f"{files} files")
     out.append(f"{n} PowerShell history lines from {files} files")
     out.append(transcript_commands(ctx))
+    for fn in (wmi_persistence, bits_jobs):
+        try:
+            out.append(fn(ctx))
+        except Exception as e:   # one unreadable database must not hide the other artifacts
+            ctx.log(f"{fn.__name__} failed: {e}", progress=False)
+            ctx.warnings.append(f"gaps/{fn.__name__}: {e}")
     return ", ".join(o for o in out if o)
+
+
+def load_rows(ctx, table, columns, rows):
+    path = ctx.parsed / f"{table}.csv"
+    with open(path, "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(list(columns))
+        for i, r in enumerate(rows, 1):
+            w.writerow([i, *r])
+    ctx.load_csv(table, path, columns)
+    path.unlink()
+
+
+def has_table(ctx, table):
+    return bool(ctx.con.execute("SELECT count(*) FROM information_schema.tables WHERE table_name = ?", [table]).fetchone()[0])
+
+
+def wmi_persistence(ctx):
+    rows, problems, found = [], [], 0
+    t0 = time.time()
+    for drive in sorted(d for d in ctx.fs.iterdir() if d.is_dir()):
+        repo = ci_child(drive, "Windows", "System32", "wbem", "Repository")
+        if repo is None or not repo.is_dir():
+            continue
+        found += 1
+        try:
+            got, bad = wmi.read(repo)
+        except (ValueError, IndexError, struct.error) as e:
+            got, bad = [], [f"repository not readable: {e}"]
+        rows += [[*r, win(repo, ctx.fs)] for r in got]
+        problems += bad
+    if not found:
+        return ""
+    load_rows(ctx, "g_wmi_persistence", wmi.COLUMNS, rows)
+    # event 5861 is logged when a binding is made, and again at every start of the WMI service: take the first one
+    # after the object was written
+    ctx.con.execute('ALTER TABLE g_wmi_persistence ADD COLUMN "Registered Time" TIMESTAMP')
+    if has_table(ctx, EVTX):
+        ctx.con.execute(f"""UPDATE g_wmi_persistence g SET "Registered Time" = (
+            SELECT min(e."Creation Time") FROM {EVTX} e
+            WHERE e.channel = 'Microsoft-Windows-WMI-Activity/Operational' AND e.event_identifier = '5861'
+              AND e."Creation Time" >= g."Written After"
+              AND contains(replace(json_extract_string(e.event_data, '$.CONSUMER'), '\\"', '"'),
+                           g.consumer_class || '="' || g.consumer_name || '"'))
+            WHERE g.consumer_name <> ''""")
+    columns_first(ctx.con, "g_wmi_persistence", wmi.SHOWN)
+    n = ctx.add_node("wmi_persistence", "Persistence", "WMI event subscriptions", "g_wmi_persistence", "gap:wmi",
+                     columns=wmi.SHOWN)
+    if has_table(ctx, "timeline"):
+        ctx.con.execute("""INSERT INTO timeline SELECT "Registered Time", 'WMI subscription registered', 'wmi_persistence', row_id
+                           FROM g_wmi_persistence WHERE "Registered Time" IS NOT NULL""")
+    ctx.add_run("WMI repository parser", "tv 0.5", "Windows/System32/wbem/Repository", t0, "failed" if problems and not n else "ok",
+                rows=n, warnings=len(problems), message="; ".join(problems)[:500])
+    ctx.warnings += [f"WMI repository: {p}" for p in problems[:5]]
+    return f"{n} WMI subscriptions"
+
+
+def bits_jobs(ctx):
+    rows, problems, found = [], [], 0
+    t0 = time.time()
+    for drive in sorted(d for d in ctx.fs.iterdir() if d.is_dir()):
+        folder = ci_child(drive, "ProgramData", "Microsoft", "Network", "Downloader")
+        if folder is None:
+            continue
+        db = ci_child(folder, "qmgr.db")
+        if db is None:
+            if ci_child(folder, "qmgr0.dat") or ci_child(folder, "qmgr1.dat"):
+                problems.append(f"{win(folder, ctx.fs)} has the older qmgr0.dat / qmgr1.dat format, which is not parsed")
+            continue
+        found += 1
+        try:
+            got, bad = bits.read(db)
+        except (ValueError, struct.error) as e:
+            got, bad = [], [f"qmgr.db not readable: {e}"]
+        rows += [[*r, win(db, ctx.fs)] for r in got]
+        problems += bad
+    ctx.warnings += [f"BITS: {p}" for p in problems[:5]]
+    if not found:
+        return ""
+    load_rows(ctx, "g_bits_jobs", bits.COLUMNS, rows)
+    columns_first(ctx.con, "g_bits_jobs", bits.SHOWN)
+    n = ctx.add_node("bits_jobs", "Persistence", "BITS jobs", "g_bits_jobs", "gap:bits", columns=bits.SHOWN)
+    if has_table(ctx, "timeline"):
+        for col in ("Creation Time", "Completion Time"):
+            ctx.con.execute(f"INSERT INTO timeline SELECT {qi(col)}, {ql('BITS job ' + col)}, 'bits_jobs', row_id "
+                            f"FROM g_bits_jobs WHERE {qi(col)} IS NOT NULL")
+    ctx.add_run("BITS job parser", "tv 0.5", "ProgramData/Microsoft/Network/Downloader/qmgr.db", t0,
+                "failed" if problems and not n else "ok", rows=n, warnings=len(problems), message="; ".join(problems)[:500])
+    return f"{n} BITS jobs"
 
 
 def transcript_commands(ctx):
