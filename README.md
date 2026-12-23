@@ -73,9 +73,18 @@ Plaso does not read these, or not completely:
 - **`$LogFile`** (`File system`, `app/pipeline/logfile_stage.py`): files created, deleted, renamed, moved, and
   timestamps that were set back, with the old and new value. It often covers only minutes or hours. Its times come from
   the USN records inside the log; `time_source` is `nearest` when a change has none of its own;
+- **USB devices of all kinds** (`System`, `app/pipeline/usb.py`): keyboards, phones and network adapters as well as
+  storage, one row per device, from the registry and the setup logs (`setupapi.dev*.log`). A device that is a keyboard and
+  a storage device at once gives a finding, as does the name or id of a known keystroke injection tool. Such a tool can
+  copy the name and id of a normal keyboard, so no finding does not mean there was none. The setup logs are in local
+  time; their times are converted to UTC with the time zone in the SYSTEM hive, using the rules valid at collection;
 - **USN journal**, record-based **`$MFT`**, scheduled task XML, PowerShell history and transcript commands.
 
-Own rules for them are in `app/rules/windows_gaps.yaml` and `app/rules/usn.yaml`. The WMI, BITS and `$LogFile` parsers
+Two checks look at the logs themselves: records missing inside an event log (`app/rules/evtx.yaml`; a full log that lost
+its oldest records gives no finding), and event logs, the EventLog service or Sysmon switched off in the registry
+(`app/rules/registry.yaml`).
+
+Own rules for them are in `app/rules/windows_gaps.yaml`, `app/rules/registry.yaml` and `app/rules/usn.yaml`. The WMI, BITS and `$LogFile` parsers
 are tested on one Windows Server lab host. Cases from before need **Re-run pipeline**.
 
 ## Linux collections
@@ -300,6 +309,8 @@ The **Conclusions** tab of an investigation says what happened, with the evidenc
 - **Evidence strength** looks at the kinds of artifacts behind a conclusion: strong with two independent ones that can show
   it, else single source or weak, with what would make it stronger. Shimcache alone is weak for "a program ran". It does not
   read what the rows say, and you can set another value with a reason. Rules: `app/evidence.yaml`.
+- **Where to look next** lists the artifacts that can show this type of event on the hosts of the conclusion, with their
+  number of rows; the ones not linked yet come first.
 - **What the collected evidence can answer** keeps "nothing found" apart from "not collected", per host and question, with
   how far back the logs go. Collection health lists each source with its first and last record.
 - Viewers can read them. Writing needs the analyst role, and every change is in the audit log.
@@ -639,7 +650,7 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/`, tick it and click **Imp
 
 ## Development
 
-Tests: `python -m unittest tests.test_ti tests.test_tihash tests.test_security tests.test_tls tests.test_users tests.test_mfa tests.test_evidence tests.test_iris tests.test_conclusions tests.test_evidence_weight tests.test_report tests.test_linux tests.test_windows` (needs `requirements.txt`) and `node --test tests/toolbox.test.js`.
+Tests: `python -m unittest tests.test_ti tests.test_tihash tests.test_security tests.test_tls tests.test_users tests.test_mfa tests.test_evidence tests.test_iris tests.test_conclusions tests.test_evidence_weight tests.test_report tests.test_linux tests.test_windows tests.test_usb_logs` (needs `requirements.txt`) and `node --test tests/toolbox.test.js`.
 CI runs both, plus `ruff check --select F`, on every pull request; the Security workflow adds Trivy and pip-audit.
 The Image scan workflow builds the Docker image and runs Trivy on it weekly and when the Dockerfile or `requirements.txt` changes.
 

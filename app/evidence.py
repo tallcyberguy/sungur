@@ -59,6 +59,20 @@ def strength(kind, rows):
             "by_host": by_host if len(set(by_host.values())) > 1 else {}}
 
 
+def look_next(kind, collections, linked):
+    """Where to look next for a conclusion of this type: [{source, linked, places: [{case, host, node, label, rows}]}].
+    collections: [(case id, host)]; linked: {(case id, node)} that the conclusion has already."""
+    can = CONF["strength"].get(kind) or []
+    found = {k: [] for k in can}
+    for cid, host in collections:
+        cur = store.case_db(cid)
+        for node, label, n in cur.execute("SELECT id, label, count FROM nodes WHERE count > 0 ORDER BY ord").fetchall() if cur is not None else []:
+            if (k := class_of(node)) in found:
+                found[k].append({"case": cid, "host": host, "node": node, "label": label, "rows": n, "linked": (cid, node) in linked})
+    out = [{"source": CLASSES[k]["label"], "linked": any(p["linked"] for p in ps), "places": ps} for k, ps in found.items() if ps]
+    return sorted(out, key=lambda x: x["linked"])  # what is not used yet comes first
+
+
 # ---------------- coverage ----------------
 
 @functools.lru_cache(maxsize=256)

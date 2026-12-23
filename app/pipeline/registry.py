@@ -13,7 +13,7 @@ Tables
 import re
 import time
 
-from . import qi, ql
+from . import qi, ql, usb as usbdev
 
 ITEM_COLS = ["row_id", "Key Last Write", "artifact", "user", "key_path", "name", "value", "meaning", "flag", "hive"]
 
@@ -21,7 +21,7 @@ ITEM_COLS = ["row_id", "Key Last Write", "artifact", "user", "key_path", "name",
 NODES = {
     "reg_security": ("System", "Security settings (registry)",
                      ["UAC policy", "LSA", "WDigest", "Defender", "Defender exclusion", "Defender policy",
-                      "PowerShell execution policy", "PowerShell logging", "RDP settings"]),
+                      "PowerShell execution policy", "PowerShell logging", "Event logging", "RDP settings"]),
     "reg_sysconfig": ("System", "System configuration (registry)",
                       ["Computer name", "Prefetch parameters", "Memory management", "Environment",
                        "Last logged-on user", "Proxy settings", "Explorer policies", "Printers", "NLA cache"]),
@@ -34,7 +34,11 @@ NODES = {
     "reg_wordwheel": ("User activity", "Explorer search (WordWheelQuery)", ["WordWheelQuery"]),
     "reg_mounted": ("System", "Mounted devices", ["Mounted device"]),
 }
-OWN_NODES = list(NODES) + ["reg_usb", "reg_regback"]
+OWN_NODES = list(NODES) + ["reg_usb", "usb_devices", "reg_regback"]
+# event logs that are on by default, or that the Sysmon installer switches on
+CHANNELS = ("Microsoft-Windows-Sysmon/Operational", "Microsoft-Windows-PowerShell/Operational",
+            "Microsoft-Windows-Windows Defender/Operational", "Microsoft-Windows-WMI-Activity/Operational",
+            "Microsoft-Windows-TerminalServices-LocalSessionManager/Operational", "Microsoft-Windows-Bits-Client/Operational")
 
 PREFETCH = {0: "disabled", 1: "application prefetch only", 2: "boot prefetch only", 3: "application and boot (default)"}
 UAC = {"EnableLUA": {0: "UAC disabled", 1: "UAC enabled"},
@@ -170,7 +174,21 @@ def as_int(v):
         return None
 
 
+def logging_items(hv, it):
+    """SYSTEM hive: what keeps Windows from writing its event logs."""
+    for svc in ("EventLog", "Sysmon", "Sysmon64", "SysmonDrv"):
+        it.dump(hv, rf"{{ccs}}\Services\{svc}", "Event logging", ["Start"], meaning=lambda n, v, s=svc: f"start type of {s}",
+                flag=lambda n, v, s=svc: f"service {s} is disabled" if as_int(v) == 4 else None)
+    it.dump(hv, r"{ccs}\Control\WMI\Autologger\EventLog-Security", "Event logging", ["Start"], meaning=lambda n, v: "Security log session",
+            flag=lambda n, v: "the session of the Security log is switched off" if as_int(v) == 0 else None)
+    k = hv.key(r"{ccs}\Control\MiniNt")
+    if k is not None:
+        it.add(hv, k, "Event logging", "MiniNt", "key exists", None, "Windows takes itself for a setup environment and stops the Security log",
+               key_path=rf"{hv.ccs}\Control\MiniNt")
+
+
 def system_items(hv, it):
+    logging_items(hv, it)
     it.dump(hv, r"{ccs}\Control\ComputerName\ComputerName", "Computer name", ["ComputerName"])
     it.dump(hv, r"{ccs}\Services\Tcpip\Parameters", "Computer name",
             ["Hostname", "Domain", "NV Domain", "SearchList", "DhcpDomain"], skip_empty=True)
@@ -243,6 +261,9 @@ def lsa_flag(n, v):
 
 
 def software_items(hv, it):
+    for ch in CHANNELS:
+        it.dump(hv, rf"\Microsoft\Windows\CurrentVersion\WINEVT\Channels\{ch}", "Event logging", ["Enabled"], meaning=lambda n, v, c=ch: c,
+                flag=lambda n, v, c=ch: f"event log {c} is switched off" if as_int(v) == 0 else None)
     it.dump(hv, r"\Microsoft\Windows\CurrentVersion\Policies\System", "UAC policy",
             meaning=lambda n, v: UAC.get(n, {}).get(as_int(v)),
             flag=lambda n, v: ("UAC disabled" if n == "EnableLUA" and as_int(v) == 0 else
@@ -605,13 +626,24 @@ def run(ctx):
             seen.add(k)
             rows.append(r)
     n_items = make_table(con, "reg_items", ITEM_COLS, rows, {"Key Last Write"})
-    usb = []
+    usb, devices = [], []
+    has = {r[0] for r in con.execute("SELECT table_name FROM information_schema.tables").fetchall()}
     if opened["SYSTEM"]:
+        try:
+            z = usbdev.zone(opened["SYSTEM"][0])
+            if z and {"p_setupapi_log_line", "timeline"} <= has:
+                usbdev.fix_setup_log(con, z)
+            log = usbdev.setup_log(con) if "p_setupapi_log_line" in has else []
+            devices = usbdev.devices(usbdev.entries(opened["SYSTEM"][0]), log, opened["SYSTEM"][0].src)
+        except Exception as e:
+            ctx.log(f"usb devices: {e}", progress=False)
+            ctx.warnings.append(f"registry/USB devices: {e}")
         try:
             usb = usb_rows(opened["SYSTEM"][0], opened["SOFTWARE"], opened["NTUSER"], rows)
         except Exception as e:
             ctx.log(f"registry usb: {e}", progress=False)
     n_usb = make_table(con, "reg_usb", USB_COLS, usb, {"First Install", "Last Connected", "Last Removal", "Key Last Write"})
+    n_dev = make_table(con, "usb_devices", usbdev.COLS, devices, usbdev.TIMES)
     rb = regback(ctx, hv["REGBACK"]) if hv["REGBACK"] else []
     n_rb = make_table(con, "reg_regback", REGBACK_COLS, rb, {"Key Last Write", "regback_newest_key"}) if hv["REGBACK"] else 0
 
@@ -636,14 +668,20 @@ def run(ctx):
             for c, d in (("First Install", "USB first install"), ("Last Connected", "USB last connected"),
                          ("Last Removal", "USB last removal")):
                 con.execute(f"INSERT INTO timeline SELECT {qi(c)}, {ql(d)}, 'reg_usb', row_id FROM reg_usb WHERE {qi(c)} IS NOT NULL")
+    if n_dev:
+        ctx.add_node("usb_devices", "System", "USB devices (all kinds)", "usb_devices", "regipy + setupapi + sungur", columns=usbdev.COLS[1:])
+        if has_tl:  # storage in the registry is on the timeline already, from reg_usb
+            for c in ("First Install", "First In Setup Log", "Last Connected", "Last Removal"):
+                con.execute(f"INSERT INTO timeline SELECT {qi(c)}, {ql('USB device: ' + c.lower())}, 'usb_devices', row_id FROM usb_devices "
+                            f"WHERE {qi(c)} IS NOT NULL AND NOT (coalesce(kinds, '') LIKE '%storage%' AND found_in LIKE '%registry%')")
     if hv["REGBACK"]:
         ctx.add_node("reg_regback", "Persistence", "Changes since RegBack backup", "reg_regback", "regipy + sungur",
                      note="persistence and security keys: live hive compared with C:\\Windows\\System32\\config\\RegBack")
     flagged = con.execute("SELECT count(*) FROM reg_items WHERE flag IS NOT NULL").fetchone()[0]
     ctx.add_run("registry", "regipy " + regipy_version(), "reg_items + reg_usb + reg_regback", t0, "ok",
-                rows=n_items + n_usb + n_rb, message=f"{flagged} flagged values")
-    ctx.info["registry"] = {"items": n_items, "flagged": flagged, "usb": n_usb, "regback_changes": n_rb}
-    return f"{n_items:,} values ({flagged} flagged), {n_usb} USB storage devices, {n_rb} changes since RegBack"
+                rows=n_items + n_usb + n_dev + n_rb, message=f"{flagged} flagged values")
+    ctx.info["registry"] = {"items": n_items, "flagged": flagged, "usb": n_usb, "usb_devices": n_dev, "regback_changes": n_rb}
+    return f"{n_items:,} values ({flagged} flagged), {n_usb} USB storage devices, {n_dev} USB devices of all kinds, {n_rb} changes since RegBack"
 
 
 def regipy_version():

@@ -40,7 +40,7 @@ jobs:
         run: ruff check --select F --output-format github app tests
 
       - name: Unit tests
-        run: python -m unittest -v tests.test_ti tests.test_tihash tests.test_security tests.test_tls tests.test_users tests.test_mfa tests.test_evidence tests.test_iris tests.test_ioc tests.test_iocseen tests.test_iocuse tests.test_combined tests.test_spread tests.test_conclusions tests.test_evidence_weight tests.test_report tests.test_linux tests.test_windows
+        run: python -m unittest -v tests.test_ti tests.test_tihash tests.test_security tests.test_tls tests.test_users tests.test_mfa tests.test_evidence tests.test_iris tests.test_ioc tests.test_iocseen tests.test_iocuse tests.test_combined tests.test_spread tests.test_conclusions tests.test_evidence_weight tests.test_report tests.test_linux tests.test_windows tests.test_usb_logs
 
   javascript:
     name: Toolbox tests (node)

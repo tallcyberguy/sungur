@@ -212,7 +212,7 @@
   not: [The file was opened or executed]
 
 # ---- Devices
-- nodes: [reg_usb, windows_registry_usb, setupapi_log_line]
+- nodes: [reg_usb, usb_devices, windows_registry_usb, setupapi_log_line]
   title: USB devices
   proves: [The device was connected to this computer]
   not: [Files were copied, Who connected it]

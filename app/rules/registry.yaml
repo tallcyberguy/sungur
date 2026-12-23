@@ -118,6 +118,34 @@
   summary: "concat_ws(' ', vendor, product, serial) || coalesce(' as ' || drive_letters, '') || coalesce(' by ' || mounted_by_user, '')"
   time: 'coalesce("Last Connected", "First Install", "Key Last Write")'
 
+- id: tv-usb-keyboard-storage
+  title: One USB device is a keyboard and a storage device
+  level: medium
+  node: usb_devices
+  mitre: [T1200, T1091]
+  where: "kinds LIKE '%keyboard%' AND kinds LIKE '%storage%'"
+  summary: "concat_ws(' ', name, vendor_id || ':' || product_id, serial) || ': ' || kinds"
+  time: 'coalesce("First Install", "First In Setup Log", "Key Last Write")'
+
+# F000 is the vendor id the Bash Bunny uses by default (docs.hak5.org). A tool can take any other name and id.
+- id: tv-usb-attack-tool
+  title: USB device has the name or id of a keystroke injection tool
+  level: high
+  node: usb_devices
+  mitre: [T1200]
+  where: "vendor_id = 'F000' OR regexp_matches(lower(concat_ws(' ', name, device_ids)), 'ducky|bash.?bunny|hak5|malduino|digispark|flipper|badusb')"
+  summary: "concat_ws(' ', name, vendor_id || ':' || product_id, serial) || coalesce(': ' || kinds, '')"
+  time: 'coalesce("First Install", "First In Setup Log", "Key Last Write")'
+
+- id: tv-reg-eventlog-off
+  title: Event logging switched off
+  level: high
+  node: reg_security
+  mitre: [T1562.002]
+  where: "artifact = 'Event logging' AND flag IS NOT NULL"
+  summary: "flag || ' (' || key_path || ')'"
+  time: '"Key Last Write"'
+
 - id: tv-reg-regback-change
   title: Persistence or security key changed since the RegBack backup
   level: medium
