@@ -297,6 +297,11 @@ The **Conclusions** tab of an investigation says what happened, with the evidenc
 - Linked rows are found again after a new parse, like marks. When a row or its collection is gone, its text stays and
   the conclusion says so.
 - **Questions of this case:** what the investigation has to answer. A conclusion can answer one; open ones are easy to see.
+- **Evidence strength** looks at the kinds of artifacts behind a conclusion: strong with two independent ones that can show
+  it, else single source or weak, with what would make it stronger. Shimcache alone is weak for "a program ran". It does not
+  read what the rows say, and you can set another value with a reason. Rules: `app/evidence.yaml`.
+- **What the collected evidence can answer** keeps "nothing found" apart from "not collected", per host and question, with
+  how far back the logs go. Collection health lists each source with its first and last record.
 - Viewers can read them. Writing needs the analyst role, and every change is in the audit log.
 
 **ⓘ What ... proves** on an artifact and in the row panel says what a row shows, what it does not, and what its time means.
@@ -606,6 +611,7 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/`, tick it and click **Imp
 | `app/iocseen.py` | Searches all collections for the IOCs on the lists; started by the worker at low priority |
 | `app/combined.py`, `app/static/investigation.js` | All hosts of an investigation: overview, timeline and connections, API and pages |
 | `app/conclusions.py`, `app/static/conclusions.js` | Conclusions and questions of an investigation: storage and API; page and row panel |
+| `app/evidence.py`, `app/evidence.yaml` | Evidence strength of a conclusion, and what a collection can answer |
 | `app/artifact_notes.yaml` | What each artifact proves and does not prove |
 | `app/spread.py` | Findings by rule over all hosts, and the search in every artifact of a collection |
 | `app/twins.py` | Which timeline rows the collections of one host have in common; runs in the `app/iocseen.py` process |
@@ -621,7 +627,7 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/`, tick it and click **Imp
 
 ## Development
 
-Tests: `python -m unittest tests.test_ti tests.test_tihash tests.test_security tests.test_tls tests.test_users tests.test_mfa tests.test_evidence tests.test_iris tests.test_conclusions tests.test_linux tests.test_windows` (needs `requirements.txt`) and `node --test tests/toolbox.test.js`.
+Tests: `python -m unittest tests.test_ti tests.test_tihash tests.test_security tests.test_tls tests.test_users tests.test_mfa tests.test_evidence tests.test_iris tests.test_conclusions tests.test_evidence_weight tests.test_linux tests.test_windows` (needs `requirements.txt`) and `node --test tests/toolbox.test.js`.
 CI runs both, plus `ruff check --select F`, on every pull request; the Security workflow adds Trivy and pip-audit.
 The Image scan workflow builds the Docker image and runs Trivy on it weekly and when the Dockerfile or `requirements.txt` changes.
 

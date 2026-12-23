@@ -686,6 +686,7 @@ async function healthView(cid) {
       kpi(fmt(col.uploaded_files), "Files uploaded"), kpi(fmt((d.health || {}).matched_files), "Files matched by targets"),
       kpi(fmt((states.not_uploaded || {}).files || 0), "Not uploaded", (states.not_uploaded || {}).files ? "var(--bad)" : null),
       kpi(col.outstanding_transactions != null ? fmt(col.outstanding_transactions) : "", "Outstanding uploads")),
+    coverageCard(cid),
     d.issues.length ? h("div", { class: "card", style: "margin-bottom:14px" }, h("h3", {}, "Collection log errors"),
       d.issues.map((m) => h("div", { class: "mono", style: "padding:3px 0;color:var(--bad)" }, m))) : null,
     d.warnings.length ? h("div", { class: "card", style: "margin-bottom:14px" }, h("h3", {}, "Pipeline warnings"), d.warnings.map((w) => h("div", {}, w))) : null,

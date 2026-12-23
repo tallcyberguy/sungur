@@ -1,0 +1,78 @@
+# How evidence is weighed, and what a collection can answer. Used by app/evidence.py.
+# The names under strength and coverage are the ones under classes. Node ids: * allowed, the first class that matches wins.
+
+# Rows of one class count as one source: they come from the same record or the same mechanism. The systemd journal and
+# syslog are one class because syslog is usually fed from the journal.
+classes:
+  prefetch: {label: Prefetch, nodes: [windows_prefetch_execution]}
+  shimcache: {label: Shimcache, nodes: [windows_registry_appcompatcache]}
+  amcache: {label: Amcache, nodes: [windows_registry_amcache]}
+  bam: {label: BAM, nodes: [windows_registry_bam]}
+  userassist: {label: UserAssist, nodes: [windows_registry_userassist]}
+  security-log: {label: Security event log, nodes: [evtx_security], log: true, files: ['*/security.evtx']}
+  sysmon: {label: Sysmon, nodes: [evtx_microsoft_windows_sysmon_operational], log: true, files: ['*sysmon%4operational.evtx']}
+  system-log: {label: System event log, nodes: [evtx_system], log: true, files: ['*/system.evtx']}
+  rdp-log: {label: Remote desktop logs, nodes: [evtx_microsoft_windows_terminalservices_*, evtx_microsoft_windows_remotedesktopservices_*], log: true, files: ['*terminalservices-localsessionmanager%4operational.evtx']}
+  powershell-log: {label: PowerShell event logs, nodes: [evtx_windows_powershell, evtx_microsoft_windows_powershell_operational], log: true, files: ['*powershell*.evtx']}
+  powershell-transcript: {label: PowerShell transcripts, nodes: [ps_transcript_cmds, powershell_transcript_log_entry]}
+  powershell-history: {label: PowerShell history, nodes: [ps_history]}
+  task-log: {label: Task Scheduler log, nodes: [evtx_microsoft_windows_taskscheduler_*], log: true}
+  wmi-log: {label: WMI activity log, nodes: [evtx_microsoft_windows_wmi_activity_*], log: true}
+  defender: {label: Microsoft Defender, nodes: [evtx_microsoft_windows_windows_defender_*, windows_defender_history]}
+  other-log: {label: Other event logs, nodes: [evtx_*, windows_evtx_record]}
+  autostart: {label: Autostart keys in the registry, nodes: [windows_registry_run, windows_registry_winlogon, windows_registry_boot_execute, reg_autostart], files: ['*/config/software', '*/ntuser.dat']}
+  services: {label: Services, nodes: [windows_registry_service], files: ['*/config/system']}
+  tasks: {label: Scheduled tasks, nodes: [tasks_xml, task_scheduler_task_cache_entry, windows_tasks_job], files: ['*/system32/tasks/*']}
+  wmi: {label: WMI subscriptions, nodes: [wmi_persistence], files: ['*/wbem/repository/objects.data']}
+  bits: {label: BITS jobs, nodes: [bits_jobs], files: ['*/downloader/qmgr*']}
+  security-settings: {label: Security settings in the registry, nodes: [reg_security]}
+  mft: {label: $MFT, nodes: [mft, mft_*], files: ['*$mft']}
+  usn: {label: USN journal, nodes: [usn, usn_*], log: true, files: ['*$usnjrnl*']}
+  logfile: {label: $LogFile, nodes: [logfile, logfile_*], log: true, files: ['*$logfile']}
+  recycle-bin: {label: Recycle Bin, nodes: [windows_metadata_deleted_item]}
+  srum: {label: SRUM, nodes: [windows_srum_*], log: true, files: ['*/sru/srudb.dat']}
+  browser-history: {label: Browser history, nodes: [chrome_history_page_visited, firefox_places_page_visited, msie_webcache_container], log: true}
+  browser-downloads: {label: Browser downloads, nodes: [chrome_history_file_downloaded, firefox_downloads_download]}
+  access-log: {label: User access logging (UAL), nodes: [windows_user_access_logging_*]}
+  accounts: {label: Accounts (SAM), nodes: [windows_registry_sam_users]}
+  usb: {label: USB devices, nodes: [reg_usb, windows_registry_usb, setupapi_log_line], files: ['*/setupapi*.log']}
+  linux-log: {label: Linux system logs, nodes: [systemd_journal, syslog_*], log: true, files: ['*/log/journal/*', '*/log/syslog*', '*/log/messages*', '*/log/auth.log*', '*/log/secure*']}
+  linux-logons: {label: 'Logon records (wtmp, btmp, lastlog)', nodes: [linux_utmp_event, linux_lastlog], log: true, files: ['*/log/wtmp*', '*/log/lastlog']}
+  audit: {label: Linux audit log, nodes: [linux_audit, selinux_line], log: true, files: ['*/log/audit/audit.log*']}
+  shell-history: {label: Shell history, nodes: [bash_history_command, shell_zsh_history], files: ['*_history']}
+  linux-persistence: {label: 'Cron, systemd units, profiles, keys', nodes: [linux_persist]}
+  linux-activity: {label: 'User activity (vim, Trash, recent files, wget)', nodes: [linux_user_activity]}
+  bodyfile: {label: File timeline (bodyfile), nodes: [linux_bodyfile]}
+  # worked out from the logs above: a source of its own only when none of them is linked
+  connections: {label: Connections, nodes: [conn_events, conn_endpoints, c_masstin]}
+
+# Which classes can show, on their own, that something of this type happened. Everything else only supports it.
+# Two of these: strong. One: single source. None: weak. Type "other" is not rated.
+strength:
+  initial-access: [security-log, rdp-log, sysmon, browser-downloads, access-log, linux-log, linux-logons, audit]
+  logon: [security-log, rdp-log, access-log, accounts, linux-log, linux-logons, audit]
+  execution: [prefetch, bam, userassist, sysmon, security-log, powershell-log, powershell-transcript, srum, audit]
+  persistence: [autostart, services, tasks, wmi, bits, linux-persistence, sysmon, security-log, system-log, task-log, wmi-log, linux-log]
+  credential-access: [security-log, sysmon, prefetch, powershell-log, powershell-transcript, defender, audit]
+  defense-evasion: [security-log, system-log, sysmon, powershell-log, powershell-transcript, defender, security-settings, usn, logfile, audit]
+  lateral-movement: [security-log, rdp-log, sysmon, system-log, access-log, linux-log, linux-logons, audit, connections]
+  command-and-control: [sysmon, srum, browser-history, powershell-log, security-log, audit, connections]
+  file-activity: [mft, usn, logfile, recycle-bin, sysmon, bodyfile, linux-activity, audit]
+  exfiltration: [sysmon, srum, browser-history, powershell-log, powershell-transcript, security-log, audit, connections]
+
+# What a question needs. a|b: one of them is enough. All needed: checked. Some: partly. None: cannot be answered.
+coverage:
+  windows:
+    Logons: [security-log, rdp-log]
+    Program starts: [prefetch|sysmon, bam|userassist]
+    Persistence: [autostart, services, tasks, wmi]
+    Lateral movement: [security-log, rdp-log, system-log]
+    Files created or deleted: [mft, usn]
+    Data leaving the computer: [srum|sysmon, browser-history, usb]
+  linux:
+    Logons: [linux-log, linux-logons]
+    Program starts: [audit, shell-history]
+    Persistence: [linux-persistence]
+    Lateral movement: [linux-log, linux-logons]
+    Files created or deleted: [bodyfile]
+    Data leaving the computer: [audit, shell-history]
