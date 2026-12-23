@@ -57,6 +57,27 @@ The XML is streamed from the ZIP, so large event buffers are fine. A triage hold
 the triage script collected them, so Plaso, Hayabusa, Chainsaw and the registry parsers have little to work on. Tested
 on one real package (agent 36.x, 17 generators); other generators load through the same generic path.
 
+## Windows artifacts read by Sungur's own parsers
+
+Plaso does not read these, or not completely:
+
+- **WMI event subscriptions** (`Persistence`, `app/pipeline/wmi.py`): filters, consumers and bindings from the WMI
+  repository, with the command or script a consumer runs, also for consumer classes somebody added. `active` rows are
+  in the repository now, `leftover` rows were deleted or replaced but are still in `OBJECTS.DATA`. The repository does
+  not store when an object was made: **Written After** is the earliest possible time, and **Registered Time** is the
+  first matching event 5861 of the WMI-Activity log, if that log was collected and still goes back far enough;
+- **BITS jobs** (`Persistence`, `app/pipeline/bits.py`): jobs from `qmgr.db` with URL, local file, state, owner, the
+  program that created the job and the command it runs at the end. `leftover` rows are finished or cancelled jobs.
+  Windows does not write every change to disk at once, so a notify command that was just set can be missing. The older
+  `qmgr0.dat` format (before Windows 10 1709) is not read; Collection health says so;
+- **`$LogFile`** (`File system`, `app/pipeline/logfile_stage.py`): files created, deleted, renamed, moved, and
+  timestamps that were set back, with the old and new value. It often covers only minutes or hours. Its times come from
+  the USN records inside the log; `time_source` is `nearest` when a change has none of its own;
+- **USN journal**, record-based **`$MFT`**, scheduled task XML, PowerShell history and transcript commands.
+
+Own rules for them are in `app/rules/windows_gaps.yaml` and `app/rules/usn.yaml`. The WMI, BITS and `$LogFile` parsers
+are tested on one Windows Server lab host. Cases from before need **Re-run pipeline**.
+
 ## Linux collections
 
 A Velociraptor offline collector built for Linux is accepted like a Windows one. The OS comes from the collector's
@@ -574,7 +595,7 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/`, tick it and click **Imp
 | `app/static/iris.js` | Send to IRIS page and its settings card |
 | `app/static/toolbox.js`, `app/static/ti.js` | Investigator Toolbox; threat intel UI |
 | `app/dashboard.py` | `/api/dashboard`: the dashboard and TV mode summary (read-only, from app.db) |
-| `app/pipeline/` | intake, extract, plaso_stage, mft_stage, usn_stage, gaps, velo_results, registry, connections, detect; `kape_source`, `evtx_source`, `mans_source` adapt the other input formats; `linux_source`, `journal`, `linux_activity` handle Linux collections |
+| `app/pipeline/` | intake, extract, plaso_stage, mft_stage, usn_stage, logfile_stage, gaps (with `wmi`, `bits`), velo_results, registry, connections, detect; `kape_source`, `evtx_source`, `mans_source` adapt the other input formats; `linux_source`, `journal`, `linux_activity` handle Linux collections |
 | `app/rules/` | Own SQL detection rules (YAML) |
 | `app/findings.yaml` | Level overrides, suppressions, list settings, hidden timeline channels |
 | `app/nodes.yaml` | Evidence tree: Plaso data_type to group/label/columns |
@@ -582,7 +603,7 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/`, tick it and click **Imp
 
 ## Development
 
-Tests: `python -m unittest tests.test_ti tests.test_tihash tests.test_security tests.test_tls tests.test_users tests.test_mfa tests.test_evidence tests.test_iris tests.test_linux` (needs `requirements.txt`) and `node --test tests/toolbox.test.js`.
+Tests: `python -m unittest tests.test_ti tests.test_tihash tests.test_security tests.test_tls tests.test_users tests.test_mfa tests.test_evidence tests.test_iris tests.test_linux tests.test_windows` (needs `requirements.txt`) and `node --test tests/toolbox.test.js`.
 CI runs both, plus `ruff check --select F`, on every pull request; the Security workflow adds Trivy and pip-audit.
 The Image scan workflow builds the Docker image and runs Trivy on it weekly and when the Dockerfile or `requirements.txt` changes.
 
