@@ -1,0 +1,22 @@
+# Rules over the event records that Plaso read.
+
+# A full log loses its oldest records, so its numbers begin late but have no hole. Clearing a log starts a new file at 1.
+# Records that Plaso recovered from unused space are left out: they are older than the log itself.
+- id: tv-evtx-record-gap
+  title: Event records missing inside a log
+  level: medium
+  node: windows_evtx_record
+  mitre: [T1070.001]
+  where: >
+    row_id IN (
+      SELECT row_id FROM (
+        SELECT row_id, n, lag(n) OVER (PARTITION BY source, channel ORDER BY n) AS before FROM (
+          SELECT source, channel, try_cast(record_number AS BIGINT) AS n, min(row_id) AS row_id
+          FROM p_windows_evtx_record WHERE lower(recovered) = 'false' GROUP BY ALL))
+      WHERE n - before > 1)
+  summary: >
+    channel || ': records missing before number ' || record_number || ', the last one present is ' || (
+      SELECT max(try_cast(e.record_number AS BIGINT)) FROM p_windows_evtx_record e
+      WHERE lower(e.recovered) = 'false' AND e.source = p_windows_evtx_record.source AND e.channel = p_windows_evtx_record.channel
+        AND try_cast(e.record_number AS BIGINT) < try_cast(p_windows_evtx_record.record_number AS BIGINT))
+  time: '"Creation Time"'

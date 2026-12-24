@@ -35,7 +35,7 @@ classes:
   browser-downloads: {label: Browser downloads, nodes: [chrome_history_file_downloaded, firefox_downloads_download]}
   access-log: {label: User access logging (UAL), nodes: [windows_user_access_logging_*]}
   accounts: {label: Accounts (SAM), nodes: [windows_registry_sam_users]}
-  usb: {label: USB devices, nodes: [reg_usb, windows_registry_usb, setupapi_log_line], files: ['*/setupapi*.log']}
+  usb: {label: USB devices, nodes: [reg_usb, usb_devices, windows_registry_usb, setupapi_log_line], files: ['*/setupapi*.log']}
   linux-log: {label: Linux system logs, nodes: [systemd_journal, syslog_*], log: true, files: ['*/log/journal/*', '*/log/syslog*', '*/log/messages*', '*/log/auth.log*', '*/log/secure*']}
   linux-logons: {label: 'Logon records (wtmp, btmp, lastlog)', nodes: [linux_utmp_event, linux_lastlog], log: true, files: ['*/log/wtmp*', '*/log/lastlog']}
   audit: {label: Linux audit log, nodes: [linux_audit, selinux_line], log: true, files: ['*/log/audit/audit.log*']}

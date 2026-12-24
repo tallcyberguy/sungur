@@ -109,6 +109,21 @@ async function invConclusions(inv) {
         s.raise.length ? `Stronger with: ${s.raise.join(", ")}.` : "", Object.entries(s.by_host).map(([x, l]) => `${x}: ${d.strengths[l]}.`).join(" ")].filter(Boolean).join(" ")) : null);
   }
 
+  /** Which artifacts to look at for this type of conclusion. Asked for when it is opened. */
+  function nextBox(c) {
+    const box = h("div", { class: "small" }, "…");
+    const el = h("details", { class: "about", ontoggle: async () => {
+      if (!el.open) return;
+      try {
+        const { sources } = await api(`${url}/${c.id}/next`);
+        box.replaceChildren(sources.length ? h("table", { class: "t" }, sources.map((s) => h("tr", {}, h("td", { class: "nowrap" }, s.source, " ", s.linked ? pill("linked", "ok") : null),
+          h("td", {}, s.places.map((p) => h("div", {}, h("b", {}, p.host), " ", h("a", { href: `#/case/${p.case}/evidence/${encodeURIComponent(p.node)}` }, p.label), h("span", { class: "muted" }, ` ${fmt(p.rows)} rows`)))))))
+          : "No collected artifact can show this on its own.");
+      } catch (e) { err(box, e); }
+    } }, h("summary", {}, "Where to look next"), box);
+    return el;
+  }
+
   function card(c) {
     const said = h("span", { class: "muted small" }, `${c.updated_by} · ${fmtTs(c.updated)} UTC`);
     const send = async (fields, redraw) => {
@@ -125,7 +140,7 @@ async function invConclusions(inv) {
         field("type", iocSelect(Object.entries(d.types), c.type, "Type"), true),
         field("technique", h("input", { type: "text", class: "mono", value: c.technique, placeholder: "ATT&CK, T1053.005", style: "width:150px", "aria-label": "ATT&CK technique" })),
         d.questions.length ? field("question", iocSelect([["", "answers no question"], ...d.questions.map((q) => [q.id, `answers: ${q.text}`])], c.question, "Which question it answers"), true) : null),
-      field("text", text), strengthBox(c, (f) => send(f, true)),
+      field("text", text), strengthBox(c, (f) => send(f, true)), c.type === "other" ? null : nextBox(c),
       c.rows.length ? h("div", { style: "overflow-x:auto" }, h("table", { class: "t concl-r" }, h("tr", {}, ["Time (UTC)", "Host", "Artifact", "Evidence", ""].map((x) => h("th", {}, x))),
         c.rows.map((r) => h("tr", { class: r.state === "ok" ? "click" : "dim", onclick: () => { if (r.state === "ok") openRow(r.case_id, r.node, r.row_id, r.label); } },
           h("td", { class: "mono small nowrap" }, (r.ts || "").slice(0, 19)), h("td", { class: "nowrap" }, at.has(r.case_id) ? hostDot(at.get(r.case_id)) : null, r.host), h("td", { class: "small" }, r.label),

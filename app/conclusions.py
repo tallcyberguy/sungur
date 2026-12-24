@@ -14,7 +14,7 @@ import uuid
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
-from . import evidence, hxstore, store
+from . import evidence, hxstore, store, twins
 from .hxapi import need
 
 router = APIRouter(prefix="/api/conclusions")
@@ -136,6 +136,18 @@ def for_row(case: str, node: str, row_id: int):
     return {"investigation": iid, "types": TYPES, "conclusions": [
         {"id": x["id"], "title": x["title"], "linked": any((r["case_id"], r["node"], r["row_id"]) == (case, node, row_id) and r["state"] == "ok"
                                                            for r in x["rows"])} for x in load(iid)[1]]}
+
+
+@router.get("/{iid}/{cid}/next")
+def look_next(iid: str, cid: str):
+    """Artifacts that can show this type of event, on the hosts of the conclusion. Without rows: on all hosts."""
+    _conclusion(iid, cid)
+    inv = next(i for i in store.list_investigations() if i["id"] == iid)  # with its collections
+    c = next(x for x in load(iid)[1] if x["id"] == cid)
+    rows = [r for r in c["rows"] if r["state"] == "ok"]
+    used = {r["case_id"] for r in rows}
+    places = [(x["id"], name) for _, name, cases in twins.hosts(inv) if not used or used & {x["id"] for x in cases} for x in cases]
+    return {"sources": evidence.look_next(c["type"], places, {(r["case_id"], r["kind"]) for r in rows})}
 
 
 class RowReq(BaseModel):
