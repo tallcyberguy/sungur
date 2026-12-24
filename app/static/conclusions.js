@@ -13,6 +13,35 @@ function aboutArtifact(a) {
     a.time ? h("div", {}, h("b", {}, "Time: "), a.time) : null, a.note ? h("div", {}, h("b", {}, "Note: "), a.note) : null);
 }
 
+const STRENGTH = { strong: "ok", single: "warn", weak: "bad" };
+const ANSWER = { checked: ["sources present", "ok"], partly: ["partly", "warn"], no: ["cannot be answered", "bad"] };
+const SOURCE_STATE = { ok: ["present", "ok"], empty: ["empty", "muted"], failed: ["not in the archive", "bad"], none: ["not in the collection", "bad"] };
+
+/** What the collections can answer. hosts: [{host, coverage}] */
+function answersTable(hosts) {
+  const rows = hosts.flatMap((x) => (x.coverage ? x.coverage.answers.map((a, i) => h("tr", {}, x.host ? h("td", { class: "nowrap" }, i ? "" : h("b", {}, x.host)) : null, h("td", {}, a.question),
+    h("td", {}, pill(...ANSWER[a.state])),
+    h("td", { class: "small wrap" }, a.missing.length ? h("div", {}, `Missing: ${a.missing.join(", ")}`) : null,
+      a.since ? h("div", {}, `Goes back only to ${a.since.slice(0, 16)} UTC (${a.since_source})`) : null)))
+    : [h("tr", {}, h("td", {}, h("b", {}, x.host)), h("td", { class: "muted small", colspan: 3 }, "Not worked out: Trellix HX package, or not parsed yet"))]));
+  return h("table", { class: "t" }, h("tr", {}, [...(hosts[0].host ? ["Host"] : []), "Question", "Evidence", "Limits"].map((t) => h("th", {}, t))), rows);
+}
+
+/** Collection health: the same for one collection, with each source. Filled when the server has answered. */
+function coverageCard(cid) {
+  const box = h("div");
+  api(`/api/cases/${cid}/coverage`).then(({ coverage: d }) => {
+    if (!d) return;
+    box.replaceChildren(h("div", { class: "card", style: "margin-bottom:14px" }, h("h3", {}, "What this collection can answer"),
+      h("div", { class: "muted small", style: "margin-bottom:8px" }, "Nothing found counts as an answer only when the source is there and goes back far enough."),
+      answersTable([{ host: "", coverage: d }]),
+      h("table", { class: "t", style: "margin-top:14px" }, h("tr", {}, ["Source", "State", "Rows", "First (UTC)", "Last (UTC)"].map((t) => h("th", {}, t))),
+        d.sources.map((s) => h("tr", {}, h("td", {}, s.name), h("td", {}, pill(...SOURCE_STATE[s.state])), h("td", { class: "num" }, s.rows ? fmt(s.rows) : ""),
+          h("td", { class: "mono small" }, (s.first || "").slice(0, 19)), h("td", { class: "mono small" }, (s.last || "").slice(0, 19)))))));
+  }).catch((e) => err(box, e));
+  return box;
+}
+
 /** A new conclusion. row: {case, node, row}, linked right away. */
 function conclusionDialog(iid, types, row, done) {
   const msg = h("div"), title = h("input", { type: "text", maxlength: 200, style: "width:100%", placeholder: "What happened, in one sentence" });
@@ -47,8 +76,10 @@ function conclusionRowSection(cid, node, row) {
 async function invConclusions(inv) {
   const edit = can("analyst"), url = `/api/conclusions/${inv.id}`, mine = view;
   const at = new Map(inv.hosts.flatMap((x, i) => x.cases.map((c) => [c.id, i])));
-  const qBox = h("div", { class: "card" }), list = h("div"), msg = h("div");
-  main(h("div", { class: "page" }, msg, qBox, list));
+  const qBox = h("div", { class: "card" }), list = h("div"), msg = h("div"), cover = h("div");
+  main(h("div", { class: "page" }, msg, qBox, cover, list));
+  api(`/api/investigations/${inv.id}/coverage`).then((r) => cover.replaceChildren(h("details", { class: "card about", style: "margin-top:12px" },
+    h("summary", {}, "What the collected evidence can answer, by host"), answersTable(r.hosts)))).catch((e) => err(cover, e));
   let d = null;
   const act = (fn) => async () => { msg.replaceChildren(); try { await fn(); await load(); } catch (e) { err(msg, e); } };
 
@@ -63,12 +94,27 @@ async function invConclusions(inv) {
       edit ? h("form", { class: "frow", style: "margin-top:10px;gap:8px", onsubmit: (e) => { e.preventDefault(); if (text.value.trim()) act(() => jsend(`${url}/questions`, { text: text.value }))(); } }, text, h("button", { type: "submit" }, "Add question")) : "");
   }
 
+  /** How strong the evidence is, why, and the analyst's own value. */
+  function strengthBox(c, send) {
+    const s = c.strength, level = c.strength_set || (s && s.level);
+    if (!level && !edit) return null;
+    const set = h("select", { title: "Your own value", disabled: !edit, onchange: () => {
+      const why = set.value ? prompt("Why? The reason is shown with the conclusion.", c.strength_reason) : "";
+      if (set.value && !(why || "").trim()) { set.value = c.strength_set; return; }
+      send({ strength_set: set.value, strength_reason: why });
+    } }, h("option", { value: "" }, "as worked out"), Object.entries(d.strengths).map(([k, l]) => h("option", { value: k, selected: k === c.strength_set }, `set to: ${l}`)));
+    return h("div", { class: "strength small" }, h("b", {}, "Evidence "), level ? pill(d.strengths[level], STRENGTH[level]) : h("span", { class: "muted" }, "not rated"), " ", set,
+      c.strength_set ? h("div", {}, `Set by an analyst: ${c.strength_reason}`, s && s.level !== c.strength_set ? h("span", { class: "muted" }, ` (worked out: ${d.strengths[s.level]})`) : null) : null,
+      s ? h("div", { class: "muted" }, [s.sources.length ? `Sources: ${s.sources.join(", ")}.` : "No linked row can show this on its own.", s.supports.length ? `Only supporting: ${s.supports.join(", ")}.` : "",
+        s.raise.length ? `Stronger with: ${s.raise.join(", ")}.` : "", Object.entries(s.by_host).map(([x, l]) => `${x}: ${d.strengths[l]}.`).join(" ")].filter(Boolean).join(" ")) : null);
+  }
+
   function card(c) {
     const said = h("span", { class: "muted small" }, `${c.updated_by} · ${fmtTs(c.updated)} UTC`);
-    const send = async (k, el, redraw) => {
-      try { await jsend(`${url}/${c.id}`, { [k]: el.value }, "PATCH"); said.textContent = "saved"; if (redraw) await load(); } catch (e) { said.textContent = `not saved: ${e.message}`; }
+    const send = async (fields, redraw) => {
+      try { await jsend(`${url}/${c.id}`, fields, "PATCH"); said.textContent = "saved"; if (redraw) await load(); } catch (e) { said.textContent = `not saved: ${e.message}`; }
     };
-    const field = (k, el, redraw) => { el.disabled = !edit; el.addEventListener("change", () => send(k, el, redraw)); return el; };
+    const field = (k, el, redraw) => { el.disabled = !edit; el.addEventListener("change", () => send({ [k]: el.value }, redraw)); return el; };
     const text = h("textarea", { class: "notes", rows: 3, maxlength: 10000, placeholder: "Why you conclude this, and what speaks against it" });
     text.value = c.text;
     return h("div", { class: "card concl", id: `c-${c.id}` },
@@ -79,7 +125,7 @@ async function invConclusions(inv) {
         field("type", iocSelect(Object.entries(d.types), c.type, "Type"), true),
         field("technique", h("input", { type: "text", class: "mono", value: c.technique, placeholder: "ATT&CK, T1053.005", style: "width:150px", "aria-label": "ATT&CK technique" })),
         d.questions.length ? field("question", iocSelect([["", "answers no question"], ...d.questions.map((q) => [q.id, `answers: ${q.text}`])], c.question, "Which question it answers"), true) : null),
-      field("text", text),
+      field("text", text), strengthBox(c, (f) => send(f, true)),
       c.rows.length ? h("div", { style: "overflow-x:auto" }, h("table", { class: "t concl-r" }, h("tr", {}, ["Time (UTC)", "Host", "Artifact", "Evidence", ""].map((x) => h("th", {}, x))),
         c.rows.map((r) => h("tr", { class: r.state === "ok" ? "click" : "dim", onclick: () => { if (r.state === "ok") openRow(r.case_id, r.node, r.row_id, r.label); } },
           h("td", { class: "mono small nowrap" }, (r.ts || "").slice(0, 19)), h("td", { class: "nowrap" }, at.has(r.case_id) ? hostDot(at.get(r.case_id)) : null, r.host), h("td", { class: "small" }, r.label),

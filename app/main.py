@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import auth, chronicle as chron, combined, conclusions, dashboard, hxapi, hxstore, ioc, iocapi, iocseen, iris, irisapi, mfa, spread, store, ti, tiapi, tihash, usersapi
+from . import auth, chronicle as chron, combined, conclusions, dashboard, evidence, hxapi, hxstore, ioc, iocapi, iocseen, iris, irisapi, mfa, spread, store, ti, tiapi, tihash, usersapi
 
 STATIC = Path(__file__).parent / "static"
 app = FastAPI(title="Sungur", docs_url=None, redoc_url=None)
@@ -58,6 +58,7 @@ ioc.init()
 app.include_router(iocapi.router)
 conclusions.init()
 app.include_router(conclusions.router)
+app.include_router(evidence.router)
 app.include_router(combined.router)
 app.include_router(spread.router)
 app.include_router(usersapi.router)

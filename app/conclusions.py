@@ -5,6 +5,7 @@ the questions the investigation has to answer. Roles: viewer reads; analyst writ
 - A linked row is kept with its content hash, like a mark, so a new parse that renumbers rows does not lose it. Its text is
   kept too: what a conclusion was based on stays readable when the row or its collection is gone.
 - Linking a row does not change its verdict.
+- evidence.py says how strong the linked rows are. An analyst can set another value, with a reason.
 """
 import re
 import time
@@ -13,7 +14,7 @@ import uuid
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
-from . import hxstore, store
+from . import evidence, hxstore, store
 from .hxapi import need
 
 router = APIRouter(prefix="/api/conclusions")
@@ -37,6 +38,10 @@ MAX_CONCLUSIONS, MAX_ROWS, MAX_QUESTIONS = 500, 200, 50
 def init():
     with store.db() as c:
         c.executescript(SCHEMA)
+        have = {r[1] for r in c.execute("PRAGMA table_info(conclusions)")}
+        for col in ("strength_set", "strength_reason"):  # added with evidence strength
+            if col not in have:
+                c.execute(f"ALTER TABLE conclusions ADD COLUMN {col} TEXT DEFAULT ''")
 
 
 def forget(iid):
@@ -66,7 +71,7 @@ def _current(iid, r):
     from . import main
     case = store.get_case(r["case_id"])
     if not case or case["investigation"] != iid:
-        return {**r, "state": "gone"}
+        return {**r, "kind": r["node"], "state": "gone"}
     stamp = main.db_stamp(r["case_id"])
     cur = store.case_db(r["case_id"]) if stamp and stamp != r["db"] else None
     if cur is not None:  # parsed again since: find the row by its content
@@ -75,7 +80,26 @@ def _current(iid, r):
         r = {**r, "row_id": r["row_id"] if at is None else at, "lost": int(at is None), "db": stamp}
         with store.db() as c:
             c.execute("UPDATE conclusion_rows SET row_id=?, lost=?, db=? WHERE id=?", (r["row_id"], r["lost"], stamp, r["id"]))
-    return {**r, "host": case["host"] or r["host"], "state": "lost" if r["lost"] else "ok"}
+    return {**r, "host": case["host"] or r["host"], "kind": r["node"], "state": "lost" if r["lost"] else "ok"}
+
+
+def _channels(rows):
+    """A row of "All event records" is evidence of its own log: set its kind to the node of that channel."""
+    from . import main
+    from .pipeline import slug
+    by = {}
+    for r in rows:
+        if r["state"] == "ok" and r["node"] == "windows_evtx_record":
+            by.setdefault(r["case_id"], []).append(r)
+    for case, rs in by.items():
+        cur = store.case_db(case)
+        if cur is None:
+            continue
+        table = main.node_meta(cur, "windows_evtx_record")[0]
+        names = dict(cur.execute(f"SELECT row_id, channel FROM {main.qi(table)} WHERE row_id IN ({','.join('?' * len(rs))})",
+                                 [r["row_id"] for r in rs]).fetchall())
+        for r in rs:
+            r["kind"] = f"evtx_{slug(names.get(r['row_id']) or '')}"
 
 
 def load(iid):
@@ -86,10 +110,13 @@ def load(iid):
         rows = [dict(r) for r in c.execute("SELECT * FROM conclusion_rows WHERE conclusion IN "
                                            "(SELECT id FROM conclusions WHERE investigation=?)", (iid,))]
     by = {x["id"]: x for x in out}
+    rows = [_current(iid, r) for r in rows]
+    _channels(rows)
     for r in rows:
-        by[r["conclusion"]]["rows"].append(_current(iid, r))
+        by[r["conclusion"]]["rows"].append(r)
     for x in out:
         x["rows"].sort(key=lambda r: (r["ts"] or "9", r["id"]))
+        x["strength"] = evidence.strength(x["type"], [(r["host"], r["kind"]) for r in x["rows"] if r["state"] == "ok"])
     return questions, out
 
 
@@ -97,7 +124,8 @@ def load(iid):
 def listing(iid: str):
     inv = _investigation(iid)
     questions, items = load(iid)
-    return {"name": inv["name"], "questions": questions, "conclusions": items, "types": TYPES, "statuses": STATUSES}
+    return {"name": inv["name"], "questions": questions, "conclusions": items, "types": TYPES, "statuses": STATUSES,
+            "strengths": evidence.LEVELS}
 
 
 @router.get("/row/{case}/{node}/{row_id}")
@@ -123,6 +151,8 @@ class Req(BaseModel):
     status: str | None = None
     technique: str | None = None
     question: str | None = None
+    strength_set: str | None = None      # empty: as worked out
+    strength_reason: str | None = None
     row: RowReq | None = None      # when made from the row panel
 
 
@@ -137,6 +167,10 @@ def _checked(iid, req):
         raise HTTPException(400, "unknown type")
     if out.get("status", "open") not in STATUSES:
         raise HTTPException(400, "unknown status")
+    if out.get("strength_set") and out["strength_set"] not in evidence.LEVELS:
+        raise HTTPException(400, "unknown strength")
+    if len(out.get("strength_reason", "")) > 500:
+        raise HTTPException(400, "the reason is too long: at most 500 characters")
     if out.get("technique"):
         out["technique"] = out["technique"].upper()
         if not TECHNIQUE.fullmatch(out["technique"]):
@@ -233,6 +267,12 @@ def change(iid: str, cid: str, req: Req, request: Request):
     """Only the fields that are sent change, so two analysts can work on one conclusion."""
     user, inv, old = need(request, "analyst"), _investigation(iid), _conclusion(iid, cid)
     f = {k: v for k, v in _checked(iid, req).items() if v != old[k]}
+    if "strength_set" in f or "strength_reason" in f:
+        new = {**old, **f}
+        if new["strength_set"] and not new["strength_reason"]:
+            raise HTTPException(400, "give a reason for another strength")
+        if not new["strength_set"]:
+            f["strength_reason"] = ""
     if f:
         with store.db() as c:
             c.execute(f"UPDATE conclusions SET {', '.join(f'{k}=?' for k in f)}, updated_by=?, updated=? WHERE id=?",
