@@ -1,5 +1,5 @@
 /* Sungur: the pages of an investigation, all its hosts together: overview, findings by rule, timeline (timelineView in app.js),
- * search, connections between computers, IOCs (ioc.js). Uses the helpers of app.js at call time. */
+ * search, connections between computers, conclusions (conclusions.js), IOCs (ioc.js). Uses the helpers of app.js at call time. */
 "use strict";
 
 const HOST_COLORS = ["--s1", "--s2", "--s3", "--s4", "--s7", "--s5", "--s6", "--s8"];
@@ -14,12 +14,13 @@ async function invPage(iid, tab, arg) {
   crumbs(h("span", {}, "›"), h("a", { href: "#/", class: "muted" }, "Cases"), h("span", {}, "›"), h("b", {}, inv.name));
   const t = $("#tabs");
   t.hidden = false;
-  t.replaceChildren(...[["overview", "Overview"], ["findings", "Findings"], ["timeline", "Timeline"], ["search", "Search"], ["connections", "Connections"], ["iocs", "IOCs"]]
+  t.replaceChildren(...[["overview", "Overview"], ["findings", "Findings"], ["timeline", "Timeline"], ["search", "Search"], ["connections", "Connections"], ["conclusions", "Conclusions"], ["iocs", "IOCs"]]
     .map(([k, l]) => h("a", { href: invUrl(iid, k), class: k === tab ? "active" : "" }, l)));
   if (tab === "timeline") return timelineView("", arg, inv);
   if (tab === "findings") return invFindings(inv);
   if (tab === "search") return invSearch(inv, arg);
   if (tab === "connections") return invConnections(inv, arg);
+  if (tab === "conclusions") return invConclusions(inv);
   if (tab === "iocs") return iocView(iid);
   return invOverview(inv);
 }

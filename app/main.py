@@ -1,6 +1,8 @@
 """Web app: JSON API + static single-page UI. Binds to 127.0.0.1 via docker-compose."""
 import datetime as dt
 import decimal
+import fnmatch
+import functools
 import json
 import logging
 import os
@@ -15,7 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import auth, chronicle as chron, combined, dashboard, hxapi, hxstore, ioc, iocapi, iocseen, iris, irisapi, mfa, spread, store, ti, tiapi, tihash, usersapi
+from . import auth, chronicle as chron, combined, conclusions, dashboard, hxapi, hxstore, ioc, iocapi, iocseen, iris, irisapi, mfa, spread, store, ti, tiapi, tihash, usersapi
 
 STATIC = Path(__file__).parent / "static"
 app = FastAPI(title="Sungur", docs_url=None, redoc_url=None)
@@ -54,6 +56,8 @@ iris.init()
 app.include_router(irisapi.router)
 ioc.init()
 app.include_router(iocapi.router)
+conclusions.init()
+app.include_router(conclusions.router)
 app.include_router(combined.router)
 app.include_router(spread.router)
 app.include_router(usersapi.router)
@@ -406,6 +410,7 @@ def delete_investigation(iid: str):
     store.delete_investigation(iid)
     iris.forget(iid)
     ioc.forget(iid)
+    conclusions.forget(iid)
     if job := ti.active_job(iid, "ioc"):
         ti.cancel_job(job["id"])
     return {"ok": True}
@@ -435,6 +440,17 @@ def tree(cid: str):
     return {"groups": groups,
             "nodes": [dict(id=r[0], group=r[1], label=r[2], parent=r[3], status=r[4], note=r[5],
                            count=r[6]) for r in rows]}
+
+
+@functools.lru_cache(maxsize=1)
+def _artifact_notes():
+    import yaml  # local import keeps startup light
+    return yaml.safe_load((Path(__file__).parent / "artifact_notes.yaml").read_text())
+
+
+def about(node):
+    """What this artifact proves and what it does not, or None."""
+    return next((n for n in _artifact_notes() if any(fnmatch.fnmatchcase(node, p) for p in n["nodes"])), None)
 
 
 def node_meta(cur, node):
@@ -474,7 +490,7 @@ def rows(cid: str, node: str, offset: int = 0, limit: int = 100, sort: str = "",
                        f"ORDER BY {order} LIMIT {limit} OFFSET {max(0, offset)}", params).fetchall()
     return {"label": label, "group": group, "status": status, "note": note,
             "columns": [{"name": n, "type": t} for n, t in cols],
-            "rows": [[jv(v) for v in r] for r in data], "total": total}
+            "rows": [[jv(v) for v in r] for r in data], "total": total, "about": about(node)}
 
 
 @app.get("/api/cases/{cid}/nodes/{node}/rows/{row_id}")
@@ -496,7 +512,8 @@ def row(cid: str, node: str, row_id: int):
                   "ORDER BY suppressed, CASE level WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 "
                   "WHEN 'low' THEN 3 ELSE 4 END", p0 + [node, row_id]).fetchall()]
     mark = case_marks(cid, cur).get(f"{node}:{row_id}")
-    return {"label": label, "fields": [[n, jv(v)] for n, v in zip(names, r)], "findings": found, "mark": mark}
+    return {"label": label, "fields": [[n, jv(v)] for n, v in zip(names, r)], "findings": found, "mark": mark,
+            "about": about(node)}
 
 
 @app.get("/api/cases/{cid}/health")
@@ -745,6 +762,22 @@ def row_hash(cur, table, row_id):
     return r[0] if r else None
 
 
+def find_row(cur, table, row_id, content):
+    """Where the row with this content hash is now, after a new parse may have renumbered it. None: not there any more."""
+    if row_hash(cur, table, row_id) == content:
+        return row_id
+    hit = cur.execute(f"SELECT row_id FROM {qi(table)} WHERE {hash_expr(cur, table)} = ? LIMIT 1", (content,)).fetchone()
+    return hit[0] if hit else None
+
+
+def row_brief(cur, node, row_id):
+    """(time, summary) of a row as on the timeline, or (None, "")."""
+    if not has_table(cur, "tl"):
+        return None, ""
+    r = cur.execute("SELECT min(ts), any_value(summary) FROM tl WHERE node = ? AND row_id = ?", (node, row_id)).fetchone()
+    return jv(r[0]), r[1] or ""
+
+
 def db_stamp(cid):
     p = store.case_dir(cid) / "case.duckdb"
     return p.stat().st_mtime if p.exists() else 0
@@ -780,15 +813,8 @@ def case_marks(cid, cur=None, save=True):
             row = cur.execute('SELECT "table" FROM nodes WHERE id = ?', (m["node"],)).fetchone()
             table = row[0] if row else None
             if table and m.get("hash"):
-                if row_hash(cur, table, m["row_id"]) != m["hash"]:  # renumbered: look for the same content
-                    hit = cur.execute(f"SELECT row_id FROM {qi(table)} WHERE {hash_expr(cur, table)} = ? LIMIT 1",
-                                      (m["hash"],)).fetchone()
-                    if hit:
-                        m["row_id"], m["lost"] = hit[0], False
-                    else:
-                        m["lost"] = True
-                else:
-                    m["lost"] = False
+                at = find_row(cur, table, m["row_id"], m["hash"])
+                m["row_id"], m["lost"] = m["row_id"] if at is None else at, at is None
             m["db"] = stamp
             fixed[f"{m['node']}:{m['row_id']}"] = m
         a["marks"] = fixed
@@ -868,11 +894,7 @@ def put_mark(cid: str, req: MarkReq, request: Request):
         h = row_hash(cur, table, req.row_id)
         if h is None:
             raise HTTPException(404, "row not found")
-        ts, summary = None, ""
-        if has_table(cur, "tl"):
-            r = cur.execute("SELECT min(ts), any_value(summary) FROM tl WHERE node = ? AND row_id = ?",
-                            (req.node, req.row_id)).fetchone()
-            ts, summary = jv(r[0]), r[1] or ""
+        ts, summary = row_brief(cur, req.node, req.row_id)
         old = marks.get(key, {})
         title = level = ""
         if req.verdict in DEFAULT_LEVEL:
