@@ -174,7 +174,7 @@ def _finalize(ctx: Ctx):
 
 
 def run_case(cid: str) -> int:
-    from . import (connections, detect, extract, gaps, intake, linux_source, logfile_stage, mft_stage, plaso_stage, registry,
+    from . import (connections, detect, extract, gaps, hives, intake, linux_source, logfile_stage, mft_stage, plaso_stage, registry,
                    usn_stage, velo_results)
 
     marker = store.case_dir(cid) / "redetect"
@@ -187,6 +187,7 @@ def run_case(cid: str) -> int:
     plan = [] if redetect else [
         ("intake", intake.run, True),
         ("extract", extract.run, True),
+        ("hives", hives.run, False),   # before Plaso: it reads the hives too
         ("plaso", plaso_stage.run, False),
         ("mft", mft_stage.run, False),
         ("usn", usn_stage.run, False),
@@ -202,7 +203,7 @@ def run_case(cid: str) -> int:
         ("finalize", _finalize, True),
     ]
     failed = 0
-    windows_only = {"mft", "usn", "logfile", "gaps", "registry"}  # $MFT, $J, $LogFile, task XML / PowerShell, registry hives
+    windows_only = {"hives", "mft", "usn", "logfile", "gaps", "registry"}  # $MFT, $J, $LogFile, task XML / PowerShell, registry hives
     for name, fn, fatal in plan:
         if name in windows_only and ctx.info.get("os") == "linux":
             store.stage_set(cid, name, "done", "skipped: Linux collection")

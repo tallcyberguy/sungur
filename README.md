@@ -78,6 +78,9 @@ Plaso does not read these, or not completely:
   a storage device at once gives a finding, as does the name or id of a known keystroke injection tool. Such a tool can
   copy the name and id of a normal keyboard, so no finding does not mean there was none. The setup logs are in local
   time; their times are converted to UTC with the time zone in the SYSTEM hive, using the rules valid at collection;
+- **Registry transaction logs** (`.LOG1`, `.LOG2`, `app/pipeline/hives.py`): Windows saves registry changes there first.
+  They are written into the extracted copy of each hive before anything reads it; the evidence file stays as it is. The
+  Overview warns when a hive has unsaved changes and its logs are missing, damaged or in the format of Windows 8 and older;
 - **USN journal**, record-based **`$MFT`**, scheduled task XML, PowerShell history and transcript commands.
 
 Two checks look at the logs themselves: records missing inside an event log (`app/rules/evtx.yaml`; a full log that lost
@@ -642,7 +645,7 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/`, tick it and click **Imp
 | `app/static/iris.js` | Send to IRIS page and its settings card |
 | `app/static/toolbox.js`, `app/static/ti.js` | Investigator Toolbox; threat intel UI |
 | `app/dashboard.py` | `/api/dashboard`: the dashboard and TV mode summary (read-only, from app.db) |
-| `app/pipeline/` | intake, extract, plaso_stage, mft_stage, usn_stage, logfile_stage, gaps (with `wmi`, `bits`), velo_results, registry, connections, detect; `kape_source`, `evtx_source`, `mans_source` adapt the other input formats; `linux_source`, `journal`, `linux_activity` handle Linux collections |
+| `app/pipeline/` | intake, extract, hives, plaso_stage, mft_stage, usn_stage, logfile_stage, gaps (with `wmi`, `bits`), velo_results, registry, connections, detect; `kape_source`, `evtx_source`, `mans_source` adapt the other input formats; `linux_source`, `journal`, `linux_activity` handle Linux collections |
 | `app/rules/` | Own SQL detection rules (YAML) |
 | `app/findings.yaml` | Level overrides, suppressions, list settings, hidden timeline channels |
 | `app/nodes.yaml` | Evidence tree: Plaso data_type to group/label/columns |
@@ -650,7 +653,7 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/`, tick it and click **Imp
 
 ## Development
 
-Tests: `python -m unittest tests.test_ti tests.test_tihash tests.test_security tests.test_tls tests.test_users tests.test_mfa tests.test_evidence tests.test_iris tests.test_conclusions tests.test_evidence_weight tests.test_report tests.test_linux tests.test_windows tests.test_usb_logs` (needs `requirements.txt`) and `node --test tests/toolbox.test.js`.
+Tests: `python -m unittest tests.test_ti tests.test_tihash tests.test_security tests.test_tls tests.test_users tests.test_mfa tests.test_evidence tests.test_iris tests.test_conclusions tests.test_evidence_weight tests.test_report tests.test_linux tests.test_windows tests.test_usb_logs tests.test_hives` (needs `requirements.txt`) and `node --test tests/toolbox.test.js`.
 CI runs both, plus `ruff check --select F`, on every pull request; the Security workflow adds Trivy and pip-audit.
 The Image scan workflow builds the Docker image and runs Trivy on it weekly and when the Dockerfile or `requirements.txt` changes.
 
