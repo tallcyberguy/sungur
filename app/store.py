@@ -50,7 +50,7 @@ CREATE TABLE IF NOT EXISTS users(
   disabled INTEGER DEFAULT 0, must_change INTEGER DEFAULT 1, created REAL, created_by TEXT, changed REAL);
 """
 
-STAGES = ["intake", "extract", "plaso", "mft", "usn", "logfile", "gaps", "velociraptor", "registry", "connections", "detect", "finalize"]
+STAGES = ["intake", "extract", "hives", "plaso", "mft", "usn", "logfile", "gaps", "velociraptor", "registry", "connections", "detect", "finalize"]
 
 
 @contextmanager
