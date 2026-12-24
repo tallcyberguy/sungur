@@ -14,7 +14,7 @@ async function invPage(iid, tab, arg) {
   crumbs(h("span", {}, "›"), h("a", { href: "#/", class: "muted" }, "Cases"), h("span", {}, "›"), h("b", {}, inv.name));
   const t = $("#tabs");
   t.hidden = false;
-  t.replaceChildren(...[["overview", "Overview"], ["findings", "Findings"], ["timeline", "Timeline"], ["search", "Search"], ["connections", "Connections"], ["conclusions", "Conclusions"], ["iocs", "IOCs"]]
+  t.replaceChildren(...[["overview", "Overview"], ["findings", "Findings"], ["timeline", "Timeline"], ["search", "Search"], ["connections", "Connections"], ["conclusions", "Conclusions"], ["iocs", "IOCs"], ["report", "Report"]]
     .map(([k, l]) => h("a", { href: invUrl(iid, k), class: k === tab ? "active" : "" }, l)));
   if (tab === "timeline") return timelineView("", arg, inv);
   if (tab === "findings") return invFindings(inv);
@@ -22,6 +22,7 @@ async function invPage(iid, tab, arg) {
   if (tab === "connections") return invConnections(inv, arg);
   if (tab === "conclusions") return invConclusions(inv);
   if (tab === "iocs") return iocView(iid);
+  if (tab === "report") return invReport(inv);
   return invOverview(inv);
 }
 

@@ -307,6 +307,17 @@ The **Conclusions** tab of an investigation says what happened, with the evidenc
 **ⓘ What ... proves** on an artifact and in the row panel says what a row shows, what it does not, and what its time means.
 Shimcache, for example, shows that a file was there, not that it ran. The texts are in `app/artifact_notes.yaml`.
 
+## Investigation report
+
+The **Report** tab of an investigation makes one HTML file that opens without a network, or the same data as JSON. Print the
+HTML to get a PDF.
+- Write the title, who prepared it and the summary. Tick the sections: questions with their answers, conclusions with
+  evidence, marked rows, findings by rule (critical, high, medium), hosts and collections with SHA-256, movement between
+  computers, IOCs with saved threat intel, and what the evidence can and cannot answer. Investigation notes are off at first.
+- Benign rows, suppressed findings and values marked "not an IOC" are left out. Rejected conclusions are listed as such.
+- Nothing is looked up for the report. IOCs that are also in another investigation do not say so.
+- Every export is in the audit log.
+
 ## Investigator Toolbox and CyberChef
 
 **⚒ Toolbox** in the top bar (shortcut `T`) opens a floating panel. Decoding runs entirely in the browser and
@@ -611,6 +622,7 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/`, tick it and click **Imp
 | `app/iocseen.py` | Searches all collections for the IOCs on the lists; started by the worker at low priority |
 | `app/combined.py`, `app/static/investigation.js` | All hosts of an investigation: overview, timeline and connections, API and pages |
 | `app/conclusions.py`, `app/static/conclusions.js` | Conclusions and questions of an investigation: storage and API; page and row panel |
+| `app/report.py` | Investigation report: collects the data, writes HTML and JSON |
 | `app/evidence.py`, `app/evidence.yaml` | Evidence strength of a conclusion, and what a collection can answer |
 | `app/artifact_notes.yaml` | What each artifact proves and does not prove |
 | `app/spread.py` | Findings by rule over all hosts, and the search in every artifact of a collection |
@@ -627,7 +639,7 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/`, tick it and click **Imp
 
 ## Development
 
-Tests: `python -m unittest tests.test_ti tests.test_tihash tests.test_security tests.test_tls tests.test_users tests.test_mfa tests.test_evidence tests.test_iris tests.test_conclusions tests.test_evidence_weight tests.test_linux tests.test_windows` (needs `requirements.txt`) and `node --test tests/toolbox.test.js`.
+Tests: `python -m unittest tests.test_ti tests.test_tihash tests.test_security tests.test_tls tests.test_users tests.test_mfa tests.test_evidence tests.test_iris tests.test_conclusions tests.test_evidence_weight tests.test_report tests.test_linux tests.test_windows` (needs `requirements.txt`) and `node --test tests/toolbox.test.js`.
 CI runs both, plus `ruff check --select F`, on every pull request; the Security workflow adds Trivy and pip-audit.
 The Image scan workflow builds the Docker image and runs Trivy on it weekly and when the Dockerfile or `requirements.txt` changes.
 
