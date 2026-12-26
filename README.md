@@ -570,6 +570,8 @@ open https://127.0.0.1:8443     # self-signed certificate: accept the browser wa
 - Export: Findings tab or Case card (CSV / JSON, report JSON per host), home page (all hosts of an investigation).
 - The worker container has no network (`network_mode: none`); the web UI binds to 127.0.0.1 only.
 - `SUNGUR_WORKERS` (Plaso worker processes) comes from `.env` (default 4; on a 16-core host 12 works well).
+- The web server lets go of a case database after `SUNGUR_CASE_IDLE_MINUTES` (default 5) without use, and keeps about
+  `SUNGUR_CASES_OPEN` (default 10) loaded. Nothing is deleted: the next click loads the case again. A case in use stays.
 - On Linux the containers run as UID/GID 1000 so they can write `./data`; set `SUNGUR_UID` / `SUNGUR_GID` in `.env` if the owner differs.
 - Rules and lists: `app/rules/*.yaml`, `app/findings.yaml`. After changing them use **Parser log → Re-run detections**
   (keeps parsed data, ~2 min) instead of a full re-run.
