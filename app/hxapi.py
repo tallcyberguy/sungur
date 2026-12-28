@@ -208,6 +208,7 @@ def summary():
                        "new_groups": hxstore.new_group_count(),
                        "open_alerts": sum(c.get("open", 0) for c in counts.values()),
                        "contained": len(contained), "pending_containment": hxstore.pending_contain(),
+                       "pending_rules": hxstore.pending_rule_requests(),
                        "active_jobs": len(jobs), "running_sweeps": len(sweeps)}}
 
 
@@ -851,10 +852,12 @@ class RuleReq(BaseModel):
     platforms: list[str] = ["win"]
     conditions: list[RuleCondition]
     tenants: list[str]
+    reason: str = ""
 
 
 class TenantsReq(BaseModel):
     tenants: list[str]
+    reason: str = ""
 
 
 def pick_tenants(ids):
@@ -954,6 +957,104 @@ def push_rule(rid, tenants, user):
     return out
 
 
+def remove_rule(rid, tenant_ids, user):
+    """Delete the rule's indicator from the given tenants."""
+    rule = hxstore.get_rule(rid)
+    on = {x["tenant_id"]: x for x in rule["tenants"]}
+    out = []
+    for tid in [t for t in tenant_ids if t in on]:
+        x = on[tid]
+        t = hxstore.get_tenant(tid)
+        msg = ""
+        if t and x.get("ioc_id"):
+            try:
+                hxclient.delete_indicator(hxclient.session(t), x.get("category") or rule["category"], x["ioc_id"])
+            except HXError as e:
+                if e.status != 404:
+                    msg = str(e)
+        if msg:
+            hxstore.set_rule_tenant(rid, tid, x["state"], x.get("ioc_id"), x.get("category"), msg)
+        else:
+            hxstore.drop_rule_tenant(rid, tid)
+        hxstore.audit(user, "hx.rule.remove", tid, rule["name"], "failed" if msg else "ok",
+                      {"rule": rid, "indicator": x.get("ioc_id"), "error": msg or None})
+        out.append({"tenant_id": tid, "tenant": (t or {}).get("name"), "state": "failed" if msg else "removed",
+                    "message": msg})
+    return out
+
+
+# Nothing is written to or removed from a controller before an admin approves the request, as with containment.
+
+def rule_reason(reason):
+    if len(reason.strip()) < 5:
+        raise HTTPException(400, "give a reason (ticket, alert or finding)")
+    return reason.strip()[:1000]
+
+
+def request_rule(rid, action, tenant_ids, reason, user, forget=False):
+    rule = hxstore.get_rule(rid)
+    qid = hxstore.new_rule_request(rule, action, tenant_ids, reason, user, forget)
+    if not qid:
+        raise HTTPException(409, "there is already a pending request for this rule")
+    hxstore.audit(user, f"hx.rule.{action}.request", None, rule["name"],
+                  detail={"request": qid, "rule": rid, "tenants": tenant_ids, "reason": reason[:500]})
+    return {"id": rid, "request": qid}
+
+
+@router.get("/rules/requests")
+def rule_requests():
+    names = hxstore.tenant_names()
+    rules_by_id = {r["id"]: r for r in hxstore.list_rules()}
+    out = hxstore.list_rule_requests()
+    for q in out:
+        rule = rules_by_id.get(q["rule_id"]) or {}
+        q["tenant_names"] = [names.get(t, t) for t in q["tenants"]]
+        q.update({k: rule.get(k) for k in ("description", "category", "platforms", "conditions", "source")})
+    return {"requests": out, "four_eyes": four_eyes()}
+
+
+@router.post("/rules/requests/{qid}/approve")
+def rule_request_approve(qid: str, request: Request):
+    user = need(request, "admin")
+    q = hxstore.get_rule_request(qid)
+    if not q or q["state"] != "pending":
+        raise HTTPException(404, "no pending request with this id")
+    if four_eyes() and q["requested_by"] == user:
+        raise HTTPException(403, "four-eyes rule: another admin must approve your own request")
+    if not hxstore.decide_rule_request(qid, "running", user):
+        raise HTTPException(409, "someone else just decided this request")
+    if q["action"] == "push":
+        results = push_rule(q["rule_id"], [t for t in map(hxstore.get_tenant, q["tenants"]) if t], user)
+    else:
+        results = remove_rule(q["rule_id"], q["tenants"], user)
+        if q["forget"] and not hxstore.get_rule(q["rule_id"])["tenants"]:
+            hxstore.delete_rule(q["rule_id"])
+    bad = [r for r in results if r["state"] == "failed"]
+    # no results: every tenant of the request was deleted, or the rule had already left them
+    state = "failed" if len(bad) == len(results) else "partly failed" if bad else "done"
+    hxstore.finish_rule_request(qid, state, f"{len(results) - len(bad)} of {len(results)} tenant(s) done"
+                                + "".join(f"; {r['tenant']}: {r['message']}" for r in bad)[:1000])
+    hxstore.audit(user, f"hx.rule.{q['action']}.approve", None, q["rule_name"], "ok" if state == "done" else "failed",
+                  {"request": qid, "rule": q["rule_id"], "requested_by": q["requested_by"], "state": state})
+    return {"state": state, "results": results}
+
+
+@router.post("/rules/requests/{qid}/reject")
+def rule_request_reject(qid: str, req: Decision, request: Request):
+    q = hxstore.get_rule_request(qid)
+    if not q or q["state"] != "pending":
+        raise HTTPException(404, "no pending request with this id")
+    user = request.state.user
+    if user != q["requested_by"]:  # the requester may withdraw; anyone else needs admin
+        need(request, "admin")
+    state = "rejected" if user != q["requested_by"] else "withdrawn"
+    if not hxstore.decide_rule_request(qid, state, user, req.reason[:500]):
+        raise HTTPException(409, "someone else just decided this request")
+    hxstore.audit(user, f"hx.rule.{q['action']}.reject", None, q["rule_name"],
+                  detail={"request": qid, "rule": q["rule_id"], "state": state, "reason": req.reason[:500]})
+    return {"ok": True}
+
+
 @router.get("/rules/meta")
 def rules_meta():
     return {"fields": {k: [{"name": n, "type": t} for n, t in v] for k, v in hxclient.RULE_FIELDS.items()},
@@ -1009,8 +1110,9 @@ def rule_create(req: RuleReq, request: Request):
         raise HTTPException(400, "pick at least one platform")
     conditions = rule_conditions(req.conditions)
     tenants = pick_tenants(req.tenants)
+    reason = rule_reason(req.reason)
     rid = hxstore.new_rule(name, req.description.strip()[:2000], cat, plats, conditions, user, "editor")
-    return {"id": rid, "results": push_rule(rid, tenants, user)}
+    return request_rule(rid, "push", [t["id"] for t in tenants], reason, user)
 
 
 @router.post("/rules/{rid}/push")
@@ -1018,39 +1120,21 @@ def rule_push(rid: str, req: TenantsReq, request: Request):
     user = need(request, "analyst")
     if not hxstore.get_rule(rid):
         raise HTTPException(404, "rule not found")
-    return {"results": push_rule(rid, pick_tenants(req.tenants), user)}
+    return request_rule(rid, "push", [t["id"] for t in pick_tenants(req.tenants)], rule_reason(req.reason), user)
 
 
 @router.post("/rules/{rid}/remove")
 def rule_remove(rid: str, req: TenantsReq, request: Request):
-    """Delete the rule's indicator from the given tenants (['*'] = everywhere it is)."""
+    """Request deleting the rule's indicator from the given tenants (['*'] = everywhere it is, and forget the rule)."""
     user = need(request, "analyst")
     rule = hxstore.get_rule(rid)
     if not rule:
         raise HTTPException(404, "rule not found")
-    on = {x["tenant_id"]: x for x in rule["tenants"]}
-    ids = list(on) if req.tenants == ["*"] else [t for t in req.tenants if t in on]
-    out = []
-    for tid in ids:
-        x = on[tid]
-        t = hxstore.get_tenant(tid)
-        msg = ""
-        if t and x.get("ioc_id"):
-            try:
-                hxclient.delete_indicator(hxclient.session(t), x.get("category") or rule["category"], x["ioc_id"])
-            except HXError as e:
-                if e.status != 404:
-                    msg = str(e)
-        if msg:
-            hxstore.set_rule_tenant(rid, tid, x["state"], x.get("ioc_id"), x.get("category"), msg)
-        else:
-            hxstore.drop_rule_tenant(rid, tid)
-        hxstore.audit(user, "hx.rule.remove", tid, rule["name"], "failed" if msg else "ok",
-                      {"rule": rid, "indicator": x.get("ioc_id"), "error": msg or None})
-        out.append({"tenant_id": tid, "ok": not msg, "message": msg})
-    if not hxstore.get_rule(rid)["tenants"] and req.tenants == ["*"]:
-        hxstore.delete_rule(rid)
-    return {"results": out}
+    on = [x["tenant_id"] for x in rule["tenants"]]
+    ids = on if req.tenants == ["*"] else [t for t in req.tenants if t in on]
+    if not ids:
+        raise HTTPException(400, "pick at least one tenant the rule is on")
+    return request_rule(rid, "remove", ids, rule_reason(req.reason), user, forget=req.tenants == ["*"])
 
 
 @router.delete("/rules/{rid}")
@@ -1062,6 +1146,8 @@ def rule_forget(rid: str, request: Request):
         raise HTTPException(404, "rule not found")
     if any(x["state"] == "active" for x in rule["tenants"]):
         raise HTTPException(409, "the rule is still active on a tenant: remove it there first")
+    if hxstore.pending_rule_requests(rid):
+        raise HTTPException(409, "the rule has a pending request: reject or withdraw it first")
     hxstore.delete_rule(rid)
     hxstore.audit(user, "hx.rule.forget", None, rule["name"], detail={"rule": rid})
     return {"ok": True}
@@ -1114,8 +1200,12 @@ def indicator_detail(tid: str, cat: str, ioc: str):
 @router.post("/indicators/{tid}/{cat}/{ioc}/copy")
 def indicator_copy(tid: str, cat: str, ioc: str, req: TenantsReq, request: Request, name: str = "",
                    target_category: str = "Custom"):
-    """Copy an indicator from one tenant to others: read its conditions and push them as a Sungur rule."""
+    """Copy an indicator from one tenant to others: read its conditions and request pushing them as a Sungur rule."""
     user = need(request, "analyst")
+    reason = rule_reason(req.reason)
+    targets = [x["id"] for x in pick_tenants(req.tenants) if x["id"] != tid]
+    if not targets:
+        raise HTTPException(400, "pick at least one other tenant")
     if not CAT_RE.match(cat) or not IOC_RE.match(ioc) or not CAT_RE.match(target_category) \
             or target_category.lower() in SYSTEM_CATEGORIES:
         raise HTTPException(400, "bad indicator or target category")
@@ -1132,8 +1222,7 @@ def indicator_copy(tid: str, cat: str, ioc: str, req: TenantsReq, request: Reque
     rid = hxstore.new_rule((name or info.get("name") or ioc)[:200], (info.get("description") or "")[:2000],
                            target_category, info.get("platforms") or ["win"], conditions, user,
                            f"copy of {t['name']} {cat}/{ioc}")
-    targets = [x for x in pick_tenants(req.tenants) if x["id"] != tid]
-    return {"id": rid, "results": push_rule(rid, targets, user)}
+    return request_rule(rid, "push", targets, reason, user)
 
 
 @router.delete("/indicators/{tid}/{cat}/{ioc}")

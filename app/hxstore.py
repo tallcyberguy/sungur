@@ -37,6 +37,9 @@ CREATE TABLE IF NOT EXISTS hx_rules(
 CREATE TABLE IF NOT EXISTS hx_rule_tenants(
   rule_id TEXT, tenant_id TEXT, state TEXT, ioc_id TEXT, category TEXT, message TEXT, updated REAL,
   PRIMARY KEY(rule_id, tenant_id));
+CREATE TABLE IF NOT EXISTS hx_rule_requests(
+  id TEXT PRIMARY KEY, rule_id TEXT, rule_name TEXT, action TEXT, tenants TEXT, forget INTEGER DEFAULT 0, reason TEXT,
+  requested_by TEXT, requested_at REAL, decided_by TEXT, decided_at REAL, state TEXT, message TEXT);
 CREATE TABLE IF NOT EXISTS hx_sweeps(
   id TEXT PRIMARY KEY, name TEXT, terms TEXT, created_by TEXT, created REAL, status TEXT DEFAULT 'running');
 CREATE TABLE IF NOT EXISTS hx_contain(
@@ -723,6 +726,54 @@ def delete_rule(rid):
     with store.db() as c:
         c.execute("DELETE FROM hx_rule_tenants WHERE rule_id=?", (rid,))
         c.execute("DELETE FROM hx_rules WHERE id=?", (rid,))
+
+
+# ---------------- rule requests (push to or remove from controllers, after an admin's approval) ----------------
+
+def new_rule_request(rule, action, tenant_ids, reason, user, forget=False):
+    """The request id, or None when the rule already has a pending request."""
+    qid = new_id()
+    with store.db() as c:
+        n = c.execute("INSERT INTO hx_rule_requests(id,rule_id,rule_name,action,tenants,forget,reason,requested_by,"
+                      "requested_at,state,message) SELECT ?,?,?,?,?,?,?,?,?,'pending','' WHERE NOT EXISTS "
+                      "(SELECT 1 FROM hx_rule_requests WHERE rule_id=? AND state='pending')",
+                      (qid, rule["id"], rule["name"], action, json.dumps(tenant_ids), int(forget), reason, user,
+                       time.time(), rule["id"])).rowcount
+    return qid if n else None
+
+
+def _rule_request(r):
+    return {**dict(r), "tenants": json.loads(r["tenants"])}
+
+
+def get_rule_request(qid):
+    with store.db() as c:
+        r = c.execute("SELECT * FROM hx_rule_requests WHERE id=?", (qid,)).fetchone()
+    return _rule_request(r) if r else None
+
+
+def list_rule_requests(limit=200):
+    with store.db() as c:
+        return [_rule_request(r) for r in c.execute("SELECT * FROM hx_rule_requests ORDER BY (state='pending') DESC, "
+                                                    "requested_at DESC LIMIT ?", (limit,))]
+
+
+def decide_rule_request(qid, state, user, message=""):
+    """Take a pending request out of 'pending'. False when someone else already did, so it never runs twice."""
+    with store.db() as c:
+        return bool(c.execute("UPDATE hx_rule_requests SET state=?, decided_by=?, decided_at=?, message=? "
+                              "WHERE id=? AND state='pending'", (state, user, time.time(), message, qid)).rowcount)
+
+
+def finish_rule_request(qid, state, message):
+    with store.db() as c:
+        c.execute("UPDATE hx_rule_requests SET state=?, message=? WHERE id=?", (state, message, qid))
+
+
+def pending_rule_requests(rid=None):
+    with store.db() as c:
+        return c.execute("SELECT count(*) FROM hx_rule_requests WHERE state='pending' AND (? IS NULL OR rule_id=?)",
+                         (rid, rid)).fetchone()[0]
 
 
 def sweep_search_ids():
