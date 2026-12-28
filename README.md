@@ -480,6 +480,32 @@ Setup, once:
 A new case can be opened by its creator, users assigned to that customer, and groups with auto-follow. If colleagues do not
 see it, check those in IRIS. Sending needs the analyst role; every send and settings change is in the audit log.
 
+## SOAR API
+
+A SOAR (or any other system) reads the HX alerts of every tenant from one place: `https://<sungur>:8443/api/v1`.
+An admin makes a token under **Administration > Settings > API tokens**: its tenants, read or read and change, and
+how long it lives. It is shown once and stored as a hash. It works for `/api/v1` only, not for the rest of Sungur.
+
+| Call | What it does |
+|---|---|
+| `GET /alerts?after=<cursor>&limit=100` | Alerts stored after the cursor, oldest first, with their event values. Optional: `since` (reported at or after a time, for the first call) and `tenant` (tenant id) |
+| `GET /alerts/{tenant}/{id}` | One alert as it is now |
+| `PATCH /alerts/{tenant}/{id}` | Set `status`, `assignee` or `note` in Sungur. Needs a token that may change alerts; HX is not changed |
+| `GET /openapi.json` | The API description (OpenAPI 3.1), for generating a client |
+
+```bash
+curl --cacert sungur.pem -H "Authorization: Bearer $TOKEN" "https://sungur.example.local:8443/api/v1/alerts?since=2026-12-01T00:00:00Z"
+```
+
+- **Polling:** save `next_cursor` and send it as `after` in the next call; ask again at once while `has_more` is true.
+  The cursor follows the order in which Sungur stored the alerts, so an alert that HX reports late is not missed.
+- **Repeats:** alerts of one detection on one host have the same `group_key`. Add them to one incident instead of
+  opening one for each.
+- A new host's `hostname` can be null for a moment; the single-alert call has it once Sungur has read the host.
+- The feed holds new alerts only. A later change of status is not a new entry: read the alert again to see it.
+- Changes are in the audit log as `api:<token name>`, and so are creating and revoking tokens.
+- The SOAR must reach Sungur's port: see [HTTPS and direct access](#https-and-direct-access-from-the-network). Allow only its address on the host firewall.
+
 ## SOC dashboard and TV mode
 
 **Operations → Dashboard** (`#/dashboard`) sums up every tenant on one page. Pick the period (7, 14, 30 or 90 days)
@@ -555,7 +581,7 @@ open https://127.0.0.1:8443     # self-signed certificate: accept the browser wa
   roles (applies at once), disable accounts (signs them out everywhere) and reset passwords; users change their own
   password by clicking their name in the header. Passwords are stored as salted scrypt hashes in `app.db`, and every
   change is in the audit log. `.env` accounts in `SUNGUR_USERS` / `SUNGUR_ROLES` still work and are listed read-only.
-  Every page and API call needs a session. `web` refuses to start while an account is admin / admin
+  Every page and API call needs a session (`/api/v1` an API token). `web` refuses to start while an account is admin / admin
   (`SUNGUR_ALLOW_DEFAULT_PASSWORD=1` allows it for local testing, with a warning in the header).
   Sessions are signed cookies (HttpOnly, Secure, SameSite=Strict, 12 h); changing a password and restarting `web` ends that user's sessions.
   Repeated wrong passwords pause sign-in for that user name for up to 5 minutes; other accounts are not affected.
@@ -631,6 +657,7 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/`, tick it and click **Imp
 | `app/hxstore.py` | HX tenants, encrypted credentials, cached hosts and alerts, jobs, sweeps, containment requests, audit log |
 | `app/hxapi.py` | `/api/hx` routes and role checks |
 | `app/hxsync.py` | HX poller (`hxsync` service) |
+| `app/soarapi.py` | API tokens and the alert API for a SOAR (`/api/v1`) |
 | `app/irisclient.py`, `app/iris.py`, `app/irisapi.py` | DFIR-IRIS: every call to it, what is sent and the send job (runs in `hxsync`), API |
 | `app/ti.py`, `app/tiapi.py`, `app/tisync.py`, `app/tihash.py` | Threat intel lookups, API, bulk worker (`tisync` service), case hashes and their findings |
 | `app/static/evidence.js` | Upload queue, inbox, moving collections |
@@ -655,7 +682,7 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/`, tick it and click **Imp
 
 ## Development
 
-Tests: `python -m unittest tests.test_ti tests.test_tihash tests.test_security tests.test_tls tests.test_users tests.test_mfa tests.test_evidence tests.test_iris tests.test_conclusions tests.test_evidence_weight tests.test_report tests.test_linux tests.test_windows tests.test_usb_logs tests.test_hives tests.test_alert_groups tests.test_rule_approval` (needs `requirements.txt`) and `node --test tests/toolbox.test.js`.
+Tests: `python -m unittest tests.test_ti tests.test_tihash tests.test_security tests.test_tls tests.test_users tests.test_mfa tests.test_evidence tests.test_iris tests.test_conclusions tests.test_evidence_weight tests.test_report tests.test_linux tests.test_windows tests.test_usb_logs tests.test_hives tests.test_alert_groups tests.test_rule_approval tests.test_soarapi` (needs `requirements.txt`) and `node --test tests/toolbox.test.js`.
 CI runs both, plus `ruff check --select F`, on every pull request; the Security workflow adds Trivy and pip-audit.
 The Image scan workflow builds the Docker image and runs Trivy on it weekly and when the Dockerfile or `requirements.txt` changes.
 

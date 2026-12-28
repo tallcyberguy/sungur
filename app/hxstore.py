@@ -27,6 +27,10 @@ CREATE TABLE IF NOT EXISTS hx_alerts(
   event_type TEXT, title TEXT, resolution TEXT, raw TEXT, soc_status TEXT DEFAULT 'new', assignee TEXT,
   note TEXT DEFAULT '', updated REAL, PRIMARY KEY(tenant_id, alert_id));
 CREATE INDEX IF NOT EXISTS hx_alerts_rep ON hx_alerts(reported_at);
+CREATE TABLE IF NOT EXISTS hx_alert_feed(
+  seq INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id TEXT, alert_id INTEGER, UNIQUE(tenant_id, alert_id));
+CREATE TRIGGER IF NOT EXISTS hx_alert_feed_add AFTER INSERT ON hx_alerts BEGIN
+  INSERT INTO hx_alert_feed(tenant_id, alert_id) VALUES(new.tenant_id, new.alert_id); END;
 CREATE TABLE IF NOT EXISTS hx_jobs(
   id TEXT PRIMARY KEY, tenant_id TEXT, agent_id TEXT, hostname TEXT, kind TEXT, hx_id INTEGER,
   params TEXT, state TEXT, message TEXT, requested_by TEXT, created REAL, updated REAL,
@@ -79,6 +83,10 @@ def init():
             c.execute(SWEEP_RUNS)
             c.execute(f"INSERT INTO hx_sweep_runs({old}) SELECT {old} FROM hx_sweep_runs_old")
             c.execute("DROP TABLE hx_sweep_runs_old")
+        # alerts stored before the feed (soarapi.py) existed; from then on the trigger adds them
+        c.execute("INSERT INTO hx_alert_feed(tenant_id, alert_id) SELECT tenant_id, alert_id FROM hx_alerts a WHERE NOT "
+                  "EXISTS (SELECT 1 FROM hx_alert_feed f WHERE f.tenant_id=a.tenant_id AND f.alert_id=a.alert_id) "
+                  "ORDER BY reported_at, alert_id")
         c.execute("COMMIT")
 
 
