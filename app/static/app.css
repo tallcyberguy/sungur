@@ -248,6 +248,13 @@ h4.dsub { margin: 14px 0 4px; font-size: 11.5px; text-transform: uppercase; lett
 .formrow { margin-bottom: 8px; }
 .flabel { width: 150px; color: var(--muted); }
 table.t tr.anew td:first-child { box-shadow: inset 3px 0 0 var(--bad); }
+/* alert groups: repeat count, and the group block on top of the alert drawer */
+.acount { display: inline-block; margin-right: 7px; padding: 0 6px; border-radius: 8px; border: 1px solid var(--line);
+  background: var(--panel2); font-weight: 650; font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.agroup { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; margin: 0 0 12px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px; }
+.avar { display: flex; align-items: center; padding: 3px 0; cursor: pointer; }
+.avar .ellip { flex: 1; min-width: 0; margin-right: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.avar:hover { background: var(--rowhover); }
 .frow input[type=checkbox] { margin: 0 3px 0 0; }
 
 /* ================= polish (shared) ================= */

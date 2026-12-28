@@ -147,7 +147,7 @@ in the sidebar under **Trellix HX**:
 | Page | What it does |
 |---|---|
 | Overview | One card per tenant (sync status, HX version, hosts, new / open / 7-day alerts, contained hosts) and the latest open alerts |
-| Alerts | Alerts of every tenant in one queue, polled from each controller. Filter by tenant, SOC status, source (IOC, MAL, EXD), time and text. Each alert has a SOC status, an assignee and a note in Sungur (nothing is changed on the controller) |
+| Alerts | Alerts of every tenant in one queue, polled from each controller. Filter by tenant, SOC status, source (IOC, MAL, EXD), time and text. Repeats of one detection on one host (same SOC status) are one row with a count; opening it steps through the alerts, lists the different command lines among them (rarest first), and applies a status, assignee or note to all of them or to one. *Group repeats* turns this off. Each alert has a SOC status, an assignee and a note in Sungur (nothing is changed on the controller) |
 | Hosts | Live host search on every controller at once; a host page with summary, system info, alerts, acquisitions and containment history |
 | Acquisitions | Triage (standard or around a UTC time) and single-file acquisitions (raw NTFS read by default). **Fetch** downloads a finished package to `data/hx/<tenant>/`, **Download** saves it to your computer |
 | IOC sweeps | One enterprise search on several tenants at once. Paste IOCs (hashes, IPs, domains, paths, file names) and Sungur picks the HX field for each; matches per host, CSV export. A host matches with any of the terms: HX itself wants all fields of one search to match (AND), so Sungur starts one search per field, with at most 25 terms each |
@@ -655,7 +655,7 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/`, tick it and click **Imp
 
 ## Development
 
-Tests: `python -m unittest tests.test_ti tests.test_tihash tests.test_security tests.test_tls tests.test_users tests.test_mfa tests.test_evidence tests.test_iris tests.test_conclusions tests.test_evidence_weight tests.test_report tests.test_linux tests.test_windows tests.test_usb_logs tests.test_hives` (needs `requirements.txt`) and `node --test tests/toolbox.test.js`.
+Tests: `python -m unittest tests.test_ti tests.test_tihash tests.test_security tests.test_tls tests.test_users tests.test_mfa tests.test_evidence tests.test_iris tests.test_conclusions tests.test_evidence_weight tests.test_report tests.test_linux tests.test_windows tests.test_usb_logs tests.test_hives tests.test_alert_groups` (needs `requirements.txt`) and `node --test tests/toolbox.test.js`.
 CI runs both, plus `ruff check --select F`, on every pull request; the Security workflow adds Trivy and pip-audit.
 The Image scan workflow builds the Docker image and runs Trivy on it weekly and when the Dockerfile or `requirements.txt` changes.
 

@@ -205,6 +205,7 @@ def summary():
     sweeps = [s for s in hxstore.list_sweeps() if s["status"] == "running"]
     return {"tenants": out,
             "totals": {"new_alerts": sum(c.get("new", 0) for c in counts.values()),
+                       "new_groups": hxstore.new_group_count(),
                        "open_alerts": sum(c.get("open", 0) for c in counts.values()),
                        "contained": len(contained), "pending_containment": hxstore.pending_contain(),
                        "active_jobs": len(jobs), "running_sweeps": len(sweeps)}}
@@ -224,16 +225,45 @@ def alerts_ti(rows):
     return rows
 
 
-@router.get("/alerts")
-def alerts(tenant: str = "", status: str = "", source: str = "", q: str = "", days: str = "",
-           offset: int = 0, limit: int = 100):
+_IND = {}  # (tenant, alert id) -> its indicators; an alert's raw JSON never changes once stored
+
+
+def groups_ti(rows):
+    """Like alerts_ti, for alert groups: the most severe verdict among all alerts of the group; drops ids."""
+    from . import ti
+    for g in rows:
+        tid, ids = g["tenant_id"], g.pop("ids")
+        try:
+            for aid, raw in hxstore.alert_raws(tid, [i for i in ids if (tid, i) not in _IND]).items():
+                try:
+                    _IND[tid, aid] = ti.indicators_in(json.loads(raw or "{}").get("event_values") or {})
+                except Exception:  # noqa: BLE001  (one odd alert must not hide the verdict of the others)
+                    _IND[tid, aid] = {}
+            g["ti"] = ti.worst_cached({v: k for i in ids for v, k in _IND.get((tid, i), {}).items()})
+        except Exception:  # noqa: BLE001  (threat intel never breaks the alert list)
+            g["ti"] = None
+    return rows
+
+
+def _days(days):
     try:
-        days_n = float(days) if days else None
+        return float(days) if days else None
     except ValueError:
         raise HTTPException(400, "days must be a number")
-    res = hxstore.list_alerts(tenant or None, status or None, source or None, q or None, days_n,
-                              offset=max(0, offset), limit=max(1, min(500, limit)))
-    alerts_ti(res["rows"])
+
+
+@router.get("/alerts")
+def alerts(tenant: str = "", status: str = "", source: str = "", q: str = "", days: str = "",
+           offset: int = 0, limit: int = 100, group: bool = False):
+    """group: repeats of one detection on one host as one row; total then counts groups, and alerts the alerts."""
+    f = dict(tenant_id=tenant or None, status=status or None, source=source or None, q=q or None, days=_days(days),
+             offset=max(0, offset), limit=max(1, min(500, limit)))
+    if group:
+        res = hxstore.list_alert_groups(**f)
+        groups_ti(res["rows"])
+    else:
+        res = hxstore.list_alerts(**f)
+        alerts_ti(res["rows"])
     res["statuses"] = hxstore.ALERT_STATUSES
     res["sources"] = hxstore.alert_sources()
     return res
@@ -249,10 +279,71 @@ def alert(tid: str, aid: int):
     return a
 
 
+# what an alert is about, per event type: the first value present tells the alerts of a group apart
+WHAT = ("processEvent/processCmdLine", "processEvent/processPath", "processEvent/process", "fileWriteEvent/fullPath",
+        "fileWriteEvent/fileName", "imageLoadEvent/fullPath", "regKeyEvent/path", "urlMonitorEvent/requestUrl",
+        "urlMonitorEvent/hostname", "dnsLookupEvent/hostname", "ipv4NetworkEvent/remoteIP")
+
+
+def _what(raw):
+    """(what, user) of an alert's event values."""
+    try:
+        ev = json.loads(raw or "{}").get("event_values") or {}
+    except ValueError:
+        ev = {}
+    if not isinstance(ev, dict):
+        return "", ""
+    user = next((str(v) for k, v in ev.items() if k.endswith("/username") and v), "")
+    return next((str(ev[k]) for k in WHAT if ev.get(k)), ""), user
+
+
+@router.get("/alerts/{tid}/{aid}/group")
+def alert_group(tid: str, aid: int, status: str = "", source: str = "", q: str = "", days: str = ""):
+    """The alerts grouped with this one under the list's filters: their ids (latest first), and the different
+    command lines, files or addresses among them with how often each occurs."""
+    total, rows = hxstore.alert_group(tid, aid, status=status or None, source=source or None, q=q or None,
+                                      days=_days(days))
+    if not rows:
+        raise HTTPException(404, "alert not found")
+    seen = {}
+    for r in rows:
+        what, user = _what(r["raw"])
+        v = seen.setdefault((what, user), {"what": what[:2000], "user": user, "n": 0, "alert_id": r["alert_id"],
+                                           "last_at": r["reported_at"]})
+        v["n"] += 1
+        v["first_at"] = r["reported_at"]
+    # rarest first: the one odd command line is what a long group could hide
+    return {"total": total, "ids": [r["alert_id"] for r in rows], "first_at": rows[-1]["reported_at"],
+            "last_at": rows[0]["reported_at"], "variants": sorted(seen.values(), key=lambda v: v["n"])[:200],
+            "variant_count": len(seen)}
+
+
 class AlertPatch(BaseModel):
     soc_status: str | None = None
     assignee: str | None = None
     note: str | None = None
+
+
+class AlertBulk(AlertPatch):
+    ids: list[int]
+    was: str             # the SOC status the analyst saw; alerts changed since then are left alone
+    prev_note: str = ""
+
+
+@router.post("/alerts/{tid}/bulk")
+def bulk_alerts(tid: str, req: AlertBulk, request: Request):
+    user = need(request, "analyst")
+    tenant_or_404(tid)
+    if not 0 < len(req.ids) <= hxstore.GROUP_IDS_MAX:
+        raise HTTPException(400, f"give 1 to {hxstore.GROUP_IDS_MAX} alert ids")
+    f = {k: v[:5000] for k, v in req.model_dump(include={"soc_status", "assignee", "note"}).items() if v is not None}
+    if "soc_status" in f and f["soc_status"] not in hxstore.ALERT_STATUSES:
+        raise HTTPException(400, "unknown status")
+    done = hxstore.update_alerts(tid, req.ids, req.was, req.prev_note, **f) if f else []
+    if done and ("soc_status" in f or "assignee" in f):
+        hxstore.audit(user, "alert.update", tid, f"{len(done)} alerts",
+                      detail={**{k: v for k, v in f.items() if k != "note"}, "alerts": done})
+    return {"updated": len(done)}
 
 
 @router.patch("/alerts/{tid}/{aid}")
@@ -313,7 +404,7 @@ def host_detail(tid: str, aid: str):
                 out[k + "_error"] = str(e)
     except HXError as e:
         out["error"] = str(e)
-    out["alerts"] = alerts_ti(hxstore.list_alerts(tid, agent_id=aid, limit=200)["rows"])
+    out["alerts"] = groups_ti(hxstore.list_alert_groups(tenant_id=tid, agent_id=aid, limit=200)["rows"])
     out["jobs"] = hxstore.list_jobs(tid, aid)
     out["requests"] = [r for r in hxstore.list_contain() if r["tenant_id"] == tid and r["agent_id"] == aid]
     return out
