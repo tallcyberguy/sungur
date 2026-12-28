@@ -318,7 +318,8 @@ ALERT_STATUSES = ("new", "investigating", "escalated", "closed: true positive", 
                   "closed: benign")
 
 
-def list_alerts(tenant_id=None, status=None, source=None, q=None, days=None, agent_id=None, offset=0, limit=100):
+def _alert_sql(tenant_id=None, status=None, source=None, q=None, days=None, agent_id=None):
+    """FROM ... WHERE ... of the alert filters, and its arguments."""
     where, args = [], []
     if tenant_id:
         where.append("a.tenant_id=?"); args.append(tenant_id)
@@ -340,6 +341,11 @@ def list_alerts(tenant_id=None, status=None, source=None, q=None, days=None, age
         args += [f"%{q}%"] * 6
     sql = ("FROM hx_alerts a LEFT JOIN hx_hosts h ON h.tenant_id=a.tenant_id AND h.agent_id=a.agent_id"
            + (" WHERE " + " AND ".join(where) if where else ""))
+    return sql, args
+
+
+def list_alerts(tenant_id=None, status=None, source=None, q=None, days=None, agent_id=None, offset=0, limit=100):
+    sql, args = _alert_sql(tenant_id, status, source, q, days, agent_id)
     with store.db() as c:
         total = c.execute("SELECT count(*) " + sql, args).fetchone()[0]
         rows = [dict(r) for r in c.execute(
@@ -347,6 +353,71 @@ def list_alerts(tenant_id=None, status=None, source=None, q=None, days=None, age
             "a.resolution, a.soc_status, a.assignee, a.note, h.hostname, h.ip, h.containment_state, a.raw "
             + sql + " ORDER BY a.reported_at DESC, a.alert_id DESC LIMIT ? OFFSET ?", (*args, limit, offset))]
     return {"total": total, "rows": rows}
+
+
+# Repeats of one detection on one host are one group, as on the HX console. The SOC status is part of the key, so
+# a new alert never disappears into a group that was already closed. Alerts without a host stay on their own.
+GROUP_KEY = ("a.tenant_id", "COALESCE(a.agent_id, 'alert ' || a.alert_id)", "a.source", "a.event_type", "a.title",
+             "a.soc_status")
+GROUP_IDS_MAX = 5000  # alerts of one group the drawer loads and updates at once (newest first)
+
+
+def list_alert_groups(offset=0, limit=100, **filters):
+    """Alert groups, latest first. Each row is the group's latest alert plus n, first_at, assignees and ids."""
+    sql, args = _alert_sql(**filters)
+    by = " GROUP BY " + ", ".join(GROUP_KEY)
+    with store.db() as c:
+        alerts = c.execute("SELECT count(*) " + sql, args).fetchone()[0]
+        total = c.execute(f"SELECT count(*) FROM (SELECT 1 {sql}{by})", args).fetchone()[0]
+        groups = c.execute(
+            "SELECT a.tenant_id, count(*) n, min(a.reported_at) first_at, group_concat(a.alert_id) ids, "
+            "group_concat(DISTINCT NULLIF(a.assignee, '')) assignees, "
+            "max(COALESCE(a.reported_at, '') || printf('|%020d', a.alert_id)) latest "
+            f"{sql}{by} ORDER BY latest DESC LIMIT ? OFFSET ?", (*args, limit, offset)).fetchall()
+        rows = []
+        for g in groups:
+            r = c.execute(
+                "SELECT a.tenant_id, a.alert_id, a.agent_id, a.reported_at, a.event_at, a.source, a.event_type, a.title, "
+                "a.resolution, a.soc_status, a.note, h.hostname, h.ip, h.containment_state FROM hx_alerts a "
+                "LEFT JOIN hx_hosts h ON h.tenant_id=a.tenant_id AND h.agent_id=a.agent_id "
+                "WHERE a.tenant_id=? AND a.alert_id=?", (g["tenant_id"], int(g["latest"].rsplit("|", 1)[1]))).fetchone()
+            if r:
+                rows.append({**dict(r), "n": g["n"], "first_at": g["first_at"],
+                             "assignee": (g["assignees"] or "").replace(",", ", "),
+                             "ids": [int(x) for x in g["ids"].split(",")]})
+    return {"total": total, "alerts": alerts, "rows": rows}
+
+
+def alert_group(tid, aid, **filters):
+    """The alerts (within the filters) of the group that alert aid is in, latest first: (total, rows with raw)."""
+    sql, args = _alert_sql(tenant_id=tid, **filters)
+    same = " AND ".join(f"{k} IS (SELECT {k} FROM hx_alerts a WHERE a.tenant_id=? AND a.alert_id=?)" for k in GROUP_KEY)
+    sql += " AND " + same
+    args += [tid, aid] * len(GROUP_KEY)
+    with store.db() as c:
+        total = c.execute("SELECT count(*) " + sql, args).fetchone()[0]
+        rows = [dict(r) for r in c.execute("SELECT a.alert_id, a.reported_at, a.raw " + sql +
+                                           " ORDER BY a.reported_at DESC, a.alert_id DESC LIMIT ?",
+                                           (*args, GROUP_IDS_MAX))]
+    return total, rows
+
+
+def alert_raws(tid, ids):
+    """alert id -> raw JSON text."""
+    out = {}
+    with store.db() as c:
+        for i in range(0, len(ids), 500):
+            part = ids[i:i + 500]
+            out.update((r[0], r[1]) for r in c.execute(
+                f"SELECT alert_id, raw FROM hx_alerts WHERE tenant_id=? AND alert_id IN ({','.join('?' * len(part))})",
+                (tid, *part)))
+    return out
+
+
+def new_group_count():
+    with store.db() as c:
+        return c.execute("SELECT count(*) FROM (SELECT 1 FROM hx_alerts a WHERE a.soc_status='new' GROUP BY "
+                         + ", ".join(GROUP_KEY) + ")").fetchone()[0]
 
 
 def get_alert(tid, aid):
@@ -364,6 +435,22 @@ def update_alert(tid, aid, **f):
     with store.db() as c:
         c.execute(f"UPDATE hx_alerts SET {','.join(k + '=?' for k in f)} WHERE tenant_id=? AND alert_id=?",
                   (*f.values(), tid, aid))
+
+
+def update_alerts(tid, ids, was, prev_note="", **f):
+    """Update the listed alerts that still have SOC status `was`; returns the ids changed. A note only replaces an
+    empty note or prev_note (the one the analyst was editing), never another alert's own note."""
+    f["updated"] = time.time()
+    sql = f"UPDATE hx_alerts SET {','.join(k + '=?' for k in f)} WHERE tenant_id=? AND alert_id=? AND soc_status=?"
+    tail = [was]
+    if "note" in f:
+        sql += " AND COALESCE(note, '') IN ('', ?)"
+        tail.append(prev_note)
+    with store.db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        done = [i for i in ids if c.execute(sql, (*f.values(), tid, i, *tail)).rowcount]
+        c.execute("COMMIT")
+    return done
 
 
 def alert_counts():

@@ -57,7 +57,9 @@ async function navBadges() {
     if (!b) return;
     b.hidden = !n; b.textContent = n > 999 ? "999+" : String(n); b.className = `badge ${cls || ""}`;
   };
-  set("alerts", t.new_alerts, "bad");
+  set("alerts", t.new_groups, "bad");
+  const ab = document.querySelector('#sidenav a[data-key="alerts"] .badge');
+  if (ab) ab.title = `${fmt(t.new_alerts)} new alerts in ${fmt(t.new_groups)} groups`;
   set("cont", t.pending_containment, "warn");
   set("acq", t.active_jobs, "");
   set("sweeps", t.running_sweeps, "");
@@ -107,7 +109,7 @@ async function hxOverview() {
   const box = h("div", { class: "page" });
   main(box);
   async function refresh() {
-    const [s, al] = await Promise.all([api("/api/hx/summary"), api(`/api/hx/alerts?status=open&limit=12&tenant=${hxTenant()}`)]);
+    const [s, al] = await Promise.all([api("/api/hx/summary"), api(`/api/hx/alerts?status=open&limit=12&group=1&tenant=${hxTenant()}`)]);
     HXSUM = s;
     navBadges();
     if (!s.tenants.length) { box.replaceChildren(emptyTenants()); return; }
@@ -148,18 +150,20 @@ async function hxOverview() {
 }
 
 /* ---------------- alerts ---------------- */
-const aState = { status: "open", source: "", days: "", q: "", offset: 0 };
-function alertTable(rows, onChange) {
+const aState = { status: "open", source: "", days: "", q: "", offset: 0, group: localStorage.getItem("sungur-alertgroup") !== "off" };
+/* rows: alerts, or groups of them (n > 1). filters: the list's filters, so a group opens with the alerts it was counted from */
+function alertTable(rows, onChange, filters) {
   if (!rows.length) return h("div", { class: "empty" }, "No alerts match.");
   const multi = !hxTenant();
   return h("table", { class: "t" },
     h("tr", {}, ["Reported", multi ? "Tenant" : null, "Host", "Source", "Alert", "Threat intel", "SOC status", "Assignee"].filter(Boolean).map((x) => h("th", {}, x))),
-    rows.map((r) => h("tr", { class: `click ${r.soc_status === "new" ? "anew" : ""}`, onclick: () => alertDrawer(r.tenant_id, r.alert_id, onChange) },
-      h("td", { class: "mono small", title: r.reported_at }, isoLocal(r.reported_at)),
+    rows.map((r) => h("tr", { class: `click ${r.soc_status === "new" ? "anew" : ""}`, onclick: () => openAlert(r, onChange, filters) },
+      h("td", { class: "mono small", title: r.n > 1 ? `First ${r.first_at}, latest ${r.reported_at}` : r.reported_at }, isoLocal(r.reported_at),
+        r.n > 1 ? h("div", { class: "muted" }, `since ${isoLocal(r.first_at)}`) : null),
       multi ? h("td", {}, (HXSUM && (HXSUM.tenants.find((t) => t.id === r.tenant_id) || {}).name) || r.tenant_id) : null,
       h("td", {}, h("b", {}, r.hostname || r.agent_id || ""), " ", contPill(r.containment_state)),
       h("td", {}, pill(r.source || "?", SRC_CLS[r.source] || "muted")),
-      h("td", { class: "ellip", style: "max-width:480px" }, r.title),
+      h("td", { class: "ellip", style: "max-width:480px" }, r.n > 1 ? h("span", { class: "acount", title: `${r.n} alerts of this detection on this host` }, `${fmt(r.n)}×`) : null, r.title),
       h("td", { class: "nowrap", title: r.ti ? `${r.ti.value} (cached VirusTotal / AbuseIPDB result)` : "No checked IP or hash in this alert" }, r.ti ? tiCell(r.ti) : null),
       h("td", {}, pill(r.soc_status, r.soc_status === "new" ? "bad" : /^closed/.test(r.soc_status) ? "ok" : "info")),
       h("td", { class: "muted" }, r.assignee || ""))));
@@ -172,11 +176,11 @@ async function hxAlerts() {
   main(h("div", { class: "page wide" }, bar, h("div", { class: "card", style: "padding:0" }, list, pager)));
   let meta = null;
   async function refresh() {
-    const q = new URLSearchParams({ tenant: hxTenant(), status: aState.status, source: aState.source, days: aState.days, q: aState.q, offset: aState.offset, limit: 100 });
+    const q = new URLSearchParams({ tenant: hxTenant(), status: aState.status, source: aState.source, days: aState.days, q: aState.q, offset: aState.offset, limit: 100, group: aState.group ? 1 : 0 });
     const d = await api("/api/hx/alerts?" + q);
     if (!meta) { meta = d; drawBar(); }
-    list.replaceChildren(alertTable(d.rows, refresh));
-    pager.replaceChildren(h("span", {}, `${fmt(d.total)} alerts`), h("div", { class: "spacer" }),
+    list.replaceChildren(alertTable(d.rows, refresh, { source: aState.source, days: aState.days, q: aState.q }));
+    pager.replaceChildren(h("span", {}, aState.group ? `${fmt(d.total)} groups · ${fmt(d.alerts)} alerts` : `${fmt(d.total)} alerts`), h("div", { class: "spacer" }),
       h("button", { disabled: aState.offset === 0, onclick: () => { aState.offset = Math.max(0, aState.offset - 100); refresh(); } }, "‹ Prev"),
       h("span", {}, `${fmt(Math.min(d.total, aState.offset + 1))}–${fmt(Math.min(d.total, aState.offset + 100))}`),
       h("button", { disabled: aState.offset + 100 >= d.total, onclick: () => { aState.offset += 100; refresh(); } }, "Next ›"));
@@ -191,13 +195,34 @@ async function hxAlerts() {
     q.oninput = () => { clearTimeout(tm); tm = setTimeout(() => { aState.q = q.value; aState.offset = 0; refresh(); }, 300); };
     bar.replaceChildren(st, days,
       h("div", { class: "chips", style: "margin:0" }, ["", ...meta.sources].map((s) => h("span", { class: `chip ${aState.source === s ? "on" : ""}`, onclick: () => { aState.source = s; aState.offset = 0; meta = null; refresh(); } }, s || "All sources"))),
+      h("span", { class: `chip ${aState.group ? "on" : ""}`, title: "Show repeats of one detection on one host as one row", onclick: () => { aState.group = !aState.group; localStorage.setItem("sungur-alertgroup", aState.group ? "on" : "off"); aState.offset = 0; drawBar(); refresh(); } }, "Group repeats"),
       h("div", { class: "spacer" }), q);
   }
   await tenantPicker(() => { aState.offset = 0; refresh(); });
   await refresh();
   setPoll(refresh, 30000);
 }
-async function alertDrawer(tid, aid, onChange) {
+async function openAlert(r, onChange, filters) {
+  if (!(r.n > 1)) return alertDrawer(r.tenant_id, r.alert_id, onChange);
+  const g = await api(`/api/hx/alerts/${r.tenant_id}/${r.alert_id}/group?` + new URLSearchParams(filters || {}));
+  return alertDrawer(r.tenant_id, r.alert_id, onChange, { ...g, all: true });
+}
+/* the group an alert was opened from: step through its alerts, what differs between them, and the scope of a change */
+function groupSection(tid, aid, onChange, g) {
+  const go = (id) => alertDrawer(tid, id, onChange, g);
+  const pos = g.ids.indexOf(aid);
+  const step = (label, to, title) => h("button", { title, disabled: to < 0 || to >= g.ids.length || to === pos, onclick: () => go(g.ids[to]) }, label);
+  const shown = g.variants.slice(0, 8);
+  return h("div", { class: "agroup" },
+    h("div", { class: "frow" }, step("«", 0, "Latest"), step("‹", pos - 1, "Newer"), h("b", {}, `${fmt(pos + 1)} of ${fmt(g.ids.length)}`), step("›", pos + 1, "Older"), step("»", g.ids.length - 1, "Oldest"),
+      h("span", { class: "muted small" }, `${isoLocal(g.first_at)} to ${isoLocal(g.last_at)}`)),
+    g.total > g.ids.length ? h("div", { class: "muted small" }, `Only the latest ${fmt(g.ids.length)} of ${fmt(g.total)} alerts are loaded; changes apply to those.`) : null,
+    can("analyst") ? h("label", { class: "small" }, h("input", { type: "checkbox", checked: g.all, onchange: (e) => { g.all = e.target.checked; } }), ` Apply status, assignee and note to all ${fmt(g.ids.length)} alerts`) : null,
+    h("details", { open: g.variant_count > 1 }, h("summary", { class: "muted" }, g.variant_count > 1 ? `${fmt(g.variant_count)} different events in this group, rarest first` : "Every alert has the same event"),
+      shown.map((v) => h("div", { class: "avar", title: v.what, onclick: () => go(v.alert_id) }, h("span", { class: "acount" }, `${fmt(v.n)}×`), h("span", { class: "mono small ellip" }, v.what || "(no command line, file or address)"), h("span", { class: "muted small nowrap" }, v.user))),
+      g.variant_count > shown.length ? h("div", { class: "muted small" }, `and ${fmt(g.variant_count - shown.length)} more`) : null));
+}
+async function alertDrawer(tid, aid, onChange, grp) {
   const a = await api(`/api/hx/alerts/${tid}/${aid}`);
   drawerData = a.raw;
   $("#drawerTitle").textContent = `${a.tenant_name} · alert ${aid}`;
@@ -205,13 +230,28 @@ async function alertDrawer(tid, aid, onChange) {
   const ev = raw.event_values || {};
   const host = a.host || {};
   const msg = h("div");
-  const save = async (f) => { try { await jsend(`/api/hx/alerts/${tid}/${aid}`, f, "PATCH"); flash(msg, "Saved"); onChange && onChange(); navBadges(); } catch (e) { err(msg, e); } };
+  const save = async (f) => {
+    try {
+      if (grp && grp.all) {
+        const r = await jsend(`/api/hx/alerts/${tid}/bulk`, { ...f, ids: grp.ids, was: a.soc_status, prev_note: a.note || "" });
+        const left = grp.ids.length - r.updated;
+        flash(msg, `Saved on ${fmt(r.updated)} alerts` + (left ? `; ${fmt(left)} left as they were (another status${"note" in f ? " or their own note" : ""})` : ""));
+      } else {
+        await jsend(`/api/hx/alerts/${tid}/${aid}`, f, "PATCH");
+        flash(msg, "Saved");
+      }
+      Object.assign(a, f);
+      st.value = a.soc_status;
+      onChange && onChange(); navBadges();
+    } catch (e) { err(msg, e); }
+  };
   const st = h("select", { disabled: !can("analyst"), onchange: (e) => save({ soc_status: e.target.value }) },
     ["new", "investigating", "escalated", "closed: true positive", "closed: false positive", "closed: benign"].map((s) => h("option", { value: s, selected: s === a.soc_status }, s)));
   const asg = h("input", { type: "text", value: a.assignee || "", placeholder: "Assignee", disabled: !can("analyst"), onchange: (e) => save({ assignee: e.target.value }) });
   const note = h("textarea", { class: "notes", rows: 3, placeholder: "SOC note (ticket, finding, customer contact)…", disabled: !can("analyst"), onchange: (e) => save({ note: e.target.value }) });
   note.value = a.note || "";
   $("#drawerBody").replaceChildren(
+    grp ? groupSection(tid, aid, onChange, grp) : "",
     h("div", { class: "drawer-actions" },
       h("button", { class: "primary", onclick: () => { closeDrawer(); location.hash = `#/hx/host/${tid}/${a.agent_id}`; } }, "Open host"),
       can("analyst") ? h("button", { onclick: () => { asg.value = ME.user; save({ assignee: ME.user, soc_status: a.soc_status === "new" ? "investigating" : a.soc_status }); } }, "Assign to me") : null),
@@ -321,7 +361,7 @@ async function hxHost(tid, aid) {
       h("div", { class: "card", style: "padding:0" }, h("div", { class: "lhead" }, h("b", {}, "Acquisitions"), h("span", { class: "muted" }, ` · ${acq.length}`), " ", h("a", { href: "#/hx/acquisitions", class: "muted" }, "all ›")),
         acq.length ? h("table", { class: "t" }, acq.map((x) => h("tr", {}, h("td", { class: "small muted" }, when(x.when)), h("td", {}, x.kind), h("td", { class: "mono small ellip", style: "max-width:260px" }, x.what || ""),
           h("td", {}, pill(x.state || "?", STATE_CLS(x.state))), h("td", { class: "muted small" }, `${x.by || ""} · ${x.src}`), h("td", {}, acqAction(x))))) : h("div", { class: "empty" }, "No acquisitions."))),
-    h("div", { class: "card", style: "padding:0;margin-top:14px" }, h("div", { class: "lhead" }, h("b", {}, "Alerts on this host"), h("span", { class: "muted" }, ` · ${d.alerts.length}`)), alertTable(d.alerts, reload)),
+    h("div", { class: "card", style: "padding:0;margin-top:14px" }, h("div", { class: "lhead" }, h("b", {}, "Alerts on this host"), h("span", { class: "muted" }, ` · ${fmt(d.alerts.reduce((n, x) => n + x.n, 0))}`)), alertTable(d.alerts, reload)),
     (d.requests || []).length ? h("div", { class: "card", style: "padding:0;margin-top:14px" }, h("div", { class: "lhead" }, h("b", {}, "Containment history")), containTable(d.requests, reload)) : null].filter(Boolean));
 }
 
