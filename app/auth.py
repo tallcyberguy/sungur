@@ -236,6 +236,9 @@ OWN_ACCOUNT = {"/api/login", "/api/login/mfa", "/api/logout", "/api/account/pass
 
 async def middleware(request: Request, call_next):
     path = request.url.path
+    if path.startswith("/api/v1/"):  # API tokens, checked on every route there (soarapi.py); no session counts
+        request.state.user = None
+        return await call_next(request)
     user = read_token(request.cookies.get(COOKIE, ""))
     request.state.user = user
     a = (account(user) or {}) if user else {}

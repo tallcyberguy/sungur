@@ -158,8 +158,10 @@ async function settingsPage() {
     };
     const capIn = h("input", { type: "text", value: s.bulk_cap, style: "width:90px" });
     const irisCard = await irisSettingsCard(msg);
+    const tokensCard = admin ? await apiTokensCard(msg) : null;
     box.replaceChildren(
       irisCard,
+      tokensCard || "",
       h("p", { class: "muted" }, "Threat intel keys are shared by all tenants. Keys saved here are encrypted (", s.key_file, ") and take precedence over SUNGUR_VT_KEY / SUNGUR_ABUSEIPDB_KEY in .env. Only public IP addresses and file hashes are ever sent, as lookups; every lookup is in the audit log. Defaults match the free tiers; raise them only for a paid plan."),
       src("virustotal", "VirusTotal", [["vt_per_min", "per minute"], ["vt_per_day", "per day"]]),
       src("abuseipdb", "AbuseIPDB", [["abuseipdb_per_day", "per day"]]),
