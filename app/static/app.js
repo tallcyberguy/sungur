@@ -1128,7 +1128,7 @@ async function connectionsView(cid, sub) {
   view = { name: "connections", cid };
   const s = await api(`/api/cases/${cid}/connections/summary`);
   if (!s.available) { main(h("div", { class: "page" }, h("div", { class: "banner warn" }, "No connection data yet: use Parser log → Re-run detections."))); return; }
-  const st = cState[cid] || (cState[cid] = { direction: "", scope: new Set(), service: "", q: "", noise: false, sort: "events", dir: "desc", offset: 0, open: null, lq: "" });
+  const st = cState[cid] || (cState[cid] = { direction: "", scope: new Set(), service: "", q: "", noise: false, sort: "events", dir: "desc", offset: 0, open: null, lq: "", loff: 0 });
   const body = h("div");
   const seg = (k, l) => h("a", { class: `seg ${sub === k ? "on" : ""}`, href: `#/case/${cid}/connections/${k}` }, l);
   main(h("div", { class: "page wide" },
@@ -1217,10 +1217,10 @@ async function connLogons(cid, st, body) {
   const box = h("div", { class: "card", style: "padding:0" });
   let timer = null;
   body.replaceChildren(h("div", { class: "fbar" }, h("div", { class: "frow" }, h("input", { type: "search", placeholder: "Source, account, service…", value: st.lq, style: "width:280px",
-    oninput: (e) => { st.lq = e.target.value; clearTimeout(timer); timer = setTimeout(load, 300); } }),
+    oninput: (e) => { st.lq = e.target.value; clearTimeout(timer); timer = setTimeout(() => { st.loff = 0; load(); }, 300); } }),
     h("span", { class: "muted" }, "From masstin (event logs, 37 event IDs), UAL and WMI. Logoffs are left out."))), box);
   async function load() {
-    const d = await api(`/api/cases/${cid}/connections/logons?${new URLSearchParams({ q: st.lq })}`);
+    const d = await api(`/api/cases/${cid}/connections/logons?${new URLSearchParams({ q: st.lq, offset: st.loff, limit: 200 })}`);
     box.replaceChildren(h("table", { class: "g fg" }, h("tr", {}, ["Direction", "Source / destination", "Scope", "Service", "Account", "Result", "Events", "First", "Last", "Event IDs"].map((x) => h("th", {}, x))),
       d.rows.map((r) => {
         const key = `${r.remote}|${r.account}|${r.service}|${r.result}|${r.direction}`;
@@ -1233,7 +1233,10 @@ async function connLogons(cid, st, body) {
         const cell = h("td", { colspan: 10, class: "hits" });
         connEventsTable(cid, { remote: r.remote === "(local)" ? "" : r.remote, direction: r.direction, service: r.service, q: r.account || "", noise: 1 }, cell);
         return [tr, h("tr", { class: "hitsrow" }, cell)];
-      })));
+      })),
+      h("div", { class: "pager" }, h("span", { class: "muted" }, d.total ? `${fmt(st.loff + 1)}–${fmt(Math.min(st.loff + 200, d.total))} of ${fmt(d.total)} logon rows` : "No logons match."),
+        h("button", { disabled: st.loff === 0, onclick: () => { st.loff -= 200; load(); } }, "‹ Prev"),
+        h("button", { disabled: st.loff + 200 >= d.total, onclick: () => { st.loff += 200; load(); } }, "Next ›")));
   }
   await load();
 }

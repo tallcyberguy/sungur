@@ -783,6 +783,10 @@ def row_brief(cur, node, row_id):
 
 
 def db_stamp(cid):
+    """Version of the case database: the one this request is reading, else the one on disk."""
+    seen = store.opened_version(cid)
+    if seen is not None:
+        return seen
     p = store.case_dir(cid) / "case.duckdb"
     return p.stat().st_mtime if p.exists() else 0
 
@@ -1619,18 +1623,21 @@ def conn_graph(cid: str, start: str = "", end: str = "", q: str = "", noise: int
 
 
 @app.get("/api/cases/{cid}/connections/logons")
-def conn_logons(cid: str, q: str = ""):
+def conn_logons(cid: str, q: str = "", offset: int = 0, limit: int = 200):
     cur = need_db(cid)
     conds, params = ["(starts_with(source, 'masstin') OR source IN ('ual', 'wmi:5858'))", "result <> 'logoff'"], []
     if q:
         conds.append("concat_ws(' ', remote, account, service, detail) ILIKE ?")
         params.append(f"%{q}%")
-    rows = cur.execute(f"""SELECT coalesce(remote, '(local)'), any_value(scope), direction, service, account, result,
-                                  count(*), min("Event Time"), max("Event Time"),
-                                  string_agg(DISTINCT split_part(source, ':', 2), ', ')
-                           FROM conn_events WHERE {' AND '.join(conds)}
-                           GROUP BY ALL ORDER BY direction, 7 DESC""", params).fetchall()
-    return {"rows": [dict(remote=r[0], scope=r[1], direction=r[2], service=r[3], account=r[4], result=r[5],
+    groups = f"""SELECT coalesce(remote, '(local)') AS remote, any_value(scope), direction, service, account, result,
+                        count(*) AS n, min("Event Time"), max("Event Time"),
+                        string_agg(DISTINCT split_part(source, ':', 2), ', ')
+                 FROM conn_events WHERE {' AND '.join(conds)} GROUP BY ALL"""
+    total = cur.execute(f"SELECT count(*) FROM ({groups})", params).fetchone()[0]
+    # every grouping column is in the order, so equal counts cannot move a row to another page
+    rows = cur.execute(f"{groups} ORDER BY direction, n DESC, 1, service, account, result "
+                       f"LIMIT {max(1, min(limit, 500))} OFFSET {max(0, offset)}", params).fetchall()
+    return {"total": total, "rows": [dict(remote=r[0], scope=r[1], direction=r[2], service=r[3], account=r[4], result=r[5],
                           count=r[6], first=jv(r[7]), last=jv(r[8]), ids=r[9]) for r in rows]}
 
 

@@ -15,6 +15,7 @@ import subprocess
 import threading
 import time
 import uuid
+import weakref
 import zipfile
 from contextlib import contextmanager
 from pathlib import Path
@@ -765,30 +766,107 @@ def stage_set(cid: str, stage: str, status: str, message: str = ""):
 
 # ---------- per-case DuckDB (read side, used by the web app) ----------
 
-_lock = threading.Lock()
+# An open case costs memory and about 30 threads, so a case nobody uses is closed again (its file stays; the next
+# request reopens it in about 10 ms). Closing means letting go of the connection: DuckDB frees the case once the last
+# cursor on it is gone, so a running request always finishes.
+
+def _env_number(name, default):
+    try:
+        return max(1, int(os.environ.get(name) or default))
+    except ValueError:
+        log.warning("%s is not a whole number, using %d", name, default)
+        return default
+
+
+CASE_IDLE = 60 * _env_number("SUNGUR_CASE_IDLE_MINUTES", 5)
+CASES_OPEN = _env_number("SUNGUR_CASES_OPEN", 10)
+REBUILD_WAIT = 5  # seconds a new request waits for requests that still read the replaced file
+
+
+class _Case:
+    def __init__(self, mtime, con):
+        self.mtime, self.con, self.used = mtime, con, time.monotonic()
+        self.cursors = weakref.WeakKeyDictionary()  # cursor in use -> thread that asked for it
+
+    def cursor(self):
+        cur = self.con.cursor()
+        self.cursors[cur] = threading.get_ident()
+        self.used = time.monotonic()
+        return cur
+
+    def mine(self):
+        return threading.get_ident() in list(self.cursors.values())
+
+
+_lock = threading.Condition(threading.Lock())
 _open: dict = {}
+_sweeper = None
 
 
 def case_db(cid: str):
     """Return a cursor on the case's finished DuckDB file, or None if not built yet."""
     import duckdb
     path = case_dir(cid) / "case.duckdb"
-    if not path.exists():
-        return None
-    mtime = path.stat().st_mtime
+    give_up = time.monotonic() + REBUILD_WAIT
+    with _lock:
+        while True:
+            try:
+                mtime = path.stat().st_mtime
+            except FileNotFoundError:
+                return None
+            hit = _open.get(cid)
+            if not hit or hit.mtime == mtime or hit.mine():  # a request keeps the version it started with
+                break
+            # Rebuilt. DuckDB gives the old data as long as anyone holds it, so the readers have to finish first.
+            if not hit.cursors or time.monotonic() > give_up:
+                hit.con.close()
+                del _open[cid]
+                hit = None
+                break
+            _lock.wait(0.05)
+        if not hit:
+            hit = _open[cid] = _Case(mtime, duckdb.connect(str(path), read_only=True))
+        cur = hit.cursor()
+        _close_unused()
+        _start_sweeper()
+        return cur
+
+
+def opened_version(cid: str):
+    """Modification time of the file this thread is reading for the case, or None when it reads none."""
     with _lock:
         hit = _open.get(cid)
-        if hit and hit[0] != mtime:
-            hit[1].close()
-            hit = None
-        if not hit:
-            hit = (mtime, duckdb.connect(str(path), read_only=True))
-            _open[cid] = hit
-        return hit[1].cursor()
+        return hit.mtime if hit and hit.mine() else None
+
+
+def _close_unused():
+    """Let go of idle cases, and of the longest unused ones above the limit. Never of one in use. Needs _lock."""
+    now = time.monotonic()
+    for hit in _open.values():
+        if hit.cursors:
+            hit.used = now
+    free = sorted((c for c, hit in _open.items() if not hit.cursors), key=lambda c: _open[c].used)
+    for cid in free:
+        if len(_open) > CASES_OPEN or now - _open[cid].used >= CASE_IDLE:
+            del _open[cid]
+
+
+def _start_sweeper():
+    global _sweeper
+    if _sweeper is None:
+        _sweeper = threading.Thread(target=_sweep, name="case-sweeper", daemon=True)
+        _sweeper.start()
+
+
+def _sweep():
+    while True:
+        time.sleep(min(30, CASE_IDLE))
+        with _lock:
+            _close_unused()
 
 
 def close_case_db(cid: str):
     with _lock:
         hit = _open.pop(cid, None)
         if hit:
-            hit[1].close()
+            hit.con.close()
