@@ -246,7 +246,7 @@ async function connMap(cid, body) {
         ["Rows with findings", e.flagged ? fmt(e.flagged) : "0"], ["First", (e.first || "").slice(0, 19)], ["Last", (e.last || "").slice(0, 19)]]),
       e.accounts.length ? [h("div", { class: "k nm-k" }, "Accounts"), list(e.accounts, "accounts")] : null,
       h("div", { class: "drawer-actions", style: "margin-top:10px" },
-        h("button", { onclick: () => showEvents({ remote: e.remote, direction: e.direction, service: e.service === "?" ? "" : e.service, noise: 1 }, `${e.remote} · ${e.service}`) }, "Show events"),
+        h("button", { onclick: () => showEvents({ remote: e.remote, direction: e.direction, service: e.merged || e.service === "?" ? "" : e.service, noise: 1 }, `${e.remote} · ${e.service}`) }, "Show events"),
         e.first ? h("a", { class: "btn ghost", href: `#/case/${cid}/timeline/${encodeURIComponent(e.first)}` }, "Timeline at first") : null)));
   }
 

@@ -1,7 +1,12 @@
 """Logons and remote access: one page at a time. python -m unittest tests.test_connections"""
+import unittest
+
+import duckdb
+
 from . import test_combined  # first: it sets the data folder that app reads when it is imported
 
 from app import main
+from app.pipeline import connections
 
 
 class Logons(test_combined.Base):
@@ -40,3 +45,52 @@ class Logons(test_combined.Base):
         self.assertEqual(self.page(offset=1000), {"total": 451, "rows": []})
         self.assertEqual(len(self.page(limit=100000)["rows"]), 451)
         self.assertEqual(len(self.page(limit=0, offset=-5)["rows"]), 1)
+
+
+class HxDirection(unittest.TestCase):
+    """ipv4NetworkEvent has no direction: it comes from the ports, and from the list of listening ports."""
+    def rows(self, events, ports):
+        con = duckdb.connect()
+        con.execute("""CREATE TABLE hx_sai_ipv4networkevent(row_id INT, timestamp VARCHAR, protocol VARCHAR, localIP VARCHAR,
+            localPort VARCHAR, remoteIP VARCHAR, remotePort VARCHAR, username VARCHAR, process VARCHAR, processPath VARCHAR)""")
+        con.execute("""CREATE TABLE hx_ports_portitem(row_id INT, state VARCHAR, protocol VARCHAR, localIP VARCHAR, localPort VARCHAR,
+            remoteIP VARCHAR, remotePort VARCHAR, path VARCHAR, process VARCHAR, pid VARCHAR)""")
+        for lp, rp in events:
+            con.execute("INSERT INTO hx_sai_ipv4networkevent VALUES (1, '2026-12-10 10:00:00', 'TCP', '10.0.0.5', ?, '10.0.0.9', ?, '', 'a', '')", [lp, rp])
+        for state, lp, *remote in ports or []:
+            con.execute("INSERT INTO hx_ports_portitem VALUES (1, ?, 'TCP', '0.0.0.0', ?, ?, '0', '', 'a', '4')", [state, lp, *(remote or ["0.0.0.0"])])
+        tabs = {"hx_sai_ipv4networkevent": "hx_sai_ipv4networkevent"} | ({"hx_ports_portitem": "hx_ports_portitem"} if ports else {})
+        self.peers = [r[6] for r in con.execute(connections.hx_events(tabs)[-1]).fetchall()]
+        return [[r[1:3] for r in con.execute(q).fetchall()] for q in connections.hx_events(tabs)]
+
+    def test_a_listening_port_is_inbound_from_a_linux_client(self):
+        events = [("10050", "45598"), ("10050", "60998"), ("50788", "10051"), ("49700", "443"), ("0", "0")]
+        net, ports = self.rows(events, [("LISTENING", "10050"), ("LISTENING", "49700")])
+        self.assertEqual(net, [("in", "tcp/10050"), ("in", "tcp/10050"), ("out", "tcp/10051"), ("out", "HTTPS"), ("out", "tcp/0")])
+        self.assertEqual(ports, [("listen", "tcp/10050"), ("listen", "tcp/49700")])
+
+    def test_no_address_is_not_a_peer(self):
+        self.rows([], [("LISTENING", "135", a) for a in ("0.0.0.0", "::", "0000:0000:0000:0000:0000:0000:0000:0000", "::1", "10.0.0.9")])
+        self.assertEqual(self.peers, [None, None, None, "::1", "10.0.0.9"])
+
+    def test_without_a_port_list_the_port_numbers_decide(self):
+        self.assertEqual(self.rows([("10050", "45598"), ("445", "50000"), ("50000", "443")], None),
+                         [[("out", "tcp/45598"), ("in", "SMB"), ("out", "HTTPS")]])
+
+
+class Graph(test_combined.Base):
+    def test_an_address_with_thousands_of_services_gets_few_links(self):
+        con = self.con(self.a)
+        con.execute("""CREATE OR REPLACE TABLE conn_events AS
+            SELECT TIMESTAMP '2026-12-10 10:00:00' + INTERVAL (i) SECOND AS "Event Time", 'out' AS direction,
+                   concat('tcp/', 32768 + i) AS service, NULL::VARCHAR AS result, '10.0.0.9' AS remote, NULL::VARCHAR AS remote_host,
+                   45000 AS remote_port, 'private' AS scope, NULL::VARCHAR AS account, 'agent' AS process, '10.0.0.5' AS local_ip,
+                   false AS noise, 'hx:ipv4' AS source, '' AS detail, 'n' AS evidence_node, i AS evidence_row FROM range(5000) r(i)
+            UNION ALL SELECT TIMESTAMP '2026-12-10 09:00:00', 'out', 'SMB', NULL, '10.0.0.9', NULL, 445, 'private', NULL, 'agent',
+                   '10.0.0.5', false, 'hx:ipv4', '', 'n', 9000 + i FROM range(9) r(i)""")
+        con.close()
+        d = main.conn_graph(self.a)
+        self.assertEqual(len(d["edges"]), main.GRAPH_LINKS)
+        self.assertEqual((d["edges"][0]["service"], d["edges"][0]["events"]), ("SMB", 9))  # the busiest keeps its own link
+        self.assertEqual(d["edges"][-1]["merged"], 5001 - main.GRAPH_LINKS + 1)
+        self.assertEqual(sum(e["events"] for e in d["edges"]), d["events"])                 # nothing is lost

@@ -1557,6 +1557,28 @@ def graph_where(start, end, q, noise, multi):
     return conds, params
 
 
+GRAPH_LINKS = 20    # links drawn per address and direction; thousands of parallel ones freeze the browser
+
+
+def merge_links(edges):
+    """The busiest services of an address keep a link of their own, the others share one ("merged" = how many)."""
+    groups = {}
+    for e in sorted(edges, key=lambda e: -e["events"]):
+        groups.setdefault((e["remote"], e["direction"]), []).append(e)
+    out = []
+    for es in groups.values():
+        if len(es) > GRAPH_LINKS:
+            rest = es[GRAPH_LINKS - 1:]
+            es = es[:GRAPH_LINKS - 1] + [dict(
+                remote=es[0]["remote"], direction=es[0]["direction"], service=f"{len(rest)} other services", merged=len(rest),
+                **{k: sum(e[k] for e in rest) for k in ("events", "failed", "flagged")},
+                accounts=sorted({a for e in rest for a in e["accounts"]})[:10],
+                first=min((e["first"] for e in rest if e["first"]), default=None),
+                last=max((e["last"] for e in rest if e["last"]), default=None))]
+        out += es
+    return out
+
+
 @app.get("/api/cases/{cid}/connections/graph")
 def conn_graph(cid: str, start: str = "", end: str = "", q: str = "", noise: int = 0, services: str = "",
                directions: str = "", results: str = "", scopes: str = "", accounts: str = "", processes: str = "",
@@ -1620,8 +1642,8 @@ def conn_graph(cid: str, start: str = "", end: str = "", q: str = "", noise: int
             "nodes": [dict(id=r[0], scope=r[1], events=r[2], inbound=r[3], outbound=r[4], failed=r[5], flagged=r[6],
                            names=r[7], services=cap(r[8]), accounts=cap(r[9]), processes=cap(r[10]),
                            ports=cap(r[11], 15), first=jv(r[12]), last=jv(r[13]), ti=tmap.get(r[0])) for r in nodes],
-            "edges": [dict(remote=r[0], direction=r[1], service=r[2], events=r[3], failed=r[4], flagged=r[5],
-                           accounts=cap(r[6], 10), first=jv(r[7]), last=jv(r[8])) for r in edges if r[0] in keep],
+            "edges": merge_links([dict(remote=r[0], direction=r[1], service=r[2], events=r[3], failed=r[4], flagged=r[5],
+                                       accounts=cap(r[6], 10), first=jv(r[7]), last=jv(r[8])) for r in edges if r[0] in keep]),
             "facets": facets, "first": jv(rng[0]), "last": jv(rng[1])}
 
 

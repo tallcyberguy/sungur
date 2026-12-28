@@ -315,12 +315,18 @@ def build_host_network(ctx, evtx):
 
 def hx_events(tabs):
     """The HX agent's event buffer: ipv4NetworkEvent has no direction field, so a connection from a
-    well-known local port to a high remote port counts as inbound, everything else as outbound."""
+    well-known local port to a high remote port counts as inbound, everything else as outbound. Linux clients
+    connect from 32768 up, so a local port that the port list shows as listening is inbound from any remote port.
+    Local ports from 49152 up are left out of that: the list is from the collection, and the port may have been a
+    client port when the event was written."""
     out = []
+    ports = tabs.get("hx_ports_portitem")
+    listening = "upper(state) IN ('LISTEN', 'LISTENING')"  # HX writes LISTENING
+    listen = f"(SELECT localPort FROM {qi(ports)} WHERE {listening} AND localPort IS NOT NULL)" if ports else "(NULL)"
 
     def direction(lp, rp):
-        return (f"CASE WHEN try_cast({lp} AS INTEGER) < 49152 AND try_cast({rp} AS INTEGER) >= 49152 "
-                f"AND try_cast({lp} AS INTEGER) <> 0 THEN 'in' ELSE 'out' END")
+        return (f"CASE WHEN try_cast({lp} AS INTEGER) BETWEEN 1 AND 49151 "
+                f"AND (try_cast({rp} AS INTEGER) >= 49152 OR {lp} IN {listen}) THEN 'in' ELSE 'out' END")
     t = tabs.get("hx_sai_ipv4networkevent")
     if t:
         d = direction("localPort", "remotePort")
@@ -338,13 +344,14 @@ def hx_events(tabs):
         out.append(f"""SELECT CAST(timestamp AS VARCHAR), 'out', {service_sql('remotePort')}, NULL, NULL, localPort,
                   remoteIpAddress, remotePort, hostname, username, coalesce(processPath, process), 'hx:url',
                   concat_ws(' ', urlMethod, requestUrl), 'hx_sai_urlmonitorevent', CAST(row_id AS VARCHAR) FROM {qi(t)}""")
-    t = tabs.get("hx_ports_portitem")
+    t = ports
     if t:
         d = direction("localPort", "remotePort")
-        out.append(f"""SELECT NULL, CASE WHEN upper(state) = 'LISTEN' THEN 'listen' ELSE {d} END,
-                  CASE WHEN upper(state) = 'LISTEN' OR {d} = 'in' THEN {service_sql('localPort', 'protocol')}
+        out.append(f"""SELECT NULL, CASE WHEN {listening} THEN 'listen' ELSE {d} END,
+                  CASE WHEN {listening} OR {d} = 'in' THEN {service_sql('localPort', 'protocol')}
                        ELSE {service_sql('remotePort', 'protocol')} END,
-                  lower(state), localIP, localPort, nullif(nullif(remoteIP, '0.0.0.0'), '::'), nullif(remotePort, '0'),
+                  lower(state), localIP, localPort, CASE WHEN regexp_full_match(remoteIP, '[0:.]+') THEN NULL ELSE remoteIP END,
+                  nullif(remotePort, '0'),
                   NULL, NULL, coalesce(path, process), 'hx:ports', concat_ws(' ', protocol, state, 'pid ' || pid),
                   'hx_ports_portitem', CAST(row_id AS VARCHAR) FROM {qi(t)}""")
     return out
