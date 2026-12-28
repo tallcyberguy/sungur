@@ -572,7 +572,7 @@ async function hxTenants(editId) {
       h("td", {}, !t.enabled ? pill("disabled", "muted") : t.last_error ? h("span", { title: t.last_error }, pill("error", "bad"), h("div", { class: "small", style: "color:var(--bad);max-width:260px" }, t.last_error)) : t.last_ok ? pill("ok", "ok") : pill("not synced", "muted")),
       h("td", { class: "num" }, can("admin") ? h("button", { onclick: () => edit(t) }, "Edit") : null))));
   page.replaceChildren(
-    d.key_source !== "environment" ? h("div", { class: "banner warn" }, "HX passwords are encrypted with a key in data/.sungur_hxkey. For production set SUNGUR_HX_KEY in .env, so a copy of data/ alone cannot decrypt them.") : null,
+    d.key_source !== "environment" ? h("div", { class: "banner warn" }, "HX passwords are encrypted with a key in data/.sungur_hxkey. For production set SUNGUR_HX_KEY in .env, so a copy of data/ alone cannot decrypt them.") : "",
     h("div", { class: "card", style: "padding:0;margin-bottom:14px" }, h("div", { class: "lhead frow" }, h("b", {}, "Tenants"), h("span", { class: "muted" }, `· ${d.tenants.length}`), h("div", { class: "spacer" }),
       can("admin") ? h("button", { class: "primary", onclick: () => edit(null) }, "+ Add tenant") : null),
       d.tenants.length ? list : h("div", { class: "empty" }, "No tenants yet.")),

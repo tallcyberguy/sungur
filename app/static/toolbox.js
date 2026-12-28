@@ -459,7 +459,7 @@ if (typeof document !== "undefined") (() => {
         if (mode === 0) {
           const b = TB.hexToBytes(v), t = TB.bytesToText(b);
           result = t.kind === "text" ? t.text : TB.hexdump(b);
-          out.replaceChildren(t.kind === "text" ? h("div", { class: "muted small" }, t.encoding) : null, pre(result));
+          out.replaceChildren(t.kind === "text" ? h("div", { class: "muted small" }, t.encoding) : "", pre(result));
         } else if (mode === 1) { result = TB.hexOf(TB.utf8(v)); out.replaceChildren(pre(result), pre(TB.hexdump(TB.utf8(v)), "mono-sm")); }
         else { result = TB.unescapeText(v); out.replaceChildren(pre(result)); }
       } else if (tab === "defang") {

@@ -362,7 +362,7 @@ button.small { padding: 2px 8px; font-size: 12px; }
 .dbar-l b { font-variant-numeric: tabular-nums; }
 .dbar-t { height: 8px; background: var(--panel2); border-radius: 4px; overflow: hidden; }
 .dbar-f { height: 100%; border-radius: 0 4px 4px 0; }
-.seg { display: flex; gap: 2px; height: 18px; border-radius: 6px; overflow: hidden; }
+.seg-bar { display: flex; gap: 2px; height: 18px; border-radius: 6px; overflow: hidden; }
 .seg-p { min-width: 3px; } .seg-p.hot { filter: brightness(1.15); }
 table.hosts td { vertical-align: middle; white-space: nowrap; }
 table.hosts td:first-child { max-width: 170px; overflow: hidden; text-overflow: ellipsis; }
