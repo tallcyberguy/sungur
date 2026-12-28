@@ -61,6 +61,7 @@ async function navBadges() {
   const ab = document.querySelector('#sidenav a[data-key="alerts"] .badge');
   if (ab) ab.title = `${fmt(t.new_alerts)} new alerts in ${fmt(t.new_groups)} groups`;
   set("cont", t.pending_containment, "warn");
+  set("rules", t.pending_rules, "warn");
   set("acq", t.active_jobs, "");
   set("sweeps", t.running_sweeps, "");
   set("tenants", HXSUM.tenants.filter((x) => x.enabled && x.last_error).length, "bad");
@@ -676,8 +677,29 @@ function tenantChooser(tenants, preset) {
     boxes.map(({ t, cb }) => h("label", { title: t.enabled ? "" : "tenant disabled" }, cb, t.name)));
   return { el, value: () => (all.checked ? ["*"] : boxes.filter((b) => b.cb.checked).map((b) => b.t.id)) };
 }
-function resultList(results) {
-  return h("div", {}, results.map((r) => h("div", { class: "small" }, pill(r.state || (r.ok ? "removed" : "failed"), (r.state === "active" || r.ok) ? "ok" : "bad"), " ", h("b", {}, r.tenant || r.tenant_id), r.message ? h("span", { class: "muted" }, ` ${r.message}`) : null)));
+const RULE_ASK = "Reason (ticket, alert or finding). An admin approves it on the Rules page before anything changes on the controllers.";
+const ruleConds = (conditions) => (conditions || []).map((c) => h("div", {}, `${c.cls}: `, c.tests.map((t) => `${t.token} ${t.negate ? "not " : ""}${t.operator} ${t.value}`).join(" AND ")));
+function ruleReqTable(rows, onChange, msg) {
+  const decide = (r, verb, body) => async (e) => {
+    e.target.disabled = true;
+    try { await jsend(`/api/hx/rules/requests/${r.id}/${verb}`, body); } catch (x) { err(msg, x); }
+    onChange(); navBadges();
+  };
+  return h("table", { class: "t" }, h("tr", {}, ["Requested", "Action", "Rule", "Conditions", "Tenants", "Reason", "By", "State", "Decision", ""].map((x) => h("th", {}, x))),
+    rows.map((r) => h("tr", {},
+      h("td", { class: "small" }, when(r.requested_at)), h("td", {}, pill(r.action, r.action === "push" ? "info" : "bad")),
+      h("td", {}, h("b", {}, r.rule_name), h("div", { class: "muted small" }, [r.category, (r.platforms || []).join(", ")].filter(Boolean).join(" · ")), r.description ? h("div", { class: "muted small" }, r.description) : null),
+      h("td", { class: "mono small", style: "word-break:break-word" }, ruleConds(r.conditions)),
+      h("td", { class: "small" }, r.tenant_names.map((n) => h("div", {}, n))), h("td", { class: "small", style: "max-width:260px" }, r.reason),
+      h("td", { class: "muted" }, r.requested_by), h("td", {}, pill(r.state, STATE_CLS(r.state))),
+      h("td", { class: "muted small" }, r.decided_by ? `${r.decided_by} · ${when(r.decided_at)}` : "", r.message ? h("div", {}, r.message) : null),
+      h("td", { class: "num" }, r.state !== "pending" ? null : [
+        can("admin") && !(ME.four_eyes && r.requested_by === ME.user) ? h("button", { class: "primary", onclick: (e) => {
+          if (confirm(`${r.action === "push" ? "PUSH" : "REMOVE"} "${r.rule_name}" ${r.action === "push" ? "to" : "from"} ${r.tenant_names.join(", ")} now?\n\nReason: ${r.reason}`)) decide(r, "approve")(e);
+        } }, "Approve") : null,
+        can("admin") && r.requested_by !== ME.user ? h("button", { onclick: (e) => { const why = prompt("Reason for rejecting"); if (why !== null) decide(r, "reject", { reason: why })(e); } }, "Reject") : null,
+        r.requested_by === ME.user ? h("button", { onclick: decide(r, "reject", { reason: "withdrawn" }) }, "Withdraw") : null,
+        can("admin") && ME.four_eyes && r.requested_by === ME.user ? h("div", { class: "muted small" }, "Another admin approves (four-eyes)") : null]))));
 }
 
 /* ---------------- rules (HX indicators) ---------------- */
@@ -686,8 +708,20 @@ async function hxRules() {
   const [meta, sum] = await Promise.all([api("/api/hx/rules/meta"), api("/api/hx/summary")]);
   HXSUM = sum;
   if (!sum.tenants.length) { main(h("div", { class: "page" }, emptyTenants())); return; }
-  const msg = h("div"), mine = h("div"), live = h("div");
+  const msg = h("div"), mine = h("div"), live = h("div"), reqs = h("div"), reqMsg = h("div");
   const events = Object.keys(meta.fields);
+  const asked = () => h("div", { class: "banner ok" }, "Requested. An admin approves it under Waiting for approval on this page.");
+
+  // ---- requests: nothing reaches a controller before an admin approves
+  async function refreshReqs() {
+    const d = await api("/api/hx/rules/requests");
+    const pend = d.requests.filter((r) => r.state === "pending"), old = d.requests.filter((r) => r.state !== "pending");
+    const open = reqs.querySelector("details")?.open;
+    const onChange = () => { refreshReqs(); refreshMine(); refreshLive(); };
+    reqs.replaceChildren(
+      pend.length ? ruleReqTable(pend, onChange, reqMsg) : h("div", { class: "empty", style: "padding:16px" }, "Nothing waiting."),
+      old.length ? h("details", { open }, h("summary", { class: "muted", style: "padding:8px 14px" }, `History · ${fmt(old.length)}`), ruleReqTable(old, onChange, reqMsg)) : "");
+  }
   const label = (e) => e.replace(/Event$/, "").replace(/([A-Z])/g, " $1").replace(/^./, (c) => c.toUpperCase()).trim();
 
   // ---- editor (same model as HXTool: conditions OR'ed, tests inside one condition AND'ed)
@@ -743,8 +777,9 @@ async function hxRules() {
         const body = { name: name.value, description: desc.value, category: cat.value, platforms: plats.filter((x) => x.cb.checked).map((x) => x.p),
           conditions: [...conds.children].map((b) => b.get()), tenants: chooser.value() };
         if (!body.tenants.length) { flash(msg, "Pick at least one tenant", "bad"); return; }
-        if (!confirm(`Create "${body.name}" on ${body.tenants[0] === "*" ? "every enabled tenant" : body.tenants.length + " tenant(s)"}? HX starts alerting on it right away.`)) return;
-        try { const r = await jsend("/api/hx/rules", body); msg.replaceChildren(h("div", { class: "banner ok" }, h("div", {}, h("b", {}, "Rule pushed"), resultList(r.results)))); refreshMine(); refreshLive(); }
+        body.reason = prompt(`Create "${body.name}" on ${body.tenants[0] === "*" ? "every tenant enabled now" : body.tenants.length + " tenant(s)"}.\n\n${RULE_ASK}`);
+        if (body.reason === null) return;
+        try { await jsend("/api/hx/rules", body); msg.replaceChildren(asked()); refreshReqs(); refreshMine(); navBadges(); }
         catch (e) { err(msg, e); }
       } }, "Submit")), msg) : null;
 
@@ -758,14 +793,16 @@ async function hxRules() {
           const ch = tenantChooser(sum.tenants, (t) => verb === "push" ? !r.tenants.some((x) => x.tenant_id === t.id && x.state === "active") && t.enabled : r.tenants.some((x) => x.tenant_id === t.id));
           out.replaceChildren(h("div", { class: "card", style: "padding:8px;margin-top:6px" }, ch.el, h("div", { class: "frow", style: "margin-top:6px" },
             h("button", { class: verb === "push" ? "primary" : "danger", onclick: async () => {
-              try { const res = await jsend(`/api/hx/rules/${r.id}/${verb === "push" ? "push" : "remove"}`, { tenants: ch.value() }); out.replaceChildren(resultList(res.results)); refreshMine(); refreshLive(); } catch (e) { err(out, e); }
+              const reason = prompt(RULE_ASK);
+              if (reason === null) return;
+              try { await jsend(`/api/hx/rules/${r.id}/${verb}`, { tenants: ch.value(), reason }); out.replaceChildren(asked()); refreshReqs(); navBadges(); } catch (e) { err(out, e); }
             } }, verb === "push" ? "Push" : "Remove from controllers"), h("button", { class: "ghost", onclick: () => out.replaceChildren() }, "Cancel"))));
         };
         return h("tr", {},
           h("td", { class: "small" }, when(r.created)),
           h("td", {}, h("b", {}, r.name), r.description ? h("div", { class: "muted small" }, r.description) : null, r.source && r.source !== "editor" ? h("div", { class: "muted small" }, r.source) : null, out),
           h("td", {}, r.category),
-          h("td", { class: "mono small" }, r.conditions.map((c) => h("div", {}, `${c.cls}: `, c.tests.map((t) => `${t.token} ${t.negate ? "not " : ""}${t.operator} ${t.value}`).join(" AND ")))),
+          h("td", { class: "mono small" }, ruleConds(r.conditions)),
           h("td", {}, r.tenants.length ? r.tenants.map((x) => h("div", { class: "small", title: x.message || "" }, pill(x.state, x.state === "active" ? "ok" : "bad"), " ", x.tenant || x.tenant_id)) : h("span", { class: "muted" }, "none")),
           h("td", { class: "muted" }, r.created_by),
           h("td", { class: "num" }, can("analyst") ? h("div", { class: "frow", style: "justify-content:flex-end" },
@@ -801,7 +838,9 @@ async function hxRules() {
             const ch = tenantChooser(sum.tenants, (t) => t.enabled && t.id !== i.tenant_id);
             more.replaceChildren(h("div", { class: "card", style: "padding:8px;margin-top:6px" }, h("div", { class: "muted small" }, "Copy this indicator's conditions to other tenants (category Custom):"), ch.el,
               h("div", { class: "frow", style: "margin-top:6px" }, h("button", { class: "primary", onclick: async () => {
-                try { const r = await jsend(`/api/hx/indicators/${i.tenant_id}/${encodeURIComponent(i.category)}/${encodeURIComponent(i.uri_name)}/copy`, { tenants: ch.value() }); more.replaceChildren(resultList(r.results)); refreshMine(); } catch (e) { err(more, e); }
+                const reason = prompt(RULE_ASK);
+                if (reason === null) return;
+                try { await jsend(`/api/hx/indicators/${i.tenant_id}/${encodeURIComponent(i.category)}/${encodeURIComponent(i.uri_name)}/copy`, { tenants: ch.value(), reason }); more.replaceChildren(asked()); refreshReqs(); refreshMine(); navBadges(); } catch (e) { err(more, e); }
               } }, "Copy"), h("button", { class: "ghost", onclick: () => more.replaceChildren() }, "Cancel"))));
           };
           return h("tr", {},
@@ -820,12 +859,15 @@ async function hxRules() {
         })) : h("div", { class: "empty" }, "No indicators match."),
       d.indicators.length > 1000 ? h("div", { class: "muted", style: "padding:8px" }, `Showing 1,000 of ${fmt(d.indicators.length)}; search to narrow down.`) : "");
   }
-  main(h("div", { class: "page wide" }, editor,
+  main(h("div", { class: "page wide" },
+    h("div", { class: "card", style: "padding:0;margin-bottom:14px" }, h("div", { class: "lhead" }, h("b", {}, "Waiting for approval"), h("span", { class: "muted" }, " · a rule reaches or leaves the controllers only after an admin approves")), reqMsg, reqs),
+    editor,
     h("div", { class: "card", style: "padding:0;margin-bottom:14px" }, h("div", { class: "lhead" }, h("b", {}, "Rules created from Sungur")), mine),
     h("div", { class: "card", style: "padding:0" }, h("div", { class: "lhead frow" }, h("b", {}, "Indicators on the controllers"), h("div", { class: "spacer" }), q, h("label", {}, vendor, "include vendor indicators")), live)));
   await tenantPicker(() => refreshLive());
-  await refreshMine();
+  await Promise.all([refreshReqs(), refreshMine()]);
   refreshLive();
+  setPoll(refreshReqs, 20000);
 }
 
 /* ---------------- enterprise searches (everything on the controllers) ---------------- */
