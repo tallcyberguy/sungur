@@ -1,0 +1,129 @@
+# Web server access-log rules (nodes `apache_access_log_entry`, `iis_log_line`).
+# Same format as core.yaml: one SQL WHERE clause over one evidence node table.
+# Apache (XAMPP/nginx share the combined format): the whole request line is in `http_request`
+#   ("GET /path?query HTTP/1.1"); user agent in `http_request_user_agent`.
+# IIS: path in `requested_uri_stem`, query string in `cs_uri_query` ('-' when empty), user agent in `user_agent`.
+# All non-time columns load as VARCHAR. Matching is case-insensitive via lower().
+
+# ---------------- web shell ----------------
+
+- id: tv-web-shell-apache
+  title: Known web shell requested (Apache)
+  level: high
+  node: apache_access_log_entry
+  mitre: [T1505.003]
+  where: >
+    regexp_matches(lower(http_request),
+    '(c99|c100|r57|wso\b|b374k|alfa.?shell|p0wny|aspydrv|phpshell|webshell|mini.?shell|/(cmd|shell|sh|backdoor|up|upload)\.(php|asp|aspx|jsp5?))')
+  summary: "ip_address || ' ' || http_request"
+  time: '"Recorded Time"'
+
+- id: tv-web-shell-iis
+  title: Known web shell requested (IIS)
+  level: high
+  node: iis_log_line
+  mitre: [T1505.003]
+  where: >
+    regexp_matches(lower(requested_uri_stem),
+    '(c99|c100|r57|wso\b|b374k|alfa.?shell|p0wny|aspydrv|phpshell|webshell|mini.?shell|/(cmd|shell|sh|backdoor|up|upload)\.(php|asp|aspx|jsp5?))')
+  summary: "source_ip || ' ' || http_method || ' ' || requested_uri_stem"
+  time: '"Content Modification Time"'
+
+# ---------------- OS command injection ----------------
+
+- id: tv-web-cmd-injection-apache
+  title: OS command injection in web request (Apache)
+  level: high
+  node: apache_access_log_entry
+  mitre: [T1059]
+  where: >
+    regexp_matches(lower(http_request), '[?&](cmd|command|exec|execute)=')
+    OR lower(http_request) LIKE '%act=cmd%'
+    OR regexp_matches(lower(http_request), '(%26%26|%3b|&&|\||%7c)[+%20\s]*(net\b|net1\b|whoami|ipconfig|netstat|netsh|powershell|wget|curl|certutil|systeminfo|bitsadmin|reg\b|sc\b)')
+  summary: "ip_address || ' ' || http_request"
+  time: '"Recorded Time"'
+
+- id: tv-web-cmd-injection-iis
+  title: OS command injection in web request (IIS)
+  level: high
+  node: iis_log_line
+  mitre: [T1059]
+  where: >
+    regexp_matches(lower(coalesce(cs_uri_query, '')), '(cmd|command|exec|execute)=|act=cmd')
+    OR regexp_matches(lower(coalesce(cs_uri_query, '')), '(%26%26|%3b|&&|\||%7c)[+%20\s]*(net\b|whoami|ipconfig|netstat|netsh|powershell|wget|curl|certutil|bitsadmin)')
+  summary: "source_ip || ' ' || http_method || ' ' || requested_uri_stem || coalesce('?' || nullif(cs_uri_query, '-'), '')"
+  time: '"Content Modification Time"'
+
+# ---------------- SQL injection ----------------
+
+- id: tv-web-sqli-apache
+  title: SQL injection attempt in web request (Apache)
+  level: high
+  node: apache_access_log_entry
+  mitre: [T1190]
+  where: >
+    regexp_matches(lower(http_request),
+    'union\s+(all\s+)?select|union(%20|\+)+(all(%20|\+)+)?select|information_schema|into\s+(out|dump)file|load_file\s*\(|sleep\s*\(|benchmark\s*\(|updatexml\s*\(|extractvalue\s*\(|concat\s*\(\s*0x|or\s+1\s*=\s*1|or(%20|\+)+1(%20|\+)*=(%20|\+)*1')
+  summary: "ip_address || ' ' || http_request"
+  time: '"Recorded Time"'
+
+- id: tv-web-sqli-iis
+  title: SQL injection attempt in web request (IIS)
+  level: high
+  node: iis_log_line
+  mitre: [T1190]
+  where: >
+    regexp_matches(lower(coalesce(cs_uri_query, '')),
+    'union\s+(all\s+)?select|union(%20|\+)+(all(%20|\+)+)?select|information_schema|into\s+(out|dump)file|load_file\s*\(|sleep\s*\(|benchmark\s*\(|updatexml\s*\(|extractvalue\s*\(|or\s+1\s*=\s*1|or(%20|\+)+1(%20|\+)*=(%20|\+)*1')
+  summary: "source_ip || ' ' || http_method || ' ' || requested_uri_stem || coalesce('?' || nullif(cs_uri_query, '-'), '')"
+  time: '"Content Modification Time"'
+
+# ---------------- automated scanning / exploitation tools ----------------
+
+- id: tv-web-scanner-ua-apache
+  title: Automated web attack tool user agent (Apache)
+  level: medium
+  node: apache_access_log_entry
+  mitre: [T1595.002]
+  where: >
+    regexp_matches(lower(http_request_user_agent),
+    'sqlmap|nikto|nmap|masscan|dirbuster|gobuster|feroxbuster|wpscan|acunetix|nessus|hydra|zgrab|fimap|havij|netsparker|whatweb|wfuzz|commix')
+  summary: "ip_address || ' (' || http_request_user_agent || ')'"
+  time: '"Recorded Time"'
+
+- id: tv-web-scanner-ua-iis
+  title: Automated web attack tool user agent (IIS)
+  level: medium
+  node: iis_log_line
+  mitre: [T1595.002]
+  where: >
+    regexp_matches(lower(coalesce(user_agent, '')),
+    'sqlmap|nikto|nmap|masscan|dirbuster|gobuster|feroxbuster|wpscan|acunetix|nessus|hydra|zgrab|fimap|havij|netsparker|whatweb|wfuzz|commix')
+  summary: "source_ip || ' (' || user_agent || ')'"
+  time: '"Content Modification Time"'
+
+# ---------------- path traversal / file inclusion ----------------
+
+- id: tv-web-traversal-apache
+  title: Path traversal or file inclusion in web request (Apache)
+  level: high
+  node: apache_access_log_entry
+  mitre: [T1083, T1190]
+  where: >
+    lower(http_request) LIKE '%../%' OR lower(http_request) LIKE '%..\\%'
+    OR regexp_matches(lower(http_request),
+    '\.\.(%2f|%5c)|%2e%2e(%2f|%5c|/)|etc/passwd|boot\.ini|win\.ini|/windows/system32|php://|data://|expect://|file=https?://')
+  summary: "ip_address || ' ' || http_request"
+  time: '"Recorded Time"'
+
+- id: tv-web-traversal-iis
+  title: Path traversal or file inclusion in web request (IIS)
+  level: high
+  node: iis_log_line
+  mitre: [T1083, T1190]
+  where: >
+    lower(requested_uri_stem || coalesce(cs_uri_query, '')) LIKE '%../%'
+    OR regexp_matches(lower(requested_uri_stem || coalesce(cs_uri_query, '')),
+    '\.\.(%2f|%5c)|\.\.\\|%2e%2e(%2f|%5c|/)|etc/passwd|boot\.ini|win\.ini|/windows/system32')
+  summary: "source_ip || ' ' || http_method || ' ' || requested_uri_stem || coalesce('?' || nullif(cs_uri_query, '-'), '')"
+  time: '"Content Modification Time"'
