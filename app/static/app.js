@@ -1255,8 +1255,8 @@ async function connHost(cid, body) {
     h("div", { class: "grid2" }, main_.map((k) => h("div", { class: "card", style: "padding:0" }, h("div", { class: "lhead" }, h("b", {}, k), h("span", { class: "muted" }, ` · ${groups[k].length}`)), table(groups[k])))),
     fwKinds.length ? h("div", { class: "card", style: "padding:0;margin-top:14px" }, h("div", { class: "lhead" }, h("b", {}, "Firewall changes"),
       h("span", { class: "muted" }, " · " + fwKinds.map((k) => `${k.replace("Firewall ", "")} ${groups[k].length}`).join(", "))),
-      table(fwKinds.flatMap((k) => groups[k]).sort((a, b) => (a.ts || "").localeCompare(b.ts || "")))) : null,
-    main_.length ? null : h("div", { class: "muted" }, "No registry network data found."));
+      table(fwKinds.flatMap((k) => groups[k]).sort((a, b) => (a.ts || "").localeCompare(b.ts || "")))) : "",  // "" and not null: replaceChildren writes null as text
+    main_.length ? "" : h("div", { class: "muted" }, "No registry network data found."));
 }
 
 /* ---------------- boot ---------------- */

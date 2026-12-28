@@ -130,7 +130,7 @@ function hbars(rows, opts = {}) {
 // One whole split into parts (no baseline); legend below with counts and share.
 function segmented(parts) {
   const total = parts.reduce((a, p) => a + p.n, 0) || 1;
-  const bar = h("div", { class: "seg" });
+  const bar = h("div", { class: "seg-bar" });
   const items = [];
   parts.filter((p) => p.n).forEach((p, i) => {
     items.push(() => [p.label, [["Count", nfmt(p.n), p.color], ["Share", `${Math.round((100 * p.n) / total)}%`]]]);

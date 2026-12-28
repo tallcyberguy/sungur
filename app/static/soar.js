@@ -22,7 +22,7 @@ async function apiTokensCard(msg) {
           h("td", { class: "num" }, t.revoked ? null : h("button", { class: "ghost danger", onclick: async () => {
             if (!confirm(`Revoke the token "${t.name}"? Whatever uses it loses access at once.`)) return;
             try { await api(`/api/tokens/${t.id}`, { method: "DELETE" }); await draw(); } catch (e) { err(msg, e); }
-          } }, "Revoke"))))) : null,
+          } }, "Revoke"))))) : "",
       fresh,
       h("div", { class: "frow", style: "margin-top:10px" }, name, days, h("label", {}, write, "may change status, assignee and note")),
       h("div", { class: "frow", style: "margin-top:8px" }, pick.el, h("div", { class: "spacer" }), h("button", { class: "primary", onclick: async () => {
