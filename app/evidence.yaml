@@ -34,6 +34,7 @@ classes:
   browser-history: {label: Browser history, nodes: [chrome_history_page_visited, firefox_places_page_visited, msie_webcache_container], log: true}
   browser-downloads: {label: Browser downloads, nodes: [chrome_history_file_downloaded, firefox_downloads_download]}
   access-log: {label: User access logging (UAL), nodes: [windows_user_access_logging_*]}
+  web-log: {label: Web server access logs, nodes: [apache_access_log_entry, iis_log_line], log: true, files: ['*/logs/access.log*', '*/apache*/logs/*', '*/inetpub/logs/logfiles/*', '*/nginx/*access*']}
   accounts: {label: Accounts (SAM), nodes: [windows_registry_sam_users]}
   usb: {label: USB devices, nodes: [reg_usb, usb_devices, windows_registry_usb, setupapi_log_line], files: ['*/setupapi*.log']}
   linux-log: {label: Linux system logs, nodes: [systemd_journal, syslog_*], log: true, files: ['*/log/journal/*', '*/log/syslog*', '*/log/messages*', '*/log/auth.log*', '*/log/secure*']}
@@ -49,7 +50,7 @@ classes:
 # Which classes can show, on their own, that something of this type happened. Everything else only supports it.
 # Two of these: strong. One: single source. None: weak. Type "other" is not rated.
 strength:
-  initial-access: [security-log, rdp-log, sysmon, browser-downloads, access-log, linux-log, linux-logons, audit]
+  initial-access: [security-log, rdp-log, sysmon, browser-downloads, access-log, web-log, linux-log, linux-logons, audit]
   logon: [security-log, rdp-log, access-log, accounts, linux-log, linux-logons, audit]
   execution: [prefetch, bam, userassist, sysmon, security-log, powershell-log, powershell-transcript, srum, audit]
   persistence: [autostart, services, tasks, wmi, bits, linux-persistence, sysmon, security-log, system-log, task-log, wmi-log, linux-log]
@@ -69,6 +70,7 @@ coverage:
     Lateral movement: [security-log, rdp-log, system-log]
     Files created or deleted: [mft, usn]
     Data leaving the computer: [srum|sysmon, browser-history, usb]
+    Web server attacks: [web-log]
   linux:
     Logons: [linux-log, linux-logons]
     Program starts: [audit, shell-history]
@@ -76,3 +78,4 @@ coverage:
     Lateral movement: [linux-log, linux-logons]
     Files created or deleted: [bodyfile]
     Data leaving the computer: [audit, shell-history]
+    Web server attacks: [web-log]

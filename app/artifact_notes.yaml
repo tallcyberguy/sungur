@@ -211,7 +211,16 @@
   proves: [A download from this address was started in this browser profile]
   not: [The file was opened or executed]
 
-# ---- Devices
+# ---- Web logs
+- nodes: [apache_access_log_entry, iis_log_line]
+  title: Web server access log
+  proves: [An HTTP request reached the web server, The client IP, request line, status code and user agent as the server recorded them]
+  not: [The request succeeded in doing what it attempted, The real client behind a proxy or spoofed header, Request bodies (POST data is not logged)]
+  time: When the server finished handling the request.
+  note: >
+    POST bodies are not in the access log, so command/SQL injection payloads sent by POST show only as the hit URL;
+    confirm the effect against $MFT, the web root, process creation or memory. A client IP can be a proxy or forged
+    via X-Forwarded-For. 404/403 status still proves the request was received.
 - nodes: [reg_usb, usb_devices, windows_registry_usb, setupapi_log_line]
   title: USB devices
   proves: [The device was connected to this computer]

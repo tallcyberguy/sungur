@@ -12,6 +12,7 @@ groups:
   - File system
   - Event logs
   - Network
+  - Web logs
   - Browsers
   - Accounts
   - System
@@ -97,6 +98,12 @@ plaso:
     {group: Network, label: UAL DNS}
   windows:registry:network:
     {group: Network, label: Network profiles}
+
+  # ---- Web logs (web server access logs: Apache/XAMPP, nginx, Microsoft IIS)
+  apache:access_log:entry:
+    {group: Web logs, label: Apache access log, columns: [Recorded Time, ip_address, http_request, http_response_code, http_response_bytes, http_request_user_agent, http_request_referer, remote_name, user_name, server_name, port_number]}
+  iis:log:line:
+    {group: Web logs, label: IIS access log, columns: [Content Modification Time, source_ip, http_method, requested_uri_stem, cs_uri_query, http_status, sc_substatus, user_agent, dest_ip, dest_port, cs_username, s_sitename, cs_host, cs_referrer, time_taken]}
 
   # ---- Browsers
   chrome:history:page_visited:
