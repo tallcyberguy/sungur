@@ -5,6 +5,7 @@ import os
 import tempfile
 import types
 import unittest
+from pathlib import Path
 
 os.environ.setdefault("SUNGUR_DATA", tempfile.mkdtemp(prefix="sungur-disk-"))
 from app import store                              # noqa: E402
@@ -93,6 +94,40 @@ class Command(unittest.TestCase):
         self.assertNotIn("--artifact-filters", cmd)
         self.assertEqual(cmd[-1], "/case/fs")
         self.assertIn(plaso_stage.PARSERS, cmd)
+
+
+class Extract(unittest.TestCase):
+    """image_export output -> Sungur's ntfs/ and fs/ layout (what the own parsers glob for)."""
+
+    def test_target_mapping(self):
+        n, f, t = Path("/n"), Path("/f"), disk_source._target
+        self.assertEqual(t(("p1", "$MFT"), n, f), n / "C" / "$MFT")
+        self.assertEqual(t(("$MFT",), n, f), n / "C" / "$MFT")
+        self.assertEqual(t(("p1", "$LogFile"), n, f), n / "C" / "$LogFile")
+        self.assertEqual(t(("p1", "$Extend", "$UsnJrnl:$J"), n, f), n / "C" / "$Extend" / "$UsnJrnl:$J")
+        self.assertIsNone(t(("p1", "$Extend", "$UsnJrnl"), n, f))          # $Max default stream, not $J
+        self.assertEqual(t(("p1", "Windows", "System32", "config", "SYSTEM"), n, f),
+                         f / "C" / "Windows" / "System32" / "config" / "SYSTEM")
+        self.assertEqual(t(("vol", "Users", "alice", "NTUSER.DAT"), n, f),
+                         f / "C" / "Users" / "alice" / "NTUSER.DAT")
+        self.assertIsNone(t(("p1", "Boot", "BCD"), n, f))                  # no anchor, not a special file
+
+    def test_place(self):
+        root = Path(tempfile.mkdtemp())
+        for rel, data in [("p1/$MFT", b"m"), ("p1/$LogFile", b"l"), ("p1/$Extend/$UsnJrnl:$J", b"j"),
+                          ("p1/Windows/System32/config/SYSTEM", b"s"), ("p1/Users/bob/NTUSER.DAT", b"n"),
+                          ("p1/$Extend/$UsnJrnl", b"x"), ("p1/Boot/BCD", b"b")]:
+            p = root / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(data)
+        ntfs, fs = Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp())
+        stats = disk_source._place(root, ntfs, fs)
+        self.assertEqual((stats["mft"], stats["logfile"], stats["usn"], stats["hives"]), (1, 1, 1, 2))
+        self.assertTrue((ntfs / "C" / "$MFT").exists())
+        self.assertTrue((ntfs / "C" / "$Extend" / "$UsnJrnl:$J").exists())
+        self.assertTrue((fs / "C" / "Windows" / "System32" / "config" / "SYSTEM").exists())
+        self.assertTrue((fs / "C" / "Users" / "bob" / "NTUSER.DAT").exists())
+        self.assertGreaterEqual(stats["skipped"], 2)   # $UsnJrnl default stream + Boot/BCD
 
 
 if __name__ == "__main__":

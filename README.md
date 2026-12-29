@@ -69,8 +69,11 @@ single-file uploads. Plaso parses the image in place (its dfVFS/libewf/pytsk3 st
 recursing every partition and reading registry, event logs, prefetch, jump lists, Recycle Bin, browser and Windows
 Timeline artifacts into the same nodes a collection produces, so the existing rules and Hayabusa/Chainsaw apply.
 By default only a triage artifact set is parsed; tick **Full disk parse** on upload to parse the whole file system
-(much slower). `.raw`/`.img` is shared with memory images, so the type is decided by content (a partition table or
-file-system boot record means a disk). A disk image carries its host name in the SYSTEM hive: set it with **Move**.
+(much slower). Alongside Plaso, `image_export` pulls the raw `$MFT`, `$LogFile`, `$UsnJrnl:$J` and registry hives out
+of the image, so Sungur's own record-level parsers (`$MFT`, USN journal, `$LogFile`, registry) run on a disk image
+just as they do on a collection. `.raw`/`.img` is shared with memory images, so the type is decided by content (a
+partition table or file-system boot record means a disk). A disk image carries its host name in the SYSTEM hive: set
+it with **Move**.
 
 ## Windows artifacts read by Sungur's own parsers
 
