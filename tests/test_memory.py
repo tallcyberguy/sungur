@@ -9,7 +9,7 @@ from pathlib import Path
 import duckdb
 
 os.environ.setdefault("SUNGUR_DATA", tempfile.mkdtemp(prefix="sungur-mem-"))
-from app.pipeline import memory_source, memory_stage  # noqa: E402
+from app.pipeline import detect, memory_source, memory_stage  # noqa: E402
 
 # One pslist row per line, as `vol -r jsonl` emits it: PID is an integer, ExitTime is null, and the
 # System process carries a zeroed CreateTime that must stay off the timeline. Values from the case image.
@@ -81,6 +81,84 @@ class MemoryLoader(unittest.TestCase):
                 "SELECT count(*) FROM information_schema.tables WHERE table_name = 'mem_x'").fetchone()[0])
         finally:
             empty.unlink(missing_ok=True)
+
+
+def build_rule_tables(con):
+    """Crafted mem_* rows: one or two that should fire each rule, plus benign rows that must stay quiet."""
+    con.execute('CREATE TABLE mem_malfind(row_id BIGINT, "PID" VARCHAR, "Process" VARCHAR, "Protection" VARCHAR, "Tag" VARCHAR)')
+    con.executemany("INSERT INTO mem_malfind VALUES (?,?,?,?,?)", [
+        (1, "860", "svchost.exe", "PAGE_EXECUTE_READWRITE", "VadS"),   # RWX -> hit
+        (2, "1000", "explorer.exe", "PAGE_READWRITE", "VadS")])        # no execute -> quiet
+
+    con.execute('CREATE TABLE mem_pslist(row_id BIGINT, "PID" VARCHAR, "PPID" VARCHAR, "ImageFileName" VARCHAR, "CreateTime" TIMESTAMP)')
+    con.executemany("INSERT INTO mem_pslist VALUES (?,?,?,?, TIMESTAMP '2015-08-23 20:27:20')", [
+        (1, "500", "4", "services.exe"),
+        (2, "400", "380", "wininit.exe"),
+        (3, "860", "500", "svchost.exe"),    # parent is services.exe -> quiet
+        (4, "1337", "1", "svchost.exe"),     # parent not services.exe -> hit
+        (5, "600", "400", "lsass.exe"),      # parent is wininit.exe -> quiet
+        (6, "6666", "1", "lsass.exe")])      # parent not wininit.exe -> hit
+
+    con.execute('CREATE TABLE mem_pstree(row_id BIGINT, "PID" VARCHAR, "ImageFileName" VARCHAR, "Path" VARCHAR, "CreateTime" TIMESTAMP)')
+    con.executemany("INSERT INTO mem_pstree VALUES (?,?,?,?, TIMESTAMP '2015-08-23 20:27:20')", [
+        (1, "420", "smss.exe", r"\SystemRoot\System32\smss.exe"),   # SystemRoot allowed -> quiet
+        (2, "600", "lsass.exe", r"C:\Windows\System32\lsass.exe"),  # under Windows -> quiet
+        (3, "6666", "lsass.exe", r"C:\Temp\lsass.exe"),             # core proc off-path -> system-proc + temp
+        (4, "7000", "evil.exe", r"C:\Users\Public\evil.exe"),       # user-writable -> temp path only
+        (5, "1200", "httpd.exe", r"c:\xampp\apache\bin\httpd.exe")])  # not a core proc, normal app -> quiet
+
+    con.execute('CREATE TABLE mem_svcscan(row_id BIGINT, "Name" VARCHAR, "Binary" VARCHAR)')
+    con.executemany("INSERT INTO mem_svcscan VALUES (?,?,?)", [
+        (1, "BITS", r"C:\Windows\system32\svchost.exe -k netsvcs"),  # quiet
+        (2, "Evil", r"C:\Temp\evil.exe")])                           # temp path -> hit
+
+    con.execute('CREATE TABLE mem_netscan(row_id BIGINT, "Proto" VARCHAR, "LocalAddr" VARCHAR, "LocalPort" VARCHAR, '
+                '"ForeignAddr" VARCHAR, "ForeignPort" VARCHAR, "State" VARCHAR, "PID" VARCHAR, "Created" TIMESTAMP)')
+    con.executemany("INSERT INTO mem_netscan VALUES (?,?,?,?,?,?,?,?, TIMESTAMP '2015-08-23 20:30:00')", [
+        (1, "TCPv4", "192.168.56.102", "445", "192.168.56.1", "50000", "ESTABLISHED", "4"),   # private -> quiet
+        (2, "TCPv4", "192.168.56.102", "49200", "93.184.216.34", "443", "ESTABLISHED", "1337"),  # public -> hit
+        (3, "TCPv4", "0.0.0.0", "80", "*", "0", "LISTENING", "900")])                         # listener -> quiet
+
+    con.execute('CREATE TABLE mem_cmdline(row_id BIGINT, "PID" VARCHAR, "Process" VARCHAR, "Args" VARCHAR)')
+    con.executemany("INSERT INTO mem_cmdline VALUES (?,?,?,?)", [
+        (1, "1337", "powershell.exe", "powershell -nop -w hidden -enc ZQBjAGgAbwA="),         # -> hit
+        (2, "500", "svchost.exe", r"C:\Windows\system32\svchost.exe -k netsvcs")])            # quiet
+
+
+MEM_NODES = [{"id": n, "table": n, "status": "ok"} for n in
+             ("mem_malfind", "mem_pslist", "mem_pstree", "mem_svcscan", "mem_netscan", "mem_cmdline")]
+
+
+def run_rules(con):
+    """{rule id: [summaries]} for the memory.yaml rules against the crafted tables."""
+    out = {}
+    log = []
+    col = types.SimpleNamespace(add=lambda *a, **k: out.setdefault(k["rule_id"], []).append(k["summary"]))
+    ctx = types.SimpleNamespace(con=con, nodes=MEM_NODES, stage="detect",
+                                log=lambda m, **k: log.append(m), add_run=lambda *a, **k: None)
+    detect.own_rules(ctx, col)
+    assert not log, log   # every memory rule must be valid SQL against these columns
+    return out
+
+
+class RuleCoverage(unittest.TestCase):
+    def setUp(self):
+        self.con = duckdb.connect()
+        build_rule_tables(self.con)
+        self.counts = {k: len(v) for k, v in run_rules(self.con).items()}
+
+    def tearDown(self):
+        self.con.close()
+
+    def test_hit_counts(self):
+        self.assertEqual(self.counts.get("tv-mem-malfind-rwx"), 1)
+        self.assertEqual(self.counts.get("tv-mem-svchost-masquerade"), 1)
+        self.assertEqual(self.counts.get("tv-mem-lsass-masquerade"), 1)
+        self.assertEqual(self.counts.get("tv-mem-system-proc-path"), 1)
+        self.assertEqual(self.counts.get("tv-mem-exec-suspect-path"), 2)   # C:\Temp lsass + C:\Users\Public evil
+        self.assertEqual(self.counts.get("tv-mem-service-suspect-path"), 1)
+        self.assertEqual(self.counts.get("tv-mem-ext-connection"), 1)
+        self.assertEqual(self.counts.get("tv-mem-offensive-cmdline"), 1)
 
 
 if __name__ == "__main__":
