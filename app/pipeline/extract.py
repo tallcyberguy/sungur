@@ -59,6 +59,9 @@ def run(ctx):
     if getattr(ctx, "format", "velociraptor") == "memory":
         from . import memory_source
         return memory_source.extract(ctx)
+    if getattr(ctx, "format", "velociraptor") == "disk":
+        from . import disk_source
+        return disk_source.extract(ctx)
     from . import linux_source
     linux = linux_source.is_linux(ctx.info)
     pre = ctx.prefix

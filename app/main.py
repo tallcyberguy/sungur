@@ -280,6 +280,7 @@ class AddReq(BaseModel):
     title: str = ""
     password: str = ""
     force: bool = False         # add a file that is already in an investigation
+    disk_full: bool = False     # disk image only: parse the whole file system, not just triage artifacts
 
 
 @app.post("/api/evidence/add")
@@ -297,7 +298,7 @@ def add_evidence(req: AddReq, request: Request):
     warning = store.low_disk(size)
     try:
         iid, cids = store.add_evidence(files, req.investigation, req.title, req.password or None,
-                                       request.state.user, req.force)
+                                       request.state.user, req.force, req.disk_full)
     except store.DuplicateEvidence as e:
         return JSONResponse({"detail": str(e), "duplicate": e.cases}, status_code=409)
     except (ValueError, zipfile.BadZipFile) as e:

@@ -44,6 +44,7 @@ class Ctx:
         row = store.get_case(cid) or {}
         self.host_dir = row.get("host_dir")   # host folder inside a hunt export ("" = single collection)
         self.format = row.get("source_format") or "velociraptor"  # "evtx": loose event logs (evtx_source.py)
+        self.disk_full = bool(row.get("disk_full"))   # disk image: parse the whole file system, not just triage
         if row.get("zip_path"):
             self.zip = Path(row["zip_path"])
             if not self.zip.is_file():

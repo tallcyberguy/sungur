@@ -3,8 +3,9 @@
  * A file is uploaded once and then added; a password or "already there" question is answered without sending it again. */
 "use strict";
 
-const EVIDENCE_RE = /\.(zip|7z|evtx|mans)$/i;
-const SOURCE_LABEL = { velociraptor: "Velociraptor", kape: "KAPE", mans: "HX triage", evtx: "Event logs" };
+const EVIDENCE_RE = /\.(zip|7z|evtx|mans|mem|raw|lime|vmem|dmp|e01|ex01|dd|img|vmdk|vhd|vhdx|qcow2|001)$/i;
+const SOURCE_LABEL = { velociraptor: "Velociraptor", kape: "KAPE", mans: "HX triage", evtx: "Event logs",
+  memory: "Memory image", disk: "Disk image" };
 const jpost = (path, body) => api(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 const collectedAt = (t) => String(t || "").slice(0, 16).replace("T", " ");
 
@@ -21,13 +22,14 @@ function evidenceItems(entries, batch) {
   return [
     ...ok.filter((e) => !set.includes(e)).map((e) => item(e.name, [e])),
     ...(set.length ? [item(`${set.length} event log files (one set)`, set)] : []),
-    ...entries.filter((e) => !EVIDENCE_RE.test(e.name)).map((e) => item(e.name, [e], { state: "error", msg: "Only .zip, .7z, .evtx or .mans files" })),
+    ...entries.filter((e) => !EVIDENCE_RE.test(e.name)).map((e) => item(e.name, [e], { state: "error", msg: "Unsupported file type" })),
   ];
 }
 
 function enqueue(entries, target) {
   if (!entries.length) return;
-  const batch = { investigation: target.investigation, title: target.title, password: target.password, items: 0 };
+  const batch = { investigation: target.investigation, title: target.title, password: target.password,
+    disk_full: !!target.disk_full, items: 0 };
   const items = evidenceItems(entries, batch);
   batch.items = items.length;
   upq.items = upq.items.filter((i) => i.state !== "added").concat(items);
@@ -65,7 +67,8 @@ async function runItem(item, opts = {}) {
     }
     item.state = "checking"; drawQueue();
     const r = await jpost("/api/evidence/add", { staged: item.staged, inbox: inbox ? item.files.map((f) => f.name) : [],
-      investigation: item.batch.investigation, title: item.batch.title, password: opts.password ?? item.batch.password, force: !!opts.force });
+      investigation: item.batch.investigation, title: item.batch.title, password: opts.password ?? item.batch.password,
+      force: !!opts.force, disk_full: !!item.batch.disk_full });
     item.batch.investigation = r.investigation;  // the other files of this drop go to the same one
     Object.assign(item, { state: "added", result: r, msg: r.warning || "" });
   } catch (e) {
@@ -131,11 +134,17 @@ function evidencePanel(onAdded) {
   const title = h("input", { type: "text", placeholder: "Name (optional)", maxlength: 200, style: "width:170px" });
   const pw = h("input", { type: "password", placeholder: "Archive password (optional)", autocomplete: "off", style: "width:200px",
     title: "For password-protected .7z or ZIP files. If only one file needs it, leave this empty: Sungur asks." });
-  const take = (entries) => { enqueue(entries, { investigation: sel.value, title: title.value, password: pw.value }); pw.value = ""; title.value = ""; };
-  const input = h("input", { type: "file", multiple: true, accept: ".zip,.7z,.evtx,.mans", hidden: true, onchange: () => { take([...input.files]); input.value = ""; } });
+  const dfbox = h("input", { type: "checkbox" });
+  const df = h("label", { class: "frow", style: "gap:5px;cursor:pointer",
+    title: "Disk images only: parse the whole file system instead of the triage artifact set (much slower). Ignored for other evidence." },
+    dfbox, h("span", { class: "muted" }, "Full disk parse"));
+  const take = (entries) => { enqueue(entries, { investigation: sel.value, title: title.value, password: pw.value, disk_full: dfbox.checked }); pw.value = ""; title.value = ""; dfbox.checked = false; };
+  const input = h("input", { type: "file", multiple: true, hidden: true,
+    accept: ".zip,.7z,.evtx,.mans,.mem,.raw,.lime,.vmem,.dmp,.e01,.ex01,.dd,.img,.vmdk,.vhd,.vhdx,.qcow2,.001",
+    onchange: () => { take([...input.files]); input.value = ""; } });
   const drop = h("div", { class: "drop" },
-    h("div", { style: "font-size:15px;color:var(--text);margin-bottom:6px" }, "Drop one or more Velociraptor, KAPE or Trellix HX collections, or Windows event logs here"),
-    h("div", {}, "Velociraptor hunt export or offline collection, KAPE target output (ZIP or .7z), Trellix HX triage packages (.mans), and event logs (.evtx, or a ZIP or .7z of them). Loose .evtx files dropped together are kept as one set."),
+    h("div", { style: "font-size:15px;color:var(--text);margin-bottom:6px" }, "Drop one or more Velociraptor, KAPE or Trellix HX collections, Windows event logs, or memory / disk images here"),
+    h("div", {}, "Velociraptor hunt export or offline collection, KAPE target output (ZIP or .7z), Trellix HX triage packages (.mans), event logs (.evtx, or a ZIP or .7z of them), memory images (.mem/.raw/.lime/.vmem/.dmp) and disk images (.e01/raw/.vmdk/.vhdx/.qcow2). Loose .evtx files dropped together are kept as one set. Large images are best placed in the inbox."),
     h("div", { style: "margin-top:12px" }, h("button", { class: "primary", onclick: () => input.click() }, "Choose files…")), input);
   drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
   drop.addEventListener("dragleave", () => drop.classList.remove("over"));
@@ -159,7 +168,7 @@ function evidencePanel(onAdded) {
   const el = h("div", {},
     h("div", { class: "grid2", style: "margin-bottom:14px" },
       h("div", { class: "card" }, h("h3", {}, "Add evidence"),
-        h("div", { class: "frow", style: "margin-bottom:10px" }, h("span", { class: "muted" }, "Into"), sel, title, pw), drop, h("div", { id: "upq" })),
+        h("div", { class: "frow", style: "margin-bottom:10px" }, h("span", { class: "muted" }, "Into"), sel, title, pw, df), drop, h("div", { id: "upq" })),
       h("div", { class: "card" }, h("h3", {}, "Inbox"), inbox, h("div", { style: "margin-top:10px" }, imp))));
   return {
     el,

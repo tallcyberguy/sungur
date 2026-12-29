@@ -64,6 +64,14 @@ hashes and OS info; process and connection times feed the timeline. Volatility a
 worker image, so analysis runs offline. A memory image carries no host name until it is parsed: set it with **Move**.
 Reports the state at the moment of capture, not a timeline of the whole incident.
 
+Forensic disk images (`.e01`/`.ex01`, raw `.dd`/`.raw`/`.img`, `.vmdk`, `.vhd`/`.vhdx`, `.qcow2`) are accepted as
+single-file uploads. Plaso parses the image in place (its dfVFS/libewf/pytsk3 stack, already in the worker image),
+recursing every partition and reading registry, event logs, prefetch, jump lists, Recycle Bin, browser and Windows
+Timeline artifacts into the same nodes a collection produces, so the existing rules and Hayabusa/Chainsaw apply.
+By default only a triage artifact set is parsed; tick **Full disk parse** on upload to parse the whole file system
+(much slower). `.raw`/`.img` is shared with memory images, so the type is decided by content (a partition table or
+file-system boot record means a disk). A disk image carries its host name in the SYSTEM hive: set it with **Move**.
+
 ## Windows artifacts read by Sungur's own parsers
 
 Plaso does not read these, or not completely:

@@ -63,6 +63,9 @@ def run(ctx):
     if getattr(ctx, "format", "velociraptor") == "memory":
         from . import memory_source
         return memory_source.intake(ctx)
+    if getattr(ctx, "format", "velociraptor") == "disk":
+        from . import disk_source
+        return disk_source.intake(ctx)
     # ---- hash
     h = hashlib.sha256()
     size = 0
