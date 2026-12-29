@@ -46,7 +46,7 @@ PLUGINS = [
      []),
     ("windows.svcscan.SvcScan", "mem_svcscan", "Persistence", "Services (memory)",
      ["PID", "Start", "State", "Type", "Name", "Display", "Binary", "Binary (Registry)", "Dll"], []),
-    ("windows.hashdump.Hashdump", "mem_hashdump", "Accounts", "Local account hashes (memory)",
+    ("windows.registry.hashdump.Hashdump", "mem_hashdump", "Accounts", "Local account hashes (memory)",
      ["User", "rid", "lmhash", "nthash"], []),
     # Volatility's own malware-detection plugins (vol >= 2.8): the plugin is the rule. hollowprocesses,
     # suspicious_threads and svcdiff emit only suspicious rows; ghosting/ldrmodules/psxview list all and
