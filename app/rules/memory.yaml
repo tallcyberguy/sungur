@@ -89,6 +89,52 @@
   summary: '"Proto" || '' '' || "LocalAddr" || '':'' || "LocalPort" || '' -> '' || "ForeignAddr" || '':'' || "ForeignPort" || '' (pid '' || "PID" || '')'''
   time: '"Created"'
 
+# ---------------- Volatility malware-plugin findings (the plugin is the detector) ----------------
+
+- id: tv-mem-hollow-process
+  title: Hollowed process (memory)
+  level: high
+  node: mem_hollowprocesses
+  mitre: [T1055.012]
+  # hollowprocesses emits only processes whose image differs from the on-disk PE: every row is a finding.
+  where: '"PID" IS NOT NULL'
+  summary: '"Process" || '' (pid '' || "PID" || ''): '' || coalesce("Notes", '''')'
+
+- id: tv-mem-suspicious-thread
+  title: Thread with a suspicious start address (memory)
+  level: high
+  node: mem_suspicious_threads
+  mitre: [T1055]
+  where: '"PID" IS NOT NULL'
+  summary: '"Process" || '' (pid '' || "PID" || '') tid '' || "TID" || '': '' || coalesce("Note", '''')'
+
+- id: tv-mem-process-ghosting
+  title: Process ghosting (image file delete-pending)
+  level: high
+  node: mem_processghosting
+  mitre: [T1055]
+  where: >
+    lower("DeletePending") = 'true' OR lower("DeleteOnClose") = 'true'
+  summary: '"Process" || '' (pid '' || "PID" || ''): '' || coalesce("Path", '''')'
+
+- id: tv-mem-unlinked-module
+  title: DLL unlinked from the loader lists (memory)
+  level: high
+  node: mem_ldrmodules
+  mitre: [T1055.012]
+  # present in memory but absent from both the load-order and init-order lists: classic hollowing/injection.
+  where: >
+    lower("InLoad") = 'false' AND lower("InInit") = 'false' AND lower("InMem") = 'true'
+  summary: '"Process" || '' (pid '' || "Pid" || ''): '' || coalesce("MappedPath", ''(unbacked)'') || '' @ '' || "Base"'
+
+- id: tv-mem-hidden-service
+  title: Service hidden from the API (svcdiff)
+  level: high
+  node: mem_svcdiff
+  mitre: [T1543.003]
+  where: '"Name" IS NOT NULL'
+  summary: '"Name" || '' -> '' || coalesce("Binary", "Binary (Registry)", '''')'
+
 # ---------------- offensive tooling in a command line ----------------
 
 - id: tv-mem-offensive-cmdline

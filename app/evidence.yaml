@@ -37,8 +37,8 @@ classes:
   web-log: {label: Web server access logs, nodes: [apache_access_log_entry, iis_log_line], log: true, files: ['*/logs/access.log*', '*/apache*/logs/*', '*/inetpub/logs/logfiles/*', '*/nginx/*access*']}
   mem-processes: {label: Processes in memory (Volatility), nodes: [mem_pslist, mem_psscan, mem_pstree, mem_cmdline]}
   mem-network: {label: Network state in memory (Volatility), nodes: [mem_netscan, mem_netstat]}
-  mem-injection: {label: Injected memory (malfind), nodes: [mem_malfind]}
-  mem-services: {label: Services in memory (Volatility), nodes: [mem_svcscan]}
+  mem-injection: {label: Injected / hollowed memory (Volatility), nodes: [mem_malfind, mem_hollowprocesses, mem_suspicious_threads, mem_ldrmodules, mem_processghosting, mem_psxview]}
+  mem-services: {label: Services in memory (Volatility), nodes: [mem_svcscan, mem_svcdiff]}
   mem-accounts: {label: Account hashes in memory (Volatility), nodes: [mem_hashdump]}
   accounts: {label: Accounts (SAM), nodes: [windows_registry_sam_users]}
   usb: {label: USB devices, nodes: [reg_usb, usb_devices, windows_registry_usb, setupapi_log_line], files: ['*/setupapi*.log']}

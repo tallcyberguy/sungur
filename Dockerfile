@@ -98,7 +98,7 @@ RUN set -eux; \
       curl -fsSL -o "$pack.zip" "https://downloads.volatilityfoundation.org/volatility3/symbols/$pack.zip"; \
     done; \
     echo "$SYMBOLS_DATE" > SYMBOLS_VERSION; chmod -R a+rX "$SYMDIR"; \
-    /opt/venv/bin/vol --help >/dev/null; echo "volatility3 2.7.0 (symbols $SYMBOLS_DATE)" >> /opt/TOOL_VERSIONS
+    /opt/venv/bin/vol --help >/dev/null; echo "volatility3 2.28.2 (symbols $SYMBOLS_DATE)" >> /opt/TOOL_VERSIONS
 ENV PATH=/opt/venv/bin:$PATH PYTHONUNBUFFERED=1 SUNGUR_DATA=/data
 COPY app /srv/app
 WORKDIR /srv

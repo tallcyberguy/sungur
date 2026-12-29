@@ -48,6 +48,21 @@ PLUGINS = [
      ["PID", "Start", "State", "Type", "Name", "Display", "Binary", "Binary (Registry)", "Dll"], []),
     ("windows.hashdump.Hashdump", "mem_hashdump", "Accounts", "Local account hashes (memory)",
      ["User", "rid", "lmhash", "nthash"], []),
+    # Volatility's own malware-detection plugins (vol >= 2.8): the plugin is the rule. hollowprocesses,
+    # suspicious_threads and svcdiff emit only suspicious rows; ghosting/ldrmodules/psxview list all and
+    # are filtered by the rules in memory.yaml (psxview is reference only, no rule).
+    ("windows.hollowprocesses.HollowProcesses", "mem_hollowprocesses", "Execution", "Hollowed processes (memory)",
+     ["PID", "Process", "Notes"], []),
+    ("windows.processghosting.ProcessGhosting", "mem_processghosting", "Execution", "Process ghosting (memory)",
+     ["PID", "Process", "Path", "DeletePending", "DeleteOnClose", "Base"], []),
+    ("windows.suspicious_threads.SuspiciousThreads", "mem_suspicious_threads", "Execution", "Suspicious threads (memory)",
+     ["PID", "Process", "TID", "Address", "VAD Path", "Note"], []),
+    ("windows.ldrmodules.LdrModules", "mem_ldrmodules", "Execution", "Module link state / unlinked DLLs (memory)",
+     ["Pid", "Process", "Base", "InLoad", "InInit", "InMem", "MappedPath"], []),
+    ("windows.psxview.PsXView", "mem_psxview", "Execution", "Process cross-view (memory)",
+     ["PID", "Name", "pslist", "psscan", "thrdscan", "csrss", "Exit Time"], []),
+    ("windows.svcdiff.SvcDiff", "mem_svcdiff", "Persistence", "Services hidden from the API (svcdiff)",
+     ["PID", "Name", "Display", "State", "Start", "Binary", "Binary (Registry)", "Dll"], []),
 ]
 
 

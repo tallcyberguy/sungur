@@ -124,9 +124,31 @@ def build_rule_tables(con):
         (1, "1337", "powershell.exe", "powershell -nop -w hidden -enc ZQBjAGgAbwA="),         # -> hit
         (2, "500", "svchost.exe", r"C:\Windows\system32\svchost.exe -k netsvcs")])            # quiet
 
+    # Volatility malware plugins: hollowprocesses/suspicious_threads/svcdiff emit only suspicious rows
+    # (any row -> finding); ghosting and ldrmodules list all rows and are filtered by the rule.
+    con.execute('CREATE TABLE mem_hollowprocesses(row_id BIGINT, "PID" VARCHAR, "Process" VARCHAR, "Notes" VARCHAR)')
+    con.execute("INSERT INTO mem_hollowprocesses VALUES (1, '1337', 'svchost.exe', 'Non-file backed executable region')")
+
+    con.execute('CREATE TABLE mem_suspicious_threads(row_id BIGINT, "PID" VARCHAR, "Process" VARCHAR, "TID" VARCHAR, "Note" VARCHAR)')
+    con.execute("INSERT INTO mem_suspicious_threads VALUES (1, '1108', 'httpd.exe', '4044', 'Thread start address in a private VAD')")
+
+    con.execute('CREATE TABLE mem_processghosting(row_id BIGINT, "PID" VARCHAR, "Process" VARCHAR, "Path" VARCHAR, "DeletePending" VARCHAR, "DeleteOnClose" VARCHAR)')
+    con.executemany("INSERT INTO mem_processghosting VALUES (?,?,?,?,?,?)", [
+        (1, "2000", "evil.exe", r"C:\Temp\evil.exe", "True", "False"),   # delete-pending -> hit
+        (2, "500", "services.exe", r"C:\Windows\system32\services.exe", "False", "False")])  # quiet
+
+    con.execute('CREATE TABLE mem_ldrmodules(row_id BIGINT, "Pid" VARCHAR, "Process" VARCHAR, "Base" VARCHAR, "InLoad" VARCHAR, "InInit" VARCHAR, "InMem" VARCHAR, "MappedPath" VARCHAR)')
+    con.executemany("INSERT INTO mem_ldrmodules VALUES (?,?,?,?,?,?,?,?)", [
+        (1, "1337", "svchost.exe", "0x400000", "False", "False", "True", ""),           # unlinked -> hit
+        (2, "860", "svchost.exe", "0x76000000", "True", "True", "True", r"C:\Windows\System32\ntdll.dll")])  # quiet
+
+    con.execute('CREATE TABLE mem_svcdiff(row_id BIGINT, "PID" VARCHAR, "Name" VARCHAR, "Binary" VARCHAR, "Binary (Registry)" VARCHAR)')
+    con.execute("INSERT INTO mem_svcdiff VALUES (1, '4', 'RootkitSvc', NULL, 'C:\\Temp\\rk.sys')")  # hidden -> hit
+
 
 MEM_NODES = [{"id": n, "table": n, "status": "ok"} for n in
-             ("mem_malfind", "mem_pslist", "mem_pstree", "mem_svcscan", "mem_netscan", "mem_cmdline")]
+             ("mem_malfind", "mem_pslist", "mem_pstree", "mem_svcscan", "mem_netscan", "mem_cmdline",
+              "mem_hollowprocesses", "mem_suspicious_threads", "mem_processghosting", "mem_ldrmodules", "mem_svcdiff")]
 
 
 def run_rules(con):
@@ -159,6 +181,13 @@ class RuleCoverage(unittest.TestCase):
         self.assertEqual(self.counts.get("tv-mem-service-suspect-path"), 1)
         self.assertEqual(self.counts.get("tv-mem-ext-connection"), 1)
         self.assertEqual(self.counts.get("tv-mem-offensive-cmdline"), 1)
+
+    def test_malware_plugin_hits(self):
+        self.assertEqual(self.counts.get("tv-mem-hollow-process"), 1)
+        self.assertEqual(self.counts.get("tv-mem-suspicious-thread"), 1)
+        self.assertEqual(self.counts.get("tv-mem-process-ghosting"), 1)   # delete-pending only
+        self.assertEqual(self.counts.get("tv-mem-unlinked-module"), 1)    # all-three-unlinked only
+        self.assertEqual(self.counts.get("tv-mem-hidden-service"), 1)
 
 
 if __name__ == "__main__":
