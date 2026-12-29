@@ -221,6 +221,16 @@
     POST bodies are not in the access log, so command/SQL injection payloads sent by POST show only as the hit URL;
     confirm the effect against $MFT, the web root, process creation or memory. A client IP can be a proxy or forged
     via X-Forwarded-For. 404/403 status still proves the request was received.
+- nodes: [mem_pslist, mem_psscan, mem_pstree, mem_cmdline, mem_netscan, mem_netstat, mem_malfind, mem_svcscan, mem_hashdump, mem_info, mem_hollowprocesses, mem_processghosting, mem_suspicious_threads, mem_ldrmodules, mem_psxview, mem_svcdiff]
+  title: Memory image (Volatility 3)
+  proves: [What was present in RAM at the moment the image was captured, A running process, open connection, loaded service or injected region as it existed in memory then]
+  not: [What happened before or after the capture, That a carved (psscan/netscan) object was still live rather than a freed remnant, The on-disk file behind a process (memory holds the image name, not a verified hash)]
+  time: Process and connection timestamps are from kernel structures in the image; other modules carry no time.
+  note: >
+    A memory image is a single snapshot, not a timeline: it shows state at capture time only. psscan and netscan
+    carve structures and can surface freed/terminated objects, so a hit is not proof the object was still active.
+    Smearing (the image captured while memory changed) and paged-out memory can distort or hide data. Confirm
+    findings against disk artifacts ($MFT, prefetch, the on-disk binary) where it matters.
 - nodes: [reg_usb, usb_devices, windows_registry_usb, setupapi_log_line]
   title: USB devices
   proves: [The device was connected to this computer]

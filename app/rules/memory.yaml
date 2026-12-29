@@ -1,0 +1,149 @@
+# Memory-image rules (Volatility 3 nodes mem_*). Same format as core.yaml: one SQL WHERE clause over
+# one node table. All non-time columns load as VARCHAR (PID/PPID included); matching is case-insensitive
+# via lower(). Column names carry spaces/parens, so they are quoted ("Start VPN", "Binary (Registry)").
+# Rules report the state at the moment of capture, not a sequence of events.
+
+# ---------------- code injection ----------------
+
+- id: tv-mem-malfind-rwx
+  title: Injected or RWX memory region (malfind)
+  level: high
+  node: mem_malfind
+  mitre: [T1055]
+  # malfind already returns only suspicious regions; an executable+writable region is the strong signal.
+  where: >
+    regexp_matches(lower("Protection"), 'execute')
+  summary: '"Process" || '' (pid '' || "PID" || '') '' || "Protection" || '' '' || "Tag"'
+
+# ---------------- process masquerading ----------------
+
+- id: tv-mem-svchost-masquerade
+  title: svchost.exe with a parent other than services.exe
+  level: high
+  node: mem_pslist
+  mitre: [T1036.005]
+  where: >
+    lower("ImageFileName") = 'svchost.exe'
+    AND "PPID" NOT IN (SELECT "PID" FROM mem_pslist WHERE lower("ImageFileName") = 'services.exe')
+  summary: '"ImageFileName" || '' pid '' || "PID" || '' has parent pid '' || "PPID" || '' (not services.exe)'''
+  time: '"CreateTime"'
+
+- id: tv-mem-lsass-masquerade
+  title: lsass.exe with a parent other than wininit.exe
+  level: high
+  node: mem_pslist
+  mitre: [T1036.005]
+  where: >
+    lower("ImageFileName") = 'lsass.exe'
+    AND "PPID" NOT IN (SELECT "PID" FROM mem_pslist WHERE lower("ImageFileName") = 'wininit.exe')
+  summary: '"ImageFileName" || '' pid '' || "PID" || '' has parent pid '' || "PPID" || '' (not wininit.exe)'''
+  time: '"CreateTime"'
+
+- id: tv-mem-system-proc-path
+  title: Core Windows process running from an unexpected path
+  level: high
+  node: mem_pstree
+  mitre: [T1036.005]
+  where: >
+    regexp_matches(lower("ImageFileName"), '^(smss|csrss|wininit|services|lsass|lsm|svchost|winlogon|spoolsv|taskhost|dwm)\.exe$')
+    AND "Path" IS NOT NULL AND "Path" NOT IN ('-', '')
+    AND NOT regexp_matches(lower("Path"), '(\\windows\\|\\systemroot\\)')
+  summary: '"ImageFileName" || '' runs from '' || "Path"'
+  time: '"CreateTime"'
+
+# ---------------- execution from a user-writable location ----------------
+
+- id: tv-mem-exec-suspect-path
+  title: Process running from a temporary or user-writable path
+  level: high
+  node: mem_pstree
+  mitre: [T1204]
+  where: >
+    "Path" IS NOT NULL
+    AND regexp_matches(lower("Path"), '\\(temp|tmp|users\\public|downloads|\$recycle)')
+  summary: '"ImageFileName" || '' runs from '' || "Path"'
+  time: '"CreateTime"'
+
+- id: tv-mem-service-suspect-path
+  title: Service binary in a temporary or user-writable path
+  level: high
+  node: mem_svcscan
+  mitre: [T1543.003]
+  where: >
+    "Binary" IS NOT NULL
+    AND regexp_matches(lower("Binary"), '\\(temp|tmp|users\\public|downloads|appdata|\$recycle)')
+  summary: '"Name" || '' -> '' || "Binary"'
+
+# ---------------- command-and-control ----------------
+
+- id: tv-mem-ext-connection
+  title: Established connection to a routable (non-private) address
+  level: medium
+  node: mem_netscan
+  mitre: [T1071]
+  where: >
+    "ForeignAddr" IS NOT NULL
+    AND "ForeignAddr" NOT IN ('*', '::', '0.0.0.0', '127.0.0.1', '::1')
+    AND lower(coalesce("State", '')) LIKE '%established%'
+    AND NOT regexp_matches("ForeignAddr", '^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|169\.254\.|127\.|fe80|ff0|::1$|::$)')
+  summary: '"Proto" || '' '' || "LocalAddr" || '':'' || "LocalPort" || '' -> '' || "ForeignAddr" || '':'' || "ForeignPort" || '' (pid '' || "PID" || '')'''
+  time: '"Created"'
+
+# ---------------- Volatility malware-plugin findings (the plugin is the detector) ----------------
+
+- id: tv-mem-hollow-process
+  title: Hollowed process (memory)
+  level: high
+  node: mem_hollowprocesses
+  mitre: [T1055.012]
+  # hollowprocesses emits only processes whose image differs from the on-disk PE: every row is a finding.
+  where: '"PID" IS NOT NULL'
+  summary: '"Process" || '' (pid '' || "PID" || ''): '' || coalesce("Notes", '''')'
+
+- id: tv-mem-suspicious-thread
+  title: Thread with a suspicious start address (memory)
+  level: high
+  node: mem_suspicious_threads
+  mitre: [T1055]
+  where: '"PID" IS NOT NULL'
+  summary: '"Process" || '' (pid '' || "PID" || '') tid '' || "TID" || '': '' || coalesce("Note", '''')'
+
+- id: tv-mem-process-ghosting
+  title: Process ghosting (image file delete-pending)
+  level: high
+  node: mem_processghosting
+  mitre: [T1055]
+  where: >
+    lower("DeletePending") = 'true' OR lower("DeleteOnClose") = 'true'
+  summary: '"Process" || '' (pid '' || "PID" || ''): '' || coalesce("Path", '''')'
+
+- id: tv-mem-unlinked-module
+  title: DLL unlinked from the loader lists (memory)
+  level: high
+  node: mem_ldrmodules
+  mitre: [T1055.012]
+  # present in memory but absent from both the load-order and init-order lists: classic hollowing/injection.
+  where: >
+    lower("InLoad") = 'false' AND lower("InInit") = 'false' AND lower("InMem") = 'true'
+  summary: '"Process" || '' (pid '' || "Pid" || ''): '' || coalesce("MappedPath", ''(unbacked)'') || '' @ '' || "Base"'
+
+- id: tv-mem-hidden-service
+  title: Service hidden from the API (svcdiff)
+  level: high
+  node: mem_svcdiff
+  mitre: [T1543.003]
+  where: '"Name" IS NOT NULL'
+  summary: '"Name" || '' -> '' || coalesce("Binary", "Binary (Registry)", '''')'
+
+# ---------------- offensive tooling in a command line ----------------
+
+- id: tv-mem-offensive-cmdline
+  title: Offensive tooling pattern in a process command line
+  level: high
+  node: mem_cmdline
+  mitre: [T1059]
+  where: >
+    "Args" IS NOT NULL
+    AND regexp_matches(lower("Args"),
+    '(-enc |-encodedcommand|iex ?\(|downloadstring|frombase64string|certutil.{0,20}(urlcache|-decode)|bitsadmin.{0,20}/transfer|-nop .*-w hidden|-w hidden .*-nop| -ep bypass|mimikatz|sekurlsa::)')
+  summary: '"Process" || '' (pid '' || "PID" || ''): '' || "Args"'
