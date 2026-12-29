@@ -79,13 +79,40 @@ def plaso_version():
     return (p.stdout + p.stderr).strip().rsplit(" ", 1)[-1]
 
 
+# Disk-image triage: ForensicArtifacts names whose files the enabled Windows PARSERS actually consume
+# (event logs, registry/Amcache hives, prefetch, scheduled tasks, Recycle Bin, jump lists, Search ESE,
+# browser + Timeline SQLite). $MFT / $UsnJrnl / $LogFile are left out: no Plaso parser here reads them,
+# Sungur's own mft/usn parsers need extracted files (that is the later TSK step). Full mode drops the
+# filter and parses the whole file system. Names verified against the ForensicArtifacts definitions.
+DISK_TRIAGE_ARTIFACTS = (
+    "WindowsEventLogs,WindowsSystemRegistryFiles,WindowsUserRegistryFiles,WindowsPrefetchFiles,"
+    "WindowsScheduledTasks,WindowsStartupFolders,WindowsRecycleBin,WindowsAMCacheHveFile,"
+    "WindowsSearchDatabaseFile,WindowsUserJumpLists,BrowserHistory,WindowsActivitiesCacheDatabase")
+
+
+def build_command(ctx, storage, workers):
+    """The log2timeline command for this case. A disk image is parsed in place (image path as the source,
+    all partitions, triage artifact filter unless full was chosen); everything else parses the fs/ tree."""
+    parsers = LINUX_PARSERS if (ctx.info.get("os") == "linux") else PARSERS
+    cmd = ["log2timeline.py", "--workers", workers, "--status_view", "none", "--unattended",
+           "--parsers", parsers]
+    if getattr(ctx, "format", "") == "disk":
+        cmd += ["--partitions", "all"]
+        if not getattr(ctx, "disk_full", False):
+            cmd += ["--artifact-filters", DISK_TRIAGE_ARTIFACTS]
+        source = str(ctx.zip)
+    else:
+        source = str(ctx.fs)
+    cmd += ["--storage_file", str(storage), source]
+    return cmd
+
+
 def run(ctx):
-    if not any(ctx.fs.iterdir()):
+    if getattr(ctx, "format", "") != "disk" and not any(ctx.fs.iterdir()):
         return "no files for Plaso"
     storage = ctx.parsed / "main.plaso"
     workers = os.environ.get("SUNGUR_WORKERS", "4")
-    cmd = ["log2timeline.py", "--workers", workers, "--status_view", "none", "--unattended",
-           "--parsers", LINUX_PARSERS if (ctx.info.get("os") == "linux") else PARSERS, "--storage_file", str(storage), str(ctx.fs)]
+    cmd = build_command(ctx, storage, workers)
     version = plaso_version()
     ctx.log(f"log2timeline {version}: parsing ({workers} workers)")
     t0 = time.time()

@@ -70,7 +70,9 @@ CASE_COLUMNS = {"investigation": "TEXT", "host_dir": "TEXT", "zip_path": "TEXT",
                 "source_format": "TEXT DEFAULT 'velociraptor'",
                 # several collections in one investigation: which file a case came from, and which host it is
                 "evidence_sha256": "TEXT", "evidence_size": "INTEGER", "uploaded_by": "TEXT",
-                "facts": "TEXT", "host_id": "TEXT", "host_manual": "INTEGER DEFAULT 0"}
+                "facts": "TEXT", "host_id": "TEXT", "host_manual": "INTEGER DEFAULT 0",
+                # disk images only: parse the whole file system (1) instead of the triage artifact set (0)
+                "disk_full": "INTEGER DEFAULT 0"}
 CASE_STATUSES = ("open", "in review", "closed")
 
 
@@ -130,7 +132,8 @@ def host_label(host_dir: str) -> str:
 
 EVTX_MAGIC = b"ElfFile\x00"
 SEVENZIP_MAGIC = b"7z\xbc\xaf\x27\x1c"
-EVIDENCE_SUFFIXES = (".zip", ".evtx", ".7z", ".mans", ".mem", ".raw", ".lime", ".vmem", ".dmp")
+EVIDENCE_SUFFIXES = (".zip", ".evtx", ".7z", ".mans", ".mem", ".raw", ".lime", ".vmem", ".dmp",
+                     ".e01", ".ex01", ".dd", ".img", ".vmdk", ".vhd", ".vhdx", ".qcow2", ".001")
 
 
 def sevenzip_bin() -> str:
@@ -280,11 +283,15 @@ def _inspect(path, password=None):
         with open(path, "rb") as f:
             if f.read(8) == EVTX_MAGIC:
                 return "evtx", False, None
+        from .pipeline.disk_source import is_disk      # before memory: a .raw/.img may be either
+        if is_disk(path):
+            return "disk", False, None
         from .pipeline.memory_source import is_memory
         if is_memory(path):
             return "memory", False, None
         raise ValueError("not a Velociraptor ZIP, a KAPE collection, a Trellix HX triage (.mans), an .evtx file, "
-                         "a memory image (.mem/.raw/.lime/.vmem/.dmp), or a ZIP or .7z of .evtx files")
+                         "a disk image (.e01/raw/.vmdk/.vhdx/.qcow2), a memory image (.mem/.raw/.lime/.vmem/.dmp), "
+                         "or a ZIP or .7z of .evtx files")
     files, encrypted, container = listed
     label = "ZIP" if container == "zip" else ".7z"
     if any(Path(n).name == "collection_context.json" for n, _ in files):
@@ -338,7 +345,7 @@ def evidence_kind(path, password=None) -> str:
     return inspect_evidence(path, password)[0]
 
 
-def cases_for_evidence(iid: str, path: Path, kind: str, layout, **evidence) -> list:
+def cases_for_evidence(iid: str, path: Path, kind: str, layout, disk_full: bool = False, **evidence) -> list:
     """Create and queue the cases for one evidence file; returns the case ids.
     Velociraptor: one case per host in the ZIP. KAPE: one case per wrapper folder holding a drive tree.
     EVTX: one case (the worker adds one per further computer, see evtx_source.py). HX triage: one case.
@@ -353,7 +360,8 @@ def cases_for_evidence(iid: str, path: Path, kind: str, layout, **evidence) -> l
     for host_dir, label in hosts:
         cid = new_case(path.stem, path.name, investigation=iid, host_dir=host_dir, zip_path=str(path),
                        source_format=kind)
-        update_case(cid, **evidence, **({"host": label} if label else {}))
+        extra = {"disk_full": 1} if (kind == "disk" and disk_full) else {}
+        update_case(cid, **evidence, **extra, **({"host": label} if label else {}))
         queue_case(cid)
         out.append(cid)
     return out
@@ -443,7 +451,7 @@ def _evtx_set(files) -> Path:
     return out
 
 
-def add_evidence(files, investigation="", title="", password=None, user=None, force=False):
+def add_evidence(files, investigation="", title="", password=None, user=None, force=False, disk_full=False):
     """Move one file (or several loose .evtx, kept as one set) into an investigation and queue its cases.
     investigation: id of an existing one, or "" for a new one called title. Returns (investigation id, case ids).
     Nothing is moved or created unless the file is readable and new: ValueError, zipfile.BadZipFile or
@@ -470,8 +478,8 @@ def add_evidence(files, investigation="", title="", password=None, user=None, fo
     if encrypted:
         save_password(path, password)
     iid = investigation or new_investigation((title or "").strip()[:200] or path.stem, path.name)
-    return iid, cases_for_evidence(iid, path, kind, layout, evidence_sha256=sha, evidence_size=path.stat().st_size,
-                                   uploaded_by=user)
+    return iid, cases_for_evidence(iid, path, kind, layout, disk_full=disk_full, evidence_sha256=sha,
+                                   evidence_size=path.stat().st_size, uploaded_by=user)
 
 
 def low_disk(size: int):
