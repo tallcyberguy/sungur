@@ -174,8 +174,8 @@ def _finalize(ctx: Ctx):
 
 
 def run_case(cid: str) -> int:
-    from . import (connections, detect, extract, gaps, hives, intake, linux_source, logfile_stage, mft_stage, plaso_stage, registry,
-                   usn_stage, velo_results)
+    from . import (connections, detect, extract, gaps, hives, intake, linux_source, logfile_stage, memory_stage, mft_stage,
+                   plaso_stage, registry, usn_stage, velo_results)
 
     marker = store.case_dir(cid) / "redetect"
     redetect = marker.exists() and (store.case_dir(cid) / "case.duckdb").exists()
@@ -195,6 +195,7 @@ def run_case(cid: str) -> int:
         ("gaps", gaps.run, False),
         ("velociraptor", velo_results.run, False),
         ("linux", linux_source.run, False),
+        ("memory", memory_stage.run, False),  # no-op unless the case is a memory image
     ]
     plan += [
         ("registry", registry.run, False),

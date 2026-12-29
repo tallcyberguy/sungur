@@ -60,6 +60,9 @@ def run(ctx):
     if getattr(ctx, "format", "velociraptor") == "mans":
         from . import mans_source
         return mans_source.intake(ctx)
+    if getattr(ctx, "format", "velociraptor") == "memory":
+        from . import memory_source
+        return memory_source.intake(ctx)
     # ---- hash
     h = hashlib.sha256()
     size = 0
