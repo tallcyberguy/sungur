@@ -130,7 +130,7 @@ def host_label(host_dir: str) -> str:
 
 EVTX_MAGIC = b"ElfFile\x00"
 SEVENZIP_MAGIC = b"7z\xbc\xaf\x27\x1c"
-EVIDENCE_SUFFIXES = (".zip", ".evtx", ".7z", ".mans")
+EVIDENCE_SUFFIXES = (".zip", ".evtx", ".7z", ".mans", ".mem", ".raw", ".lime", ".vmem", ".dmp")
 
 
 def sevenzip_bin() -> str:
@@ -280,8 +280,11 @@ def _inspect(path, password=None):
         with open(path, "rb") as f:
             if f.read(8) == EVTX_MAGIC:
                 return "evtx", False, None
+        from .pipeline.memory_source import is_memory
+        if is_memory(path):
+            return "memory", False, None
         raise ValueError("not a Velociraptor ZIP, a KAPE collection, a Trellix HX triage (.mans), an .evtx file, "
-                         "or a ZIP or .7z of .evtx files")
+                         "a memory image (.mem/.raw/.lime/.vmem/.dmp), or a ZIP or .7z of .evtx files")
     files, encrypted, container = listed
     label = "ZIP" if container == "zip" else ".7z"
     if any(Path(n).name == "collection_context.json" for n, _ in files):

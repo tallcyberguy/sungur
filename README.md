@@ -57,6 +57,13 @@ The XML is streamed from the ZIP, so large event buffers are fine. A triage hold
 the triage script collected them, so Plaso, Hayabusa, Chainsaw and the registry parsers have little to work on. Tested
 on one real package (agent 36.x, 17 generators); other generators load through the same generic path.
 
+Raw memory images (`.mem`, `.raw`, `.lime`, `.vmem`, `.dmp`) are accepted as single-file uploads and analysed with
+Volatility 3. Each module becomes a node under its usual group with a `(memory)` label: processes (pslist / psscan /
+pstree), command lines, network connections (netscan / netstat), injected memory (malfind), services, local account
+hashes and OS info; process and connection times feed the timeline. Volatility and its ISF symbol packs ship in the
+worker image, so analysis runs offline. A memory image carries no host name until it is parsed: set it with **Move**.
+Reports the state at the moment of capture, not a timeline of the whole incident.
+
 ## Windows artifacts read by Sungur's own parsers
 
 Plaso does not read these, or not completely:

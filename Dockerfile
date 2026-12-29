@@ -84,6 +84,21 @@ COPY requirements.txt /tmp/requirements.txt
 # --system-site-packages: the venv sees the PPA's plaso Python package
 RUN python3 -m venv --system-site-packages /opt/venv \
  && /opt/venv/bin/pip install -q --no-cache-dir -r /tmp/requirements.txt
+
+# Volatility 3 symbol packs (Windows, Linux, Mac): the worker runs with no network (compose
+# network_mode: none), so vol cannot download PDBs/ISF at runtime. The packs are rolling releases with
+# no stable checksum, so they are pinned by date (SYMBOLS_DATE busts the cache) rather than SHA-256.
+# vol reads *.zip in its symbols dir directly, so they are dropped in unextracted. Windows is ~GBs and
+# dominates image size. A Linux image whose kernel is not in linux.zip still needs a per-kernel ISF.
+ARG SYMBOLS_DATE=2026-12-29
+RUN set -eux; \
+    SYMDIR="$(/opt/venv/bin/python -c 'import os, volatility3; print(os.path.join(os.path.dirname(volatility3.__file__), "symbols"))')"; \
+    mkdir -p "$SYMDIR"; cd "$SYMDIR"; \
+    for pack in windows linux mac; do \
+      curl -fsSL -o "$pack.zip" "https://downloads.volatilityfoundation.org/volatility3/symbols/$pack.zip"; \
+    done; \
+    echo "$SYMBOLS_DATE" > SYMBOLS_VERSION; chmod -R a+rX "$SYMDIR"; \
+    /opt/venv/bin/vol --help >/dev/null; echo "volatility3 2.7.0 (symbols $SYMBOLS_DATE)" >> /opt/TOOL_VERSIONS
 ENV PATH=/opt/venv/bin:$PATH PYTHONUNBUFFERED=1 SUNGUR_DATA=/data
 COPY app /srv/app
 WORKDIR /srv
