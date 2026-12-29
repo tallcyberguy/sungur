@@ -1,0 +1,107 @@
+# Trellix HX event-buffer rules (stateagentinspector nodes hx_sai_*). Same format as core.yaml: one SQL
+# WHERE over one node table. These are Sigma-style behavioural detections expressed in SQL over the HX
+# agent's own event stream, which a .mans triage carries even when it holds no raw hives/$MFT/.evtx.
+# Columns keep the agent's camelCase (processCmdLine, parentProcess, ...); DuckDB matches case-insensitively.
+# Matching is case-insensitive via lower(). The keyword/LOLRMM/LOLDrivers lists run separately (detect.py).
+
+# ---------------- process execution ----------------
+
+- id: tv-hx-lolbin-spawn
+  title: Shell or LOLBin spawned by a server, Office or script host
+  level: high
+  node: hx_sai_processevent
+  mitre: [T1059, T1203]
+  where: >
+    regexp_matches(lower("process"), '^(cmd|powershell|pwsh|wscript|cscript|mshta|rundll32|regsvr32)\.exe$')
+    AND regexp_matches(lower("parentProcess"),
+    '^(w3wp|httpd|nginx|php-cgi|php|tomcat\d*|java|javaw|winword|excel|powerpnt|outlook|mspub|visio|msaccess)\.exe$')
+  summary: '"parentProcess" || '' -> '' || "process" || '': '' || coalesce("processCmdLine", '''')'
+  time: '"timestamp"'
+
+- id: tv-hx-encoded-powershell
+  title: Encoded or download-style PowerShell command line
+  level: high
+  node: hx_sai_processevent
+  mitre: [T1059.001]
+  # High-confidence only: encoded command, base64 decode, or in-memory download/exec. Bare "-w hidden" /
+  # "-ep bypass" / Invoke-WebRequest are left out because legit management tooling uses them constantly.
+  where: >
+    regexp_matches(lower("processCmdLine"),
+    '(-enc |-encodedcommand|-e [a-z0-9+/]{30}|frombase64string|downloadstring|downloadfile|iex ?\(|invoke-expression|net\.webclient)')
+  summary: '"process" || '': '' || "processCmdLine"'
+  time: '"timestamp"'
+
+- id: tv-hx-lolbin-download
+  title: LOLBin used to download or execute payloads
+  level: high
+  node: hx_sai_processevent
+  mitre: [T1105, T1218]
+  where: >
+    regexp_matches(lower("processCmdLine"),
+    '(certutil.{0,30}(urlcache|-decode|-f |-split)|bitsadmin.{0,30}/transfer|regsvr32.{0,40}(scrobj|/i:http|http)|mshta.{0,12}(http|vbscript:|javascript:)|rundll32.{0,40}(javascript:|http)|msiexec.{0,20}/i .*http)')
+  summary: '"process" || '': '' || "processCmdLine"'
+  time: '"timestamp"'
+
+- id: tv-hx-exec-suspect-path
+  title: Process started from a temporary or user-writable path
+  # medium, not high: \temp\ also matches the AppData\Local\Temp that legit installers/updaters run from,
+  # so this is a hunting lead to triage, not a high-confidence alert.
+  level: medium
+  node: hx_sai_processevent
+  mitre: [T1204]
+  where: >
+    "processPath" IS NOT NULL
+    AND regexp_matches(lower("processPath"), '\\(temp|tmp|users\\public|downloads|\$recycle)\\')
+  summary: '"process" || '' from '' || "processPath"'
+  time: '"timestamp"'
+
+# ---------------- persistence ----------------
+
+- id: tv-hx-run-key-persistence
+  title: Autostart Run / Winlogon registry value written
+  level: medium
+  node: hx_sai_regkeyevent
+  mitre: [T1547.001]
+  where: >
+    regexp_matches(lower("path"),
+    '\\(currentversion\\run(once)?|currentversion\\runservices(once)?|winlogon\\(shell|userinit|notify)|currentversion\\policies\\explorer\\run)')
+  summary: '"path" || '' = '' || coalesce("text", "valueName", '''')'
+  time: '"timestamp"'
+
+# ---------------- defense evasion / loading ----------------
+
+- id: tv-hx-image-load-suspect-path
+  title: DLL loaded from a temporary or user-writable path
+  level: medium
+  node: hx_sai_imageloadevent
+  mitre: [T1574.002]
+  where: >
+    regexp_matches(lower("fullPath"), '\.dll$')
+    AND regexp_matches(lower("fullPath"), '\\(temp|tmp|users\\public|downloads|\$recycle)\\')
+  summary: '"process" || '' loaded '' || "fullPath"'
+  time: '"timestamp"'
+
+# ---------------- command-and-control ----------------
+
+- id: tv-hx-suspicious-user-agent
+  title: Tool-like HTTP user agent
+  level: medium
+  node: hx_sai_urlmonitorevent
+  mitre: [T1071.001]
+  where: >
+    "userAgent" IS NOT NULL
+    AND regexp_matches(lower("userAgent"),
+    '(powershell|python-requests|python-urllib|curl/|wget|winhttp|bitsadmin|certutil|go-http-client|libwww|httpclient|empire|cobaltstrike)')
+  summary: '"process" || '' UA '' || "userAgent" || '' -> '' || coalesce("requestUrl", "hostname", '''')'
+  time: '"timestamp"'
+
+- id: tv-hx-suspicious-dns
+  title: Lookup of a dynamic-DNS, tunneling or paste domain
+  level: medium
+  node: hx_sai_dnslookupevent
+  mitre: [T1568.002, T1071]
+  where: >
+    regexp_matches(lower("hostname"),
+    '(\.duckdns\.org|\.no-ip\.|\.ddns\.net|\.hopto\.org|\.hopto\.me|ngrok\.io|\.ngrok-free\.app|trycloudflare\.com|\.serveo\.net|pastebin\.com|anonfiles|transfer\.sh|\.onion)')
+  summary: '"process" || '' resolved '' || "hostname"'
+  time: '"timestamp"'
