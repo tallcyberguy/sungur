@@ -9,6 +9,11 @@ Plaso has read it. Mirrors the .mans / memory single-file sources: one uploaded 
 `.raw` and `.img` are shared with memory images, so detection is by content (is_disk), not by suffix.
 """
 import hashlib
+import os
+import shutil
+import subprocess
+import time
+from pathlib import Path
 
 # Disk-image containers. `.raw`/`.dd`/`.img` are ambiguous (also raw memory), so they are only treated as
 # a disk when is_disk() finds a partition table or file-system boot sector; the unambiguous container
@@ -100,6 +105,84 @@ def intake(ctx):
     return f"disk image {ctx.zip.name} ({fmt}), {size / 1e9:.2f} GB, {coverage}"
 
 
+IMAGE_EXPORT = os.environ.get("SUNGUR_IMAGE_EXPORT", "image_export.py")
+EXTRACT_TIMEOUT = int(os.environ.get("SUNGUR_IMAGE_EXPORT_TIMEOUT", "3600"))
+# ForensicArtifacts whose raw files Sungur's own NTFS / registry parsers need: image_export pulls them
+# out of the image so mft/usn/logfile/hives/registry run on a disk case too (they no-op until the files
+# are present), exactly as they do for a Velociraptor / KAPE collection. Names verified against the
+# ForensicArtifacts definitions. Independent of Full disk parse (that only widens the log2timeline pass).
+EXTRACT_ARTIFACTS = "NTFSMFTFiles,NTFSLogFile,NTFSUSNJournal,WindowsSystemRegistryFiles,WindowsUserRegistryFiles"
+
+_FS_ANCHORS = ("windows", "winnt", "users", "documents and settings")
+
+
+def _target(rel_parts, ntfs: Path, fs: Path, drive: str = "C"):
+    """Where an image_export output file belongs in Sungur's tree, or None to skip it. `rel_parts` is the
+    file's path components (any image_export prefix included); classification is by file name and a path
+    anchor, so it does not depend on image_export's exact output layout. mft/usn/logfile stages read
+    ntfs/<drive>/..., the hives stage walks fs/ by name."""
+    low = rel_parts[-1].lower()
+    if low == "$mft":
+        return ntfs / drive / "$MFT"
+    if low == "$logfile":
+        return ntfs / drive / "$LogFile"
+    if "$usnjrnl" in low:
+        return ntfs / drive / "$Extend" / "$UsnJrnl:$J" if "$j" in low else None  # the $J stream, not $Max
+    lower = [p.lower() for p in rel_parts]
+    for anchor in _FS_ANCHORS:
+        if anchor in lower:
+            return fs / drive / Path(*rel_parts[lower.index(anchor):])
+    return None
+
+
+def _place(root: Path, ntfs: Path, fs: Path) -> dict:
+    """Copy image_export output under root into Sungur's ntfs/ and fs/ roots. First volume wins on a clash
+    (several NTFS volumes merge under one drive for the own parsers; Plaso keeps them apart)."""
+    stats = {"mft": 0, "logfile": 0, "usn": 0, "hives": 0, "skipped": 0}
+    for folder, _dirs, files in os.walk(root):
+        for f in files:
+            src = Path(folder) / f
+            dest = _target(src.relative_to(root).parts, ntfs, fs)
+            if dest is None:
+                stats["skipped"] += 1
+                continue
+            if dest.exists():
+                continue
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, dest)
+            key = ("mft" if dest.name == "$MFT" else "logfile" if dest.name == "$LogFile"
+                   else "usn" if "$UsnJrnl" in dest.name else "hives")
+            stats[key] += 1
+    return stats
+
+
 def extract(ctx):
-    """Stage 2 for a disk image: nothing to unpack, Plaso parses the image in place."""
-    return "disk image ready for Plaso"
+    """Stage 2 for a disk image: Plaso parses the image in place (plaso_stage), and image_export pulls the
+    raw $MFT, $LogFile, $UsnJrnl:$J and registry hives into ntfs/ and fs/ so Sungur's own parsers run too.
+    Non-fatal: if image_export cannot run, Plaso's own parsing of the image still stands."""
+    out = ctx.ext / "image_export"
+    if out.exists():
+        shutil.rmtree(out)
+    out.mkdir(parents=True, exist_ok=True)
+    cmd = [IMAGE_EXPORT, "--partitions", "all", "--artifact-filters", EXTRACT_ARTIFACTS, "-w", str(out), str(ctx.zip)]
+    t0 = time.time()
+    ctx.log("image_export: extracting $MFT, $LogFile, $UsnJrnl and registry hives for the own parsers")
+    try:
+        with open(ctx.logs / "image_export.log", "w") as lf:
+            p = subprocess.run(cmd, stdout=lf, stderr=subprocess.STDOUT, cwd=ctx.logs, timeout=EXTRACT_TIMEOUT)
+    except (OSError, subprocess.SubprocessError) as e:
+        ctx.add_run("image_export", "", " ".join(cmd), t0, "failed", message=str(e)[:300])
+        ctx.warnings.append(f"image_export did not run ({e}); Plaso still parses the image in place")
+        return "image_export unavailable; Plaso parses the image in place"
+    if p.returncode != 0:
+        ctx.add_run("image_export", "", " ".join(cmd), t0, "failed", message=f"exit code {p.returncode}")
+        ctx.warnings.append(f"image_export exit {p.returncode} (see image_export.log); Plaso still parses the image")
+        return f"image_export exit {p.returncode}; Plaso parses the image in place"
+    stats = _place(out, ctx.ntfs, ctx.fs)
+    shutil.rmtree(out, ignore_errors=True)
+    rows = stats["mft"] + stats["logfile"] + stats["usn"] + stats["hives"]
+    ctx.add_run("image_export", "", " ".join(cmd), t0, "ok", rows=rows,
+                message=f"{stats['hives']} hive(s), {stats['mft']} $MFT, {stats['logfile']} $LogFile, {stats['usn']} $J")
+    ctx.info["extract"] = stats
+    return (f"{stats['hives']} hive(s), {stats['mft']} $MFT, {stats['logfile']} $LogFile, "
+            f"{stats['usn']} $J extracted for the own parsers")
