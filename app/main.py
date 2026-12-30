@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import auth, casefile, chronicle as chron, combined, conclusions, dashboard, evidence, hxapi, hxstore, ioc, iocapi, iocseen, iris, irisapi, mfa, report, rulebook, rulesapi, soarapi, spread, store, ti, tiapi, tihash, usersapi
+from . import auth, casefile, casetasks, chronicle as chron, combined, conclusions, dashboard, evidence, hxapi, hxstore, ioc, iocapi, iocseen, iris, irisapi, mfa, playbooks, report, rulebook, rulesapi, soarapi, spread, store, ti, tiapi, tihash, usersapi
 
 STATIC = Path(__file__).parent / "static"
 app = FastAPI(title="Sungur", docs_url=None, redoc_url=None)
@@ -61,6 +61,10 @@ app.include_router(conclusions.router)
 app.include_router(evidence.router)
 casefile.init()
 app.include_router(casefile.router)
+playbooks.init()
+app.include_router(playbooks.router)
+casetasks.init()
+app.include_router(casetasks.router)
 report.init()
 app.include_router(report.router)
 app.include_router(combined.router)
@@ -389,7 +393,9 @@ class InvPatch(BaseModel):
 def investigations():
     sent = iris.links()
     names = {u["code"]: u["name"] for u in casefile.customers()}
-    return [{**i, **casefile.public(i, names), "iris": sent.get(i["id"])} for i in store.list_investigations()]
+    with store.db() as c:
+        tasks = casetasks.counts(c)
+    return [{**i, **casefile.public(i, names), "iris": sent.get(i["id"]), "tasks": tasks.get(i["id"])} for i in store.list_investigations()]
 
 
 @app.patch("/api/cases/{cid}")
@@ -436,6 +442,7 @@ def delete_investigation(iid: str, request: Request):
 def drop_investigation(iid):
     store.delete_investigation(iid)
     casefile.forget(iid)
+    casetasks.forget(iid)
     iris.forget(iid)
     ioc.forget(iid)
     conclusions.forget(iid)
