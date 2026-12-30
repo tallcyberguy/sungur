@@ -5,7 +5,6 @@ severity changes, unless somebody set a time by hand. Without a severity there i
 
 Roles: viewer reads; analyst works. A closed case refuses changes and a restricted one is hidden: access.py, by the path.
 """
-import datetime as dt
 import json
 import time
 
@@ -13,7 +12,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from . import access, auth, hxstore, playbooks, store
-from .casefile import PHASES, TRT, the_case, trt
+from .casefile import PHASES, epoch, the_case, trt
 from .hxapi import need
 
 router = APIRouter(prefix="/api/investigations")
@@ -184,14 +183,7 @@ def _checked(req, inv, old):
     if who and who != (old["assignee"] if old else "") and not can_work(inv, who):
         raise HTTPException(400, f"{who[:100]} cannot work on this case")
     if "due_trt" in f:
-        at = f.pop("due_trt")
-        try:
-            day = dt.datetime.strptime(at, "%Y-%m-%dT%H:%M").replace(tzinfo=TRT) if at else None
-            if day and not 2000 <= day.year < 2100:  # a year half typed is 0202; such a time cannot be shown either
-                raise ValueError
-            f["due"] = day.timestamp() if day else None
-        except ValueError:
-            raise HTTPException(400, "the due time looks like 2027-01-31T14:30")
+        f["due"] = epoch(f.pop("due_trt"), "the due time")
     return f
 
 

@@ -51,6 +51,17 @@ def trt(epoch):
     return dt.datetime.fromtimestamp(epoch, TRT).strftime("%Y-%m-%d %H:%M") if epoch else None
 
 
+def epoch(text, what):
+    """Turkish time from a form ("2027-01-31T14:30") as epoch seconds; "" is None."""
+    try:
+        day = dt.datetime.strptime(text, "%Y-%m-%dT%H:%M").replace(tzinfo=TRT) if text else None
+        if day and not 2000 <= day.year < 2100:  # a year half typed is 0202; such a time cannot be shown either
+            raise ValueError
+        return day.timestamp() if day else None
+    except ValueError:
+        raise HTTPException(400, f"{what} looks like 2027-01-31T14:30")
+
+
 # ---------------- reading ----------------
 
 def customers():

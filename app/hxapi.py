@@ -5,6 +5,7 @@ admin manages tenants and approves containment and release. Every call that chan
 controller, and every tenant change, is written to the audit log.
 """
 import json
+import logging
 import os
 import re
 import time
@@ -19,6 +20,7 @@ from . import auth, hxclient, hxstore, store
 from .hxclient import HXError
 
 router = APIRouter(prefix="/api/hx")
+log = logging.getLogger("uvicorn.error")
 hxstore.init()
 POOL = ThreadPoolExecutor(max_workers=8)
 AGENT_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
@@ -407,7 +409,7 @@ def host_detail(tid: str, aid: str):
         out["error"] = str(e)
     out["alerts"] = groups_ti(hxstore.list_alert_groups(tenant_id=tid, agent_id=aid, limit=200)["rows"])
     out["jobs"] = hxstore.list_jobs(tid, aid)
-    out["requests"] = [r for r in hxstore.list_contain() if r["tenant_id"] == tid and r["agent_id"] == aid]
+    out["requests"] = [_with_case(r) for r in hxstore.list_contain() if r["tenant_id"] == tid and r["agent_id"] == aid]
     return out
 
 
@@ -602,16 +604,47 @@ class ContainReq(BaseModel):
     agent_id: str
     action: str = "contain"
     reason: str
+    investigation: str = ""   # the case whose response log gets it once it is approved
 
 
 def four_eyes():
     return os.environ.get("SUNGUR_HX_FOUR_EYES", "0") == "1"
 
 
+def _with_case(r):
+    """The case of a request by name, for those who may see it; for others there is none."""
+    inv = store.get_investigation(r.pop("investigation") or "")
+    r["case"] = {"id": inv["id"], "name": inv["name"], "number": inv["number"]} if inv else None
+    return r
+
+
+def _case_fits(inv, tid):
+    """A host of one customer must not get into the case, and the report, of another. Known when the customer has an HX tenant."""
+    from . import casefile
+    own = next((u["tenant_id"] for u in casefile.customers() if u["code"] == inv["customer"]), None)
+    return not own or own == tid
+
+
+@router.get("/containment/cases")
+def containment_cases(tenant_id: str, agent_id: str, request: Request):
+    """Open cases a containment can belong to. likely: the one of the last request for this host, else the only one with its evidence."""
+    need(request, "analyst")
+    check_agent(agent_id)
+    out = [i for i in store.list_investigations() if i["status"] != "closed" and _case_fits(i, tenant_id)]
+    ids = {i["id"] for i in out}
+    with store.db() as c:
+        last = c.execute("SELECT investigation FROM hx_contain WHERE tenant_id=? AND agent_id=? AND investigation IS NOT NULL ORDER BY requested_at DESC LIMIT 1",
+                         (tenant_id, agent_id)).fetchone()
+        seen = {r[0] for r in c.execute("SELECT DISTINCT k.investigation FROM hx_jobs j JOIN cases k ON k.id = j.case_id WHERE j.tenant_id=? AND j.agent_id=?",
+                                        (tenant_id, agent_id))} & ids
+    likely = last[0] if last and last[0] in ids else next(iter(seen)) if len(seen) == 1 else None
+    return {"cases": [{k: i[k] for k in ("id", "name", "number")} for i in out], "likely": likely}
+
+
 @router.get("/containment")
 def containment_list():
     names = hxstore.tenant_names()
-    reqs = hxstore.list_contain()
+    reqs = [_with_case(r) for r in hxstore.list_contain()]
     hosts = hxstore.contained_hosts()
     for r in reqs + hosts:
         r["tenant"] = names.get(r["tenant_id"])
@@ -629,11 +662,31 @@ def containment_request(req: ContainReq, request: Request):
         raise HTTPException(400, "give a reason (ticket, alert or finding)")
     if hxstore.pending_contain(req.tenant_id, req.agent_id):
         raise HTTPException(409, "there is already a pending request for this host")
+    if req.investigation:
+        from . import casefile
+        if not _case_fits(casefile.need_open(req.investigation), t["id"]):
+            raise HTTPException(400, "this case belongs to a customer with another HX tenant")
     host = _hostname(req.tenant_id, req.agent_id)
-    cid = hxstore.new_contain(req.tenant_id, req.agent_id, host, req.action, req.reason.strip()[:1000], user)
+    cid = hxstore.new_contain(req.tenant_id, req.agent_id, host, req.action, req.reason.strip()[:1000], user, req.investigation or None)
     hxstore.audit(user, f"containment.{req.action}.request", t["id"], host, detail={"request": cid,
                                                                                     "reason": req.reason[:500]})
     return {"id": cid}
+
+
+def _log_in_case(r, user, state):
+    """Into the response log of the case. The host is contained by now: nothing here may turn that into an error.
+    None: no case, or one the approver may not know of."""
+    from . import responselog
+    if not r["investigation"]:
+        return None
+    try:
+        done = responselog.from_hx(r, user, state)
+    except Exception:
+        log.exception("containment %s is not in the response log", r["id"])
+        done = False
+    if not done:  # for those who may see the case
+        hxstore.audit(user, "response.add", r["tenant_id"], r["hostname"], "failed", {"from": "Trellix HX", "request": r["id"]}, investigation=r["investigation"])
+    return done if store.get_investigation(r["investigation"]) else None
 
 
 @router.post("/containment/{cid}/approve")
@@ -667,7 +720,8 @@ def containment_approve(cid: str, request: Request):
                                message=f"{', '.join(steps)}; controller state: {state}")
         hxstore.audit(user, f"containment.{r['action']}.approve", t["id"], r["hostname"], "ok",
                       {"request": cid, "requested_by": r["requested_by"], "steps": steps, "state": state})
-        return {"ok": True, "state": state}
+        logged = _log_in_case(r, user, state)
+        return {"ok": True, "state": state, "logged": logged}
     except HXError as e:
         hxstore.update_contain(cid, state="failed", decided_by=user, decided_at=time.time(),
                                message=f"{', '.join(steps)}; error: {e}")

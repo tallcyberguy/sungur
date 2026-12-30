@@ -78,6 +78,8 @@ def init():
         if "auto_case" not in have:  # added with importing controller acquisitions: parse right after download
             c.execute("ALTER TABLE hx_jobs ADD COLUMN auto_case INTEGER DEFAULT 0")
         c.execute("BEGIN IMMEDIATE")  # web and hxsync start at the same time
+        if "investigation" not in {r[1] for r in c.execute("PRAGMA table_info(hx_contain)")}:  # added with the response log
+            c.execute("ALTER TABLE hx_contain ADD COLUMN investigation TEXT")
         c.execute(SWEEP_RUNS)
         if "part" not in {r[1] for r in c.execute("PRAGMA table_info(hx_sweep_runs)")}:  # until then one search per tenant
             old = "sweep_id,tenant_id,host_set,search_id,state,matched,hosts_done,hosts_total,results,message,updated"
@@ -656,12 +658,12 @@ def delete_sweep(sid):
 
 # ---------------- containment requests ----------------
 
-def new_contain(tid, aid, hostname, action, reason, user):
+def new_contain(tid, aid, hostname, action, reason, user, investigation=None):
     cid = new_id()
     with store.db() as c:
         c.execute("INSERT INTO hx_contain(id,tenant_id,agent_id,hostname,action,reason,requested_by,requested_at,state,"
-                  "message) VALUES(?,?,?,?,?,?,?,?,'pending','')", (cid, tid, aid, hostname, action, reason, user,
-                                                                     time.time()))
+                  "message,investigation) VALUES(?,?,?,?,?,?,?,?,'pending','',?)", (cid, tid, aid, hostname, action, reason, user,
+                                                                                    time.time(), investigation))
     return cid
 
 
