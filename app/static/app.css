@@ -633,3 +633,10 @@ table.tl.inv td.wrap { min-width: 300px; }
 .about-b { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 0 18px; margin-top: 6px; }
 .strength { margin: 8px 0; line-height: 1.6; }
 details.card.about summary { font-size: 13px; }
+
+/* Administration > Detection rules */
+.modal.wide { width: min(960px, 94vw); max-width: none; max-height: 88vh; overflow: auto; }
+pre.rulecode { white-space: pre-wrap; word-break: break-word; max-height: 320px; overflow: auto; margin: 4px 0 10px; }
+textarea.rulesql { width: 100%; box-sizing: border-box; font-family: var(--mono); font-size: 12px; color: var(--text);
+  background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; resize: vertical; }
+table.ruletable td:nth-child(2) { width: 42%; min-width: 260px; }

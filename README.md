@@ -255,6 +255,23 @@ drawer starts with **Not reviewed / Benign / Suspicious / Confirmed**, plus tags
   again; a row that no longer exists is shown as lost instead of moving the mark to another row. Analyst findings
   made with the older "Mark as finding" button are turned into Suspicious marks the first time the case is opened.
 
+## Detection rules (Administration > Detection rules)
+
+Every rule in one list: Sungur's SQL rules, Hayabusa/Sigma, Chainsaw and the reference lists, with search, filters and
+each rule's content. Everyone signed in can read; admins can
+
+- switch a rule **off** or back **on** (also showing one that is hidden by default). A rule that is off still runs: its
+  hits are stored as suppressed. Reference lists are switched as a whole.
+- change a rule's **level**.
+- **write or edit Sungur's own SQL rules**, after trying them on a parsed case. Each field is one expression over the
+  evidence node's table; subqueries, file functions and anything outside an allow list are refused
+  (`app/rulebook.py`), because the worker that runs rules can see the data folder. Shipped rules that use a subquery or
+  window function can be switched off but not edited.
+
+Shipped files are never changed: settings and custom rules are kept in `app.db`, every change is in the audit log, and
+an edited rule can be reverted. Changes apply to new analyses; for a finished case use **Re-run connections +
+detections**. Trellix HX IOC rules are managed under Trellix HX > Rules.
+
 ## Timeline search and filters
 
 The Timeline tab filters the way Kibana Discover does:

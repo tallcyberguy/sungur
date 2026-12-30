@@ -18,6 +18,7 @@ from pathlib import Path
 
 import yaml
 
+from .. import rulebook
 from . import qi, ql
 
 APP = Path(__file__).parent.parent
@@ -40,6 +41,7 @@ class Collector:
         self.path = ctx.parsed / "findings_stage.jsonl"
         self.fh = open(self.path, "w")
         self.counts = {}
+        self.settings = rulebook.settings()  # what an admin switched off or re-levelled (Administration > Rules)
 
     def add(self, source, title, level, ts=None, summary="", rule_id="", mitre="", node=None, row_id=None,
             evtx_source=None, evtx_record=None, mft_table=None, mft_entry=None, details=None, author="",
@@ -48,6 +50,9 @@ class Collector:
         override = CONF.get("level_overrides", {}).get(source.split(":")[0], {}).get(title)
         if override:
             level = override
+        tuned = self.settings.get(rulebook.finding_key(source, rule_id, title))
+        if tuned and tuned["level"]:
+            level = tuned["level"]
         if isinstance(mitre, (list, tuple)):
             mitre = ", ".join(str(m) for m in mitre if m)
         if isinstance(details, (dict, list)):
@@ -266,26 +271,29 @@ def own_rules(ctx, col):
     t0 = time.time()
     tabs = tables(ctx)
     n = ran = bad = 0
-    for f in sorted((APP / "rules").glob("*.yaml")):
-        for rule in yaml.safe_load(f.read_text()) or []:
-            node = rule["node"]
-            table = tabs.get(node) or tabs.get(f"{node}_c")
-            if not table:
-                continue
-            ran += 1
-            sql = (f"SELECT row_id, {rule.get('time', 'NULL')} AS ts, {rule.get('summary', 'NULL')} AS s "
-                   f"FROM {qi(table)} WHERE {rule['where']}")
-            try:
-                rows = ctx.con.execute(sql).fetchall()
-            except Exception as e:
-                bad += 1
-                ctx.log(f"rule {rule['id']} failed: {e}", progress=False)
-                continue
-            for row_id, ts, s in rows:
-                n += 1
-                col.add("tv-rule", rule["title"], rule.get("level", "medium"), ts=ts, summary=s or "",
-                        rule_id=rule["id"], mitre=rule.get("mitre", []), node=node, row_id=row_id,
-                        author="Sungur", group=f.stem)
+    for rule, group, custom in rulebook.tv_rules():
+        node = rule["node"]
+        table = tabs.get(node) or tabs.get(f"{node}_c")
+        if not table:
+            continue
+        ran += 1
+        try:
+            if custom:  # typed in the UI: checked again here, this is the process that can see /data
+                rulebook.check_sql(rule)
+                sql = rulebook.compose(rule, table.replace('"', '""'))
+            else:
+                sql = (f"SELECT row_id, {rule.get('time', 'NULL')} AS ts, {rule.get('summary', 'NULL')} AS s "
+                       f"FROM {qi(table)} WHERE {rule['where']}")
+            rows = ctx.con.execute(sql).fetchall()
+        except Exception as e:
+            bad += 1
+            ctx.log(f"rule {rule['id']} failed: {e}", progress=False)
+            continue
+        for row_id, ts, s in rows:
+            n += 1
+            col.add("tv-rule", rule["title"], rule.get("level", "medium"), ts=ts, summary=str(s or ""),
+                    rule_id=rule["id"], mitre=rule.get("mitre", []), node=node, row_id=row_id,
+                    author="Sungur (custom)" if custom else "Sungur", group=group)
     ctx.add_run("own rules", "tv 0.2", f"{ran} rules", t0, "ok" if not bad else "failed", rows=n, warnings=bad)
     return f"rules {n:,}"
 
@@ -644,7 +652,7 @@ def suppressed_sql():
             parts.append(f"regexp_matches(rule_title, {ql(s['title_regex'])})")
         if parts:
             conds.append("(" + " AND ".join(parts) + ")")
-    return " OR ".join(conds) or "FALSE"
+    return rulebook.suppressed_sql(" OR ".join(conds) or "FALSE", rulebook.settings())
 
 
 def run(ctx):
