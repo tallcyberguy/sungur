@@ -411,6 +411,24 @@ HTML to get a PDF.
 - Nothing is looked up for the report. IOCs that are also in another investigation do not say so.
 - Every export is in the audit log.
 
+### Incident report in Word
+The **Report** tab also makes the report that goes to a customer, as a Word file in Turkish, with times in Turkish time.
+
+- **Built from the case, new each time:** hosts, the kill chain (supported conclusions by ATT&CK tactic, with their evidence rows), IOCs, chronology,
+  evidence files with SHA-256, version history. Open and rejected conclusions stay out.
+- **Written by people:** summary, scope, notifications, classification, response times, diamond model, containment, eradication, recovery, root causes and
+  recommendations. **Insert draft from the case** fills in what the case knows and leaves `«gaps»`. Finished tasks become rows; their times are when the task
+  was ticked off, so check them. Lines with `- ` become a list, lines in `| bars |` a table, text between ` ``` ` lines an evidence box.
+- **Pictures** (PNG, JPEG) with a caption are numbered in the order of the report.
+- **Versions:** drafts are 0.1, 0.2 and so on, final ones 1.0, 2.0. Each file is kept as it was made, with its SHA-256. A final version needs every section
+  written, no gaps left and a reviewer on the case. **Preview** keeps nothing.
+- Known IOCs and links are written so that nobody opens them by accident, also inside command lines (`hxxp://`, `1[.]2[.]3[.]4`).
+- **Navigator layer:** the techniques of the supported conclusions, for the MITRE ATT&CK Navigator.
+- **Template:** an admin can upload an own `.docx` with `{{ customer }}`, `{{ kill_chain }}` and so on; the plain one that comes with Sungur (link on the tab)
+  shows all names. A name is looked up, never evaluated. Templates with macros, embedded objects or anything loaded from outside the file are refused.
+  The styles `Sungur Table`, `Sungur Code`, `Sungur Bullet`, `Sungur Caption` and `Sungur Heading` set the look of what Sungur puts in.
+- Word updates the table of contents when it opens the file, or with a right click on it.
+
 ## Investigator Toolbox and CyberChef
 
 **⚒ Toolbox** in the top bar (shortcut `T`) opens a floating panel. Decoding runs entirely in the browser and
@@ -745,6 +763,7 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/`, tick it and click **Imp
 | `app/combined.py`, `app/static/investigation.js` | All hosts of an investigation: overview, timeline and connections, API and pages |
 | `app/conclusions.py`, `app/static/conclusions.js` | Conclusions and questions of an investigation: storage and API; page and row panel |
 | `app/report.py` | Investigation report: collects the data, writes HTML and JSON |
+| `app/wordreport.py`, `app/wordfile.py` | Incident report in Word: sections, versions, pictures; filling and checking a template |
 | `app/evidence.py`, `app/evidence.yaml` | Evidence strength of a conclusion, and what a collection can answer |
 | `app/artifact_notes.yaml` | What each artifact proves and does not prove |
 | `app/spread.py` | Findings by rule over all hosts, and the search in every artifact of a collection |
@@ -761,7 +780,7 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/`, tick it and click **Imp
 
 ## Development
 
-Tests: `python -m unittest tests.test_ti tests.test_tihash tests.test_security tests.test_tls tests.test_users tests.test_mfa tests.test_evidence tests.test_iris tests.test_conclusions tests.test_evidence_weight tests.test_report tests.test_linux tests.test_windows tests.test_usb_logs tests.test_hives tests.test_alert_groups tests.test_rule_approval tests.test_soarapi` (needs `requirements.txt`) and `node --test tests/toolbox.test.js`.
+Tests: `python -m unittest tests.test_ti tests.test_tihash tests.test_security tests.test_tls tests.test_users tests.test_mfa tests.test_evidence tests.test_iris tests.test_conclusions tests.test_evidence_weight tests.test_report tests.test_wordreport tests.test_linux tests.test_windows tests.test_usb_logs tests.test_hives tests.test_alert_groups tests.test_rule_approval tests.test_soarapi` (needs `requirements.txt`) and `node --test tests/toolbox.test.js`.
 CI runs both, plus `ruff check --select F`, on every pull request; the Security workflow adds Trivy and pip-audit.
 The Image scan workflow builds the Docker image and runs Trivy on it weekly and when the Dockerfile or `requirements.txt` changes.
 

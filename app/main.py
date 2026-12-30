@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import auth, casefile, casetasks, chronicle as chron, combined, conclusions, dashboard, evidence, hxapi, hxstore, ioc, iocapi, iocseen, iris, irisapi, mfa, playbooks, report, rulebook, rulesapi, soarapi, spread, store, ti, tiapi, tihash, usersapi
+from . import auth, casefile, casetasks, chronicle as chron, combined, conclusions, dashboard, evidence, hxapi, hxstore, ioc, iocapi, iocseen, iris, irisapi, mfa, playbooks, report, rulebook, rulesapi, soarapi, spread, store, ti, tiapi, tihash, usersapi, wordreport
 
 STATIC = Path(__file__).parent / "static"
 app = FastAPI(title="Sungur", docs_url=None, redoc_url=None)
@@ -67,6 +67,8 @@ casetasks.init()
 app.include_router(casetasks.router)
 report.init()
 app.include_router(report.router)
+wordreport.init()
+app.include_router(wordreport.router)
 app.include_router(combined.router)
 app.include_router(spread.router)
 app.include_router(usersapi.router)
@@ -447,6 +449,7 @@ def drop_investigation(iid):
     ioc.forget(iid)
     conclusions.forget(iid)
     report.forget(iid)
+    wordreport.forget(iid)
     if job := ti.active_job(iid, "ioc"):
         ti.cancel_job(job["id"])
 
