@@ -89,6 +89,8 @@ async function route() {
       await iocPage(parts[1] || "");
     } else if (parts[0] === "users") {
       await usersPage();
+    } else if (parts[0] === "rules") {
+      await rulesPage();
     } else {
       await home();
     }
