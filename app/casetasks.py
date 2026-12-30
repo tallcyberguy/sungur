@@ -54,6 +54,11 @@ def due(t, inv):
 def _late(t, inv, now): return t["status"] not in FINISHED and (due(t, inv) or now) < now
 
 
+def can_work(inv, user):
+    """Whether the user can get a task of this case: opens it, and may change it (a viewer may not)."""
+    return auth.has_role(user, "analyst") and access.allowed(inv, user)
+
+
 def tasks(inv):
     now = time.time()
     with store.db() as c:
@@ -111,7 +116,7 @@ def listing(iid: str):
         books = [{**json.loads(r["doc"]), "version": r["version"], "added_trt": trt(r["added"]), "added_by": r["added_by"]}
                  for r in c.execute("SELECT * FROM case_playbooks WHERE investigation=? ORDER BY added", (iid,))]
     return {"tasks": tasks(inv), "playbooks": books, "available": playbooks.titles(), "people": [p for p in auth.accounts_active()
-            if access.allowed(inv, p)], "statuses": STATUSES, "phases": PHASES}
+            if can_work(inv, p)], "statuses": STATUSES, "phases": PHASES}
 
 
 class Add(BaseModel):
@@ -172,15 +177,19 @@ def _checked(req, inv, old):
         raise HTTPException(400, "unknown phase")
     if "status" in f and f["status"] not in STATUSES:
         raise HTTPException(400, f"status must be one of {', '.join(STATUSES)}")
-    if f.get("status") == "not needed" and not f.get("note", old["note"] if old else ""):
+    now = {"status": "", "note": "", **(old or {}), **f}
+    if {"status", "note"} & set(f) and now["status"] == "not needed" and not now["note"]:
         raise HTTPException(400, "write in the note why the task is not needed")
     who = f.get("assignee")
-    if who and who != (old["assignee"] if old else "") and not (auth.role(who) and access.allowed(inv, who)):
-        raise HTTPException(400, f"{who[:100]} cannot open this case")
+    if who and who != (old["assignee"] if old else "") and not can_work(inv, who):
+        raise HTTPException(400, f"{who[:100]} cannot work on this case")
     if "due_trt" in f:
         at = f.pop("due_trt")
         try:
-            f["due"] = dt.datetime.strptime(at, "%Y-%m-%dT%H:%M").replace(tzinfo=TRT).timestamp() if at else None
+            day = dt.datetime.strptime(at, "%Y-%m-%dT%H:%M").replace(tzinfo=TRT) if at else None
+            if day and not 2000 <= day.year < 2100:  # a year half typed is 0202; such a time cannot be shown either
+                raise ValueError
+            f["due"] = day.timestamp() if day else None
         except ValueError:
             raise HTTPException(400, "the due time looks like 2027-01-31T14:30")
     return f

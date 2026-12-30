@@ -171,6 +171,26 @@ class Tasks(Base):
         self.assertEqual([(a["user"], a["investigation"]) for a in self.log() if a["action"] == "case.task.change"], [("mert", iid), ("ayse", iid)])
         self.no(404, "ayse", "PATCH", url.replace(iid, self.iid), {"note": "x"})  # a task of another case
 
+    def test_a_due_time_that_cannot_be_shown_is_refused(self):
+        iid = self.open(playbook="pb-x")["id"]
+        url = f"/api/investigations/{iid}/tasks/{self.tasks(iid)['tasks'][0]['id']}"
+        for at in ("0001-01-01T00:00", "0202-01-31T14:30", "9999-12-31T23:59"):  # a year half typed, too
+            self.no(400, "ayse", "PATCH", url, {"due_trt": at})
+        self.tasks(iid)
+
+    def test_the_reason_for_not_needed_stays(self):
+        iid = self.open(playbook="pb-x")["id"]
+        url = f"/api/investigations/{iid}/tasks/{self.tasks(iid)['tasks'][0]['id']}"
+        self.ok("ayse", "PATCH", url, {"status": "not needed", "note": "no server"})
+        self.no(400, "ayse", "PATCH", url, {"note": " "})
+        self.ok("ayse", "PATCH", url, {"status": "open", "note": ""})
+
+    def test_only_people_who_can_work_get_a_task(self):
+        iid = self.open(playbook="pb-x")["id"]
+        d = self.tasks(iid)
+        self.assertEqual(d["people"], ["ayse", "mert", "other", "root"])
+        self.no(400, "ayse", "PATCH", f"/api/investigations/{iid}/tasks/{d['tasks'][0]['id']}", {"assignee": "deniz"})  # a viewer
+
     def log(self):
         with store.db() as c:
             return [dict(r) for r in c.execute("SELECT * FROM audit ORDER BY id DESC LIMIT 20")]
@@ -258,5 +278,5 @@ class Tasks(Base):
         self.assertNotIn("quietly", json.dumps(log))
         self.assertNotIn(iid, json.dumps(log))
         self.assertEqual(self.ok("deniz", "GET", "/api/dashboard")["kpis"]["tasks_overdue"], 2)
-        self.assertEqual(self.tasks(iid)["people"], ["ayse", "deniz"])
+        self.assertEqual(self.tasks(iid)["people"], ["ayse"])  # deniz sees the case, but is a viewer
         self.no(400, "ayse", "PATCH", f"/api/investigations/{iid}/tasks/{t}", {"assignee": "mert"})  # they could not open it
