@@ -4,6 +4,7 @@ app.db is a small SQLite file shared by web and worker (rollback journal, no WAL
 because the data folder is a bind mount). Each case keeps its parsed data in its
 own DuckDB file, written only by the worker and swapped in atomically when done.
 """
+import atexit
 import hashlib
 import json
 import logging
@@ -534,11 +535,10 @@ def norm_name(name) -> str:
 
 def read_facts(cid: str):
     """What identifies the host and the evidence, from the finished case database (None if there is none)."""
-    import duckdb
     path = case_dir(cid) / "case.duckdb"
     if not path.exists():
         return None
-    con = duckdb.connect(str(path), read_only=True)
+    con = _connect(path, path.stat().st_mtime)
     try:
         inf = {k: json.loads(v) for k, v in con.execute(
             "SELECT key, value FROM case_info WHERE key IN ('host', 'zip', 'collection', 'source')").fetchall()}
@@ -830,7 +830,15 @@ def _env_number(name, default):
 
 CASE_IDLE = 60 * _env_number("SUNGUR_CASE_IDLE_MINUTES", 5)
 CASES_OPEN = _env_number("SUNGUR_CASES_OPEN", 10)
-REBUILD_WAIT = 5  # seconds a new request waits for requests that still read the replaced file
+REBUILD_WAIT = 5  # seconds a new request waits for requests that still read the replaced file, and again for DuckDB to let go of it
+
+
+def _connect(path, mtime):
+    """Open a case file, read only. DuckDB hands out the database it already has open for a path, also when the file was replaced
+    since. Python reports a cursor as gone a moment before DuckDB has freed it, so that can happen to a new request. The file's
+    version in the settings makes DuckDB refuse then (ConnectionException) instead of giving the old data."""
+    import duckdb
+    return duckdb.connect(str(path), read_only=True, config={"custom_user_agent": f"sungur {mtime!r}"})
 
 
 class _Case:
@@ -851,6 +859,8 @@ class _Case:
 _lock = threading.Condition(threading.Lock())
 _open: dict = {}
 _sweeper = None
+# Python crashes when it exits while the sweeper is freeing a case. That happens under the lock, so exit takes it and keeps it.
+atexit.register(_lock.acquire, timeout=5)
 
 
 def case_db(cid: str):
@@ -865,17 +875,20 @@ def case_db(cid: str):
             except FileNotFoundError:
                 return None
             hit = _open.get(cid)
-            if not hit or hit.mtime == mtime or hit.mine():  # a request keeps the version it started with
+            if hit and (hit.mtime == mtime or hit.mine()):  # a request keeps the version it started with
                 break
-            # Rebuilt. DuckDB gives the old data as long as anyone holds it, so the readers have to finish first.
-            if not hit.cursors or time.monotonic() > give_up:
-                hit.con.close()
-                del _open[cid]
-                hit = None
-                break
+            # Rebuilt, or not open. The readers of the old version have to finish first.
+            if not hit or not hit.cursors or time.monotonic() > give_up:
+                try:
+                    if hit:
+                        hit.con.close()
+                        del _open[cid]
+                    hit = _open[cid] = _Case(mtime, _connect(path, mtime))
+                    break
+                except (duckdb.ConnectionException, duckdb.ResourceInUseException):  # still being freed, or a query is running
+                    if time.monotonic() > give_up + REBUILD_WAIT:
+                        raise  # an error is better than old data that looks new
             _lock.wait(0.05)
-        if not hit:
-            hit = _open[cid] = _Case(mtime, duckdb.connect(str(path), read_only=True))
         cur = hit.cursor()
         _close_unused()
         _start_sweeper()
@@ -916,7 +929,11 @@ def _sweep():
 
 
 def close_case_db(cid: str):
+    import duckdb
     with _lock:
         hit = _open.pop(cid, None)
         if hit:
-            hit.con.close()
+            try:
+                hit.con.close()
+            except duckdb.ResourceInUseException:
+                pass  # a query is running: DuckDB frees the case when it ends
