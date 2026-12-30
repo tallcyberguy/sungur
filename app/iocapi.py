@@ -50,13 +50,13 @@ def everywhere():
     having = everyone(lists)
     return {**actions("iocs"),
             "iocs": [e for inv, _, entries, _ in lists for e in shown({"id": inv["id"], "name": inv["name"], "iocs": entries}, having)],
-            "searching": sum(n for *_, n in lists), "failed": failed, "types": ioc.TYPES, "tlps": ioc.TLPS}
+            "searching": sum(n for *_, n in lists), "failed": failed, "restricted": [inv["id"] for inv, *_ in lists if inv["restricted"]], "types": ioc.TYPES, "tlps": ioc.TLPS}
 
 
 @router.get("/{iid}")
 def listing(iid: str):
     inv = built(iid)
-    return {**actions(iid), "name": inv["name"], "iocs": shown(inv, everyone(iocseen.lists()[0])), "searching": inv["searching"], "types": ioc.TYPES, "tlps": ioc.TLPS, "iris": iris.links().get(iid)}
+    return {**actions(iid), "name": inv["name"], "iocs": shown(inv, everyone(iocseen.lists()[0])), "searching": inv["searching"], "restricted": [iid] if store.get_investigation(iid)["restricted"] else [], "types": ioc.TYPES, "tlps": ioc.TLPS, "iris": iris.links().get(iid)}
 
 
 @router.get("/row/{cid}/{node}/{row_id}")
@@ -121,7 +121,7 @@ def lookup(req: LookupReq, request: Request):
     out = {"job": None, "queued": len(todo[:cap]), "over_cap": max(0, len(todo) - cap), "recent": len(kinds) - len(todo)}
     if todo:
         out["job"] = ti.new_job(scope, "ioc", todo[:cap], user)
-        hxstore.audit(user, "ti.enrich", None, inv["name"], detail={**out, "kind": "ioc"})
+        hxstore.audit(user, "ti.enrich", None, inv["name"], detail={**out, "kind": "ioc"}, investigation=req.investigation or None)
     return out
 
 

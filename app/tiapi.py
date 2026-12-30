@@ -5,7 +5,7 @@ indicator to a third party); admin changes keys and limits."""
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
-from . import hxstore, ti
+from . import hxstore, store, ti
 from .hxapi import need, user_of
 from . import auth
 
@@ -95,7 +95,7 @@ def seen(v: str, request: Request):
 def cancel(jid: str, request: Request):
     user = need(request, "analyst")
     j = ti.get_job(jid)
-    if not j:
+    if not j or not store.visible(j["case_id"]):
         raise HTTPException(404, "job not found")
     ti.cancel_job(jid)
     hxstore.audit(user, "ti.enrich.cancel", None, j["case_id"], detail={"job": jid})

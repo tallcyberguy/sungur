@@ -32,7 +32,7 @@ import time
 from fastapi import Request
 from fastapi.responses import JSONResponse, RedirectResponse
 
-from . import mfa, store, users
+from . import access, mfa, store, users
 
 COOKIE = "sungur_session"
 MFA_COOKIE, MFA_TTL, MFA_TRIES = "sungur_mfa", 300, 5
@@ -235,9 +235,10 @@ OWN_ACCOUNT = {"/api/login", "/api/login/mfa", "/api/logout", "/api/account/pass
 
 
 async def middleware(request: Request, call_next):
-    path = request.url.path
+    path = request.scope["path"]  # as the router sees it
     if path.startswith("/api/v1/"):  # API tokens, checked on every route there (soarapi.py); no session counts
         request.state.user = None
+        access.enter("")
         return await call_next(request)
     user = read_token(request.cookies.get(COOKIE, ""))
     request.state.user = user
@@ -255,7 +256,13 @@ async def middleware(request: Request, call_next):
     if user and request.method not in ("GET", "HEAD") and path.startswith("/api/") \
             and path not in OWN_ACCOUNT and not has_role(user, "analyst"):
         return JSONResponse({"detail": "read-only account (viewer role)"}, status_code=403)
+    access.enter(user)
     if user or path in PUBLIC:
+        if path.startswith("/api/"):  # a restricted case of others, a closed case
+            with store.db() as c:
+                refused = access.guard(c, request.method, path)
+            if refused:
+                return JSONResponse({"detail": refused[1]}, status_code=refused[0])
         return await call_next(request)
     if path.startswith("/api/"):
         return JSONResponse({"detail": "login required"}, status_code=401)

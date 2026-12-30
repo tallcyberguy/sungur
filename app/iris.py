@@ -724,7 +724,7 @@ def run_job(job):
     for r in results:
         counts[r["state"]] = counts.get(r["state"], 0) + 1
     hxstore.audit(job["created_by"], "iris.send.done", None, (store.get_investigation(iid) or {}).get("name") or iid, state,
-                  {"iris_case": (link(iid) or {}).get("iris_case"), "items": counts, "message": message[:300]})
+                  {"iris_case": (link(iid) or {}).get("iris_case"), "items": counts, "message": message[:300]}, investigation=iid)
 
 
 def work_once():

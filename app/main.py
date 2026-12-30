@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import auth, chronicle as chron, combined, conclusions, dashboard, evidence, hxapi, hxstore, ioc, iocapi, iocseen, iris, irisapi, mfa, report, rulebook, rulesapi, soarapi, spread, store, ti, tiapi, tihash, usersapi
+from . import auth, casefile, chronicle as chron, combined, conclusions, dashboard, evidence, hxapi, hxstore, ioc, iocapi, iocseen, iris, irisapi, mfa, report, rulebook, rulesapi, soarapi, spread, store, ti, tiapi, tihash, usersapi
 
 STATIC = Path(__file__).parent / "static"
 app = FastAPI(title="Sungur", docs_url=None, redoc_url=None)
@@ -59,6 +59,8 @@ app.include_router(iocapi.router)
 conclusions.init()
 app.include_router(conclusions.router)
 app.include_router(evidence.router)
+casefile.init()
+app.include_router(casefile.router)
 report.init()
 app.include_router(report.router)
 app.include_router(combined.router)
@@ -235,6 +237,7 @@ def case(cid: str):
     c["ready"] = (store.case_dir(cid) / "case.duckdb").exists()
     inv = store.get_investigation(c.get("investigation") or "") if c.get("investigation") else None
     c["investigation_name"] = inv["name"] if inv else None
+    c["closed"] = bool(inv) and inv["status"] == "closed"  # nothing in it can be changed
     c["collections"] = store.same_host(c)
     c["statuses"] = store.CASE_STATUSES
     return c
@@ -294,8 +297,8 @@ def add_evidence(req: AddReq, request: Request):
         files.append(p if p.is_file() and p.suffix.lower() in store.EVIDENCE_SUFFIXES else None)
     if not files or None in files:
         raise HTTPException(404, "file not found: upload it again" if req.staged else "file not in inbox")
-    if req.investigation and not store.get_investigation(req.investigation):
-        raise HTTPException(404, "investigation not found")
+    if req.investigation:
+        casefile.need_open(req.investigation)
     names, size = [f.name for f in files], sum(f.stat().st_size for f in files)
     warning = store.low_disk(size)
     try:
@@ -311,7 +314,7 @@ def add_evidence(req: AddReq, request: Request):
         store.drop_stage(s)
     inv = store.get_investigation(iid)
     hxstore.audit(request.state.user, "evidence.add", None, inv["name"],
-                  detail={"investigation": iid, "files": names[:50], "bytes": size, "cases": cids})
+                  detail={"investigation": iid, "files": names[:50], "bytes": size, "cases": cids}, investigation=iid)
     return {"investigation": iid, "name": inv["name"], "cases": cids, "warning": warning}
 
 
@@ -329,13 +332,15 @@ def rerun(cid: str, scope: str = "full"):
 
 
 @app.delete("/api/cases/{cid}")
-def delete(cid: str):
+def delete(cid: str, request: Request):
     c = need_case(cid)
     if c["status"] == "running":
         raise HTTPException(409, "case is running")
     store.delete_case(cid)
-    if c.get("investigation") and store.investigation_case_count(c["investigation"]) == 0:
-        store.delete_investigation(c["investigation"])
+    hxstore.audit(request.state.user, "evidence.delete", None, c["host"] or c["name"], detail={"case": cid, "file": c["zip_name"], "sha256": c["evidence_sha256"]})
+    inv = store.get_investigation(c["investigation"])
+    if inv and store.is_bare(inv):
+        drop_investigation(inv["id"])
     return {"ok": True}
 
 
@@ -350,6 +355,8 @@ def move(cid: str, req: MoveReq, request: Request):
     c = need_case(cid)
     if bool(req.investigation) == bool(req.host):
         raise HTTPException(400, "give either investigation or host")
+    if req.investigation and req.investigation != "new":
+        casefile.need_open(req.investigation)
     try:
         if req.host:
             store.set_host(cid, req.host)
@@ -381,7 +388,8 @@ class InvPatch(BaseModel):
 @app.get("/api/investigations")
 def investigations():
     sent = iris.links()
-    return [{**i, "iris": sent.get(i["id"])} for i in store.list_investigations()]
+    names = {u["code"]: u["name"] for u in casefile.customers()}
+    return [{**i, **casefile.public(i, names), "iris": sent.get(i["id"])} for i in store.list_investigations()]
 
 
 @app.patch("/api/cases/{cid}")
@@ -396,19 +404,23 @@ def patch_case(cid: str, req: CasePatch):
 
 
 @app.patch("/api/investigations/{iid}")
-def patch_investigation(iid: str, req: InvPatch):
-    if not store.get_investigation(iid):
-        raise HTTPException(404, "investigation not found")
+def patch_investigation(iid: str, req: InvPatch, request: Request):
+    inv = casefile.the_case(iid)
     f = {k: v for k, v in req.model_dump().items() if v is not None}
+    if f.get("status") == "closed":
+        raise HTTPException(400, "close the case on its Overview tab: it needs an outcome")
     if "status" in f and f["status"] not in store.CASE_STATUSES:
         raise HTTPException(400, f"status must be one of {store.CASE_STATUSES}")
+    f = {k: v[:20000] for k, v in f.items() if v[:20000] != inv[k]}
     if f:
-        store.update_investigation(iid, **{k: v[:20000] for k, v in f.items()})
+        store.update_investigation(iid, **f)
+        hxstore.audit(request.state.user, "case.change", None, f.get("name", inv["name"]), detail={"to": {k: v[:300] for k, v in f.items()}})
     return {"ok": True}
 
 
 @app.delete("/api/investigations/{iid}")
-def delete_investigation(iid: str):
+def delete_investigation(iid: str, request: Request):
+    user = hxapi.need(request, "admin")
     inv = next((i for i in store.list_investigations() if i["id"] == iid), None)
     if not inv:
         raise HTTPException(404, "investigation not found")
@@ -416,14 +428,20 @@ def delete_investigation(iid: str):
         raise HTTPException(409, "a host in this investigation is running")
     for c in inv["cases"]:
         store.delete_case(c["id"])
+    drop_investigation(iid)
+    hxstore.audit(user, "case.delete", None, inv["name"], detail={"number": inv["number"], "files": sorted({c["zip_name"] for c in inv["cases"]})[:50]})
+    return {"ok": True}
+
+
+def drop_investigation(iid):
     store.delete_investigation(iid)
+    casefile.forget(iid)
     iris.forget(iid)
     ioc.forget(iid)
     conclusions.forget(iid)
     report.forget(iid)
     if job := ti.active_job(iid, "ioc"):
         ti.cancel_job(job["id"])
-    return {"ok": True}
 
 
 # ---------------- case data ----------------

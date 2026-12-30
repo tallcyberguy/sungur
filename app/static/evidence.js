@@ -173,8 +173,8 @@ function evidencePanel(onAdded) {
   return {
     el,
     update(invs, inboxFiles) {
-      const cur = sel.value, key = invs.map((i) => i.id + i.name).join();
-      if (sel._key !== key) sel.replaceChildren(h("option", { value: "" }, "New investigation"), ...invs.map((i) => h("option", { value: i.id }, i.name)));
+      const cur = sel.value, key = invs.map((i) => i.id + i.name + i.number).join();
+      if (sel._key !== key) sel.replaceChildren(h("option", { value: "" }, "New investigation"), ...invs.map((i) => h("option", { value: i.id }, caseTitle(i))));
       sel._key = key;  // unchanged: leave it alone, a rebuild would close an open list
       sel.value = invs.some((i) => i.id === cur) ? cur : "";
       title.hidden = !!sel.value;
@@ -208,7 +208,7 @@ function moveDialog(c, inv, invs, done) {
     mine.cases.length > 1 ? opt("host:new", "A host of its own") : null].filter(Boolean);
   const sel = h("select", { style: "width:100%", onchange: () => { name.hidden = sel.value !== "inv:new"; } },
     here.length ? h("optgroup", { label: "In this investigation" }, here) : null,
-    h("optgroup", { label: "Another investigation" }, invs.filter((i) => i.id !== inv.id).map((i) => opt(`inv:${i.id}`, i.name)), opt("inv:new", "New investigation")));
+    h("optgroup", { label: "Another investigation" }, invs.filter((i) => i.id !== inv.id).map((i) => opt(`inv:${i.id}`, caseTitle(i))), opt("inv:new", "New investigation")));
   const name = h("input", { type: "text", placeholder: "Name of the new investigation", maxlength: 200, style: "width:100%;margin-top:8px", hidden: true });
   name.hidden = sel.value !== "inv:new";
   const msg = h("div", { class: "muted small", style: "margin-top:8px" }, "Evidence, marks and notes stay with the collection. You can move it back at any time.");

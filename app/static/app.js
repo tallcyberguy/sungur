@@ -91,6 +91,8 @@ async function route() {
       await usersPage();
     } else if (parts[0] === "rules") {
       await rulesPage();
+    } else if (parts[0] === "customers") {
+      await customersPage();
     } else {
       await home();
     }
@@ -122,45 +124,53 @@ async function home() {
     const [all, files] = await Promise.all([api("/api/investigations"), api("/api/inbox")]);
     if (view.name !== "home") return;
     invs = all;
-    panel.update(invs, files);
-    list.replaceChildren(invs.length ? h("div", {}, invs.map(invCard)) : h("div", { class: "muted" }, "No cases yet."));
+    panel.update(invs.filter((i) => i.status !== "closed"), files);
+    drawList();
     const busy = invs.some((i) => i.cases.some((c) => ["queued", "running"].includes(c.status)));
     setPoll(busy ? refresh : null, 3000);
   }
+  const bar = caseFilterBar(() => drawList());
+  function drawList() {
+    const shown = bar.apply(invs);
+    list.replaceChildren(shown.length ? h("div", {}, shown.map(invCard)) : h("div", { class: "muted" }, invs.length ? "No case matches the filters." : "No cases yet."));
+  }
   function invCard(inv) {
-    const notes = h("textarea", { class: "notes", rows: 2, placeholder: "Investigation notes (scope, ticket, contacts)…", hidden: !inv.notes,
+    const edit = can("analyst") && inv.status !== "closed";
+    const notes = h("textarea", { class: "notes", rows: 2, placeholder: "Investigation notes (scope, ticket, contacts)…", hidden: !inv.notes, readonly: !edit,
       onchange: (e) => api(`/api/investigations/${inv.id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ notes: e.target.value }) }) });
     notes.value = inv.notes || "";
-    const statusSel = h("select", { onchange: (e) => api(`/api/investigations/${inv.id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ status: e.target.value }) }) },
-      ["open", "in review", "closed"].map((s) => h("option", { value: s, selected: s === (inv.status || "open") }, s)));
+    const statusSel = !edit ? pill(inv.status || "open", CASE_STATUS_CLS[inv.status] || "muted") : h("select", { title: "Closing needs an outcome: open the case, then Close case", onchange: (e) => api(`/api/investigations/${inv.id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ status: e.target.value }) }) },
+      ["open", "in review"].map((s) => h("option", { value: s, selected: s === (inv.status || "open") }, s)));
     const done = inv.cases.filter((c) => c.status === "done").length, groups = hostGroups(inv);
     const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
     const exp = (fmt_) => `/api/investigations/${inv.id}/export/findings?format=${fmt_}&levels=critical,high,medium,low`;
     return h("div", { class: `inv ${inv.status === "closed" ? "closed" : ""}` },
       h("div", { class: "invhead" },
         h("a", { class: "invname", href: invUrl(inv.id), title: "All hosts together: timeline, connections, IOCs" }, h("b", {}, inv.name)),
+        inv.number ? h("span", { class: "mono small" }, inv.number) : null, sevPill(inv.severity), lockPill(inv),
+        inv.customer_name || inv.owner ? h("span", { class: "muted small" }, [inv.customer_name, inv.owner && `owner ${inv.owner}`, inv.phase].filter(Boolean).join(" · ")) : null,
         h("span", { class: "muted" }, `${plural(groups.length, "host")}${inv.cases.length > groups.length ? ` · ${plural(inv.cases.length, "collection")}` : ""} · ${done} done · ${when(inv.created)}`),
         h("div", { class: "spacer" }),
-        can("analyst") ? h("button", { class: "ghost", title: "Add files to this investigation", onclick: () => panel.target(inv.id) }, "Add evidence") : null,
+        edit ? h("button", { class: "ghost", title: "Add files to this investigation", onclick: () => panel.target(inv.id) }, "Add evidence") : null,
         done ? h("a", { class: "btn ghost", href: invUrl(inv.id, "timeline"), title: "One timeline of all hosts and collections" }, "Timeline") : null,
         done ? h("a", { class: "btn ghost", href: invUrl(inv.id, "connections"), title: "Who went from which computer to which" }, "Connections") : null,
         inv.iris ? h("a", { class: "pill info", href: inv.iris.url, target: "_blank", rel: "noopener noreferrer", title: `${inv.iris.name} · ${inv.iris.customer}` }, `IRIS #${inv.iris.id} ↗`) : null,
         h("a", { class: "btn ghost", href: `#/iocs/${inv.id}`, title: "IOCs found in marked items or added by hand" }, "IOCs"),
-        irisOn && can("analyst") ? h("a", { class: "btn ghost", href: `#/iris/${inv.id}`, title: "Preview, then send hosts, marked items, IOCs, evidence entries and notes to a DFIR-IRIS case" }, inv.iris ? "Update IRIS" : "Send to IRIS") : null,
+        irisOn && edit && !inv.restricted ? h("a", { class: "btn ghost", href: `#/iris/${inv.id}`, title: "Preview, then send hosts, marked items, IOCs, evidence entries and notes to a DFIR-IRIS case" }, inv.iris ? "Update IRIS" : "Send to IRIS") : null,
         statusSel,
         h("button", { class: "ghost", title: "Notes", onclick: () => { notes.hidden = !notes.hidden; if (!notes.hidden) notes.focus(); } }, "Notes"),
-        h("button", { class: "ghost", title: "Rename", onclick: async () => {
+        edit ? h("button", { class: "ghost", title: "Rename", onclick: async () => {
           const n = prompt("Investigation name", inv.name); if (!n) return;
           await api(`/api/investigations/${inv.id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: n }) }); refresh();
-        } }, "Rename"),
+        } }, "Rename") : null,
         done ? h("a", { class: "btn ghost", href: exp("csv"), title: "Findings of all hosts (critical to low, not suppressed)" }, "Export CSV") : null,
         done ? h("a", { class: "btn ghost", href: exp("json") }, "JSON") : null,
-        h("button", { class: "ghost danger", onclick: async () => {
+        can("admin") ? h("button", { class: "ghost danger", onclick: async () => {
           if (!confirm(`Delete investigation ${inv.name} with ${plural(groups.length, "host")}, the evidence files and all parsed data?`)) return;
           await api(`/api/investigations/${inv.id}`, { method: "DELETE" }); refresh();
-        } }, "Delete")),
+        } }, "Delete") : null),
       notes,
-      h("table", { class: "t" },
+      !inv.cases.length ? h("div", { class: "muted small" }, "No evidence yet.") : h("table", { class: "t" },
         h("tr", {}, ["Host", "Evidence", "Processing", "Findings", "Case status", "Notes", ""].map((x) => h("th", {}, x))),
         groups.map((g) => g.cases.map((c, n) => {
           const lv = (c.summary || {}).levels || {}, at = collectedAt((c.facts || {}).collected);
@@ -178,16 +188,17 @@ async function home() {
             h("td", {}, h("span", { class: `pill ${c.case_status === "closed" ? "ok" : c.case_status === "in review" ? "info" : "muted"}` }, c.case_status || "open")),
             h("td", { class: "muted small ellip", style: "max-width:160px" }, c.notes || ""),
             h("td", { class: "num", style: "white-space:nowrap" },
-              can("analyst") ? h("button", { class: "ghost", title: "Move to another host or investigation", onclick: (e) => { e.stopPropagation(); moveDialog(c, inv, invs, refresh); } }, "Move") : null,
-              h("button", { class: "ghost danger", title: "Delete this collection", onclick: async (e) => {
+              edit ? h("button", { class: "ghost", title: "Move to another host or investigation", onclick: (e) => { e.stopPropagation(); moveDialog(c, inv, invs.filter((i) => i.status !== "closed"), refresh); } }, "Move") : null,
+              edit ? h("button", { class: "ghost danger", title: "Delete this collection", onclick: async (e) => {
                 e.stopPropagation();
                 if (!confirm(`Delete ${c.zip_name} of ${c.host || c.name} and its parsed data?`)) return;
                 await api(`/api/cases/${c.id}`, { method: "DELETE" }); refresh();
-              } }, "Delete")));
+              } }, "Delete") : null));
         }))));
   }
   main(h("div", { class: "page" }, panel.el,
-    h("div", { class: "card" }, h("h3", {}, "Investigations"), list)));
+    h("div", { class: "card" }, h("div", { class: "frow", style: "margin-bottom:10px" }, h("h3", { style: "margin:0" }, "Investigations"), h("div", { class: "spacer" }),
+      can("analyst") ? h("button", { class: "primary", title: "A case with a number, before there is any evidence", onclick: () => newCaseDialog().catch((e) => alert(e.message)) }, "Open a case") : null), bar.el, list)));
   await refresh();
 }
 
@@ -201,7 +212,7 @@ async function caseView(cid, tab, node) {
     c.investigation_name ? h("span", {}, "›") : null, h("b", {}, c.host || c.name),
     c.collections.length > 1 ? h("select", { title: "Collections of this host", style: "max-width:190px", onchange: (e) => (location.hash = `#/case/${e.target.value}/${tab}`) },
       c.collections.map((x) => h("option", { value: x.id, selected: x.id === cid }, `${SOURCE_LABEL[x.source_format] || x.source_format} · ${collectedAt(x.collected) || x.zip_name}`))) : null,
-    c.status === "done" ? null : pill(c.status, STATUS_PILL[c.status] || "muted"));
+    c.status === "done" ? null : pill(c.status, STATUS_PILL[c.status] || "muted"), shutPill(c.closed));
   if (!c.ready) {
     tabs(cid, "", false);
     view = { name: "progress", cid };

@@ -12,7 +12,7 @@ import re
 import secrets
 import time
 
-from . import ioc, store, twins
+from . import access, ioc, store, twins
 
 log = logging.getLogger("sungur.iocseen")
 PAUSE, RETRY = 3, 600      # seconds between looks for work; before a failed collection is tried again
@@ -43,18 +43,23 @@ def lists(save=True):
     with store.db() as c:
         saved = {r["investigation"]: tuple(r) for r in c.execute("SELECT investigation, count(*), max(id), max(updated) FROM iocs GROUP BY investigation")}
         searched = {r["case_id"]: tuple(r) for r in c.execute("SELECT case_id, count(*), max(at) FROM ioc_searched GROUP BY case_id")}
+        no = access.hidden(c)
     out, failed, keep = [], [], {}
-    for inv in store.list_investigations():
+    with access.system():  # the memory below is for all users: what this one may see is chosen at the end
+        everything = store.list_investigations()
+    for inv in everything:
         state, hit = _state(inv, saved.get(inv["id"]), searched), _lists.get(inv["id"])
         if not hit or hit[0] != state:
             try:
                 built = iris.build(inv["id"], inv, save)[0]
             except duckdb.Error:  # one unreadable case must not hide the others
-                failed.append(inv["name"])
+                if inv["id"] not in no:
+                    failed.append(inv["name"])
                 continue
             hit = (state, built["iocs"], built["searching"])
         keep[inv["id"]] = hit
-        out.append((inv, *hit))
+        if inv["id"] not in no:
+            out.append((inv, *hit))
     _lists = keep
     return out, failed
 

@@ -11,7 +11,8 @@ async function invPage(iid, tab, arg) {
   setPoll(null);
   view = { name: `inv-${tab}`, cid: "" };
   const inv = await api(`/api/investigations/${iid}`);
-  crumbs(h("span", {}, "›"), h("a", { href: "#/", class: "muted" }, "Cases"), h("span", {}, "›"), h("b", {}, inv.name));
+  crumbs(h("span", {}, "›"), h("a", { href: "#/", class: "muted" }, "Cases"), h("span", {}, "›"), h("b", {}, inv.name),
+    inv.record.number ? h("span", { class: "mono small muted", style: "white-space:nowrap" }, inv.record.number) : null, lockPill(inv.record), shutPill(inv.status === "closed"));
   const t = $("#tabs");
   t.hidden = false;
   t.replaceChildren(...[["overview", "Overview"], ["findings", "Findings"], ["timeline", "Timeline"], ["search", "Search"], ["connections", "Connections"], ["conclusions", "Conclusions"], ["iocs", "IOCs"], ["report", "Report"]]
@@ -30,7 +31,7 @@ const invBusy = (inv) => inv.comparing || inv.hosts.some((x) => x.cases.some((c)
 const collName = (c) => `${SOURCE_LABEL[c.source_format] || c.source_format} · ${collectedAt(c.collected) || c.zip_name}`;
 
 function invOverview(inv) {
-  const box = h("div"), notes = h("textarea", { class: "notes", rows: 2, placeholder: "Investigation notes (scope, ticket, contacts)…",
+  const box = h("div"), notes = h("textarea", { class: "notes", rows: 2, placeholder: "Investigation notes (scope, ticket, contacts)…", readonly: inv.status === "closed" || !can("analyst"),
     onchange: (e) => jsend(`/api/investigations/${inv.id}`, { notes: e.target.value }, "PATCH") });
   notes.value = inv.notes || "";
   function draw() {
@@ -58,7 +59,7 @@ function invOverview(inv) {
             h("td", { class: "muted small ellip", style: "max-width:200px" }, c.notes || ""));
         })))));
   }
-  main(h("div", { class: "page" }, box, h("div", { class: "card", style: "margin-top:12px" }, h("h3", {}, "Notes"), notes)));
+  main(h("div", { class: "page" }, caseCardOf(inv), box, h("div", { class: "card", style: "margin-top:12px" }, h("h3", {}, "Notes"), notes)));
   draw();
   if (invBusy(inv)) setPoll(async () => {
     const n = await api(`/api/investigations/${inv.id}`);

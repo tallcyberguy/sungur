@@ -123,7 +123,7 @@ class Pages(Base):
     def test_deleted_with_the_investigation(self):
         self.make(row=ROW(case=self.a, node="n", row=0))
         con.ask(self.iid, con.QuestionReq(text="q"), req())
-        main.delete_investigation(self.iid)
+        main.delete_investigation(self.iid, req("root"))
         with store.db() as c:
             for t in ("conclusions", "conclusion_rows", "case_questions"):
                 self.assertEqual(c.execute(f"SELECT count(*) FROM {t}").fetchone()[0], 0, t)
