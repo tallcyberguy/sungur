@@ -166,7 +166,7 @@ class Closing(Base):
         self.assertIn("severity", self.no(400, "ayse", "POST", f"{url}/close", {"outcome": "resolved"}))
         self.ok("ayse", "PATCH", f"{url}/record", {"severity": "P2"})
         self.assertIn("approval", self.no(400, "ayse", "POST", f"{url}/close", {"outcome": "resolved"}))
-        r = self.ok("ayse", "POST", f"{url}/close", {"outcome": "resolved", "approver": "Test Manager"})
+        r = self.ok("ayse", "POST", f"{url}/close", {"outcome": "resolved", "approver": "Test Manager", "note": "agreed"})
         self.assertEqual((r["status"], r["outcome"], r["approver"], r["closed_by"]), ("closed", "resolved", "Test Manager", "ayse"))
 
     def test_closed_case_refuses_changes(self):

@@ -314,27 +314,6 @@ def change(iid: str, req: Record, request: Request):
     return record(iid)
 
 
-class Closing(BaseModel):
-    outcome: str
-    approver: str = ""
-
-
-@router.post("/investigations/{iid}/close")
-def close(iid: str, req: Closing, request: Request):
-    user, inv, approver = need(request, "analyst"), need_open(iid), req.approver.strip()[:200]
-    if req.outcome not in OUTCOMES:
-        raise HTTPException(400, "choose an outcome")
-    if inv["number"] and not inv["severity"]:
-        raise HTTPException(400, "set the severity first: it decides whether closing needs an approval")
-    if inv["severity"] in APPROVED and not approver:
-        raise HTTPException(400, f"a {inv['severity']} case is closed with an approval: write the name of the person who gave it")
-    if any(c["investigation"] == iid and c["status"] in ("queued", "running") for c in store.list_cases()):
-        raise HTTPException(409, "evidence of this case is still being processed")
-    store.update_investigation(iid, status="closed", outcome=req.outcome, approver=approver, closed=time.time(), closed_by=user)
-    hxstore.audit(user, "case.close", None, inv["name"], detail={"number": inv["number"], "outcome": req.outcome, "approver": approver})
-    return record(iid)
-
-
 class Reason(BaseModel):
     reason: str
 

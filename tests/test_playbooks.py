@@ -151,7 +151,7 @@ class Tasks(Base):
         self.assertEqual((d["overdue"], d["late"], d["finished_by"]), (False, True, "ayse"))
         self.assertEqual(n(), ({"total": 6, "done": 1, "overdue": 0}, 0))
         self.ok("ayse", "PATCH", f"/api/investigations/{iid}/tasks/{t['id']}", {"status": "open"})
-        self.ok("ayse", "POST", f"/api/investigations/{iid}/close", {"outcome": "resolved", "approver": "A. Example"})
+        self.ok("ayse", "POST", f"/api/investigations/{iid}/close", {"outcome": "resolved", "approver": "A. Example", "note": "agreed"})
         self.assertEqual(n(), ({"total": 6, "done": 0, "overdue": 0}, 0))
 
     def test_working_on_a_task(self):
@@ -214,7 +214,7 @@ class Tasks(Base):
     def test_closed_case(self):
         iid = self.open(playbook="pb-x", severity="P3")["id"]
         t = self.tasks(iid)["tasks"][0]["id"]
-        self.ok("ayse", "POST", f"/api/investigations/{iid}/close", {"outcome": "resolved"})
+        self.ok("ayse", "POST", f"/api/investigations/{iid}/close", {"outcome": "resolved", "note": "agreed"})
         self.no(409, "ayse", "PATCH", f"/api/investigations/{iid}/tasks/{t}", {"note": "x"})
         self.no(409, "ayse", "POST", f"/api/investigations/{iid}/tasks", {"title": "x"})
         self.no(409, "ayse", "POST", f"/api/investigations/{iid}/playbooks", {"playbook": "pb-x"})
