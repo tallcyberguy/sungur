@@ -20,7 +20,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel
 
-from . import casefile, casetasks, combined, conclusions, hxstore, report, responselog, store, wordfile
+from . import casefile, casetasks, combined, conclusions, custody, hxstore, report, responselog, store, wordfile
 from .casefile import TRT, trt
 from .hxapi import need
 
@@ -60,6 +60,7 @@ IOC_TYPES = {"ip": "IP", "domain": "Alan adı", "url": "URL", "email": "E-posta"
              "filename": "Dosya adı", "file-path": "Dosya yolu", "regkey": "Kayıt defteri"}
 VERDICTS = {"confirmed": "doğrulandı", "suspicious": "şüpheli", "": "işaretli delilden"}  # benign ones are not in the report
 KINDS = {"Event logs": "Windows olay günlükleri", "Trellix HX triage": "Trellix HX triage", "Evidence": "Delil dosyası"}
+EVIDENCE = {"triage": "Triage paketi", "memory": "Bellek imajı", "disk": "Disk imajı", "logs": "Log kayıtları", "files": "Dosyalar", "device": "Cihaz", "other": ""}
 PHASES_TR = {"started": "İlk şüpheli etkinlik", "detected": "Tespit", "opened": "Vaka açılışı", "responded": "İlk müdahale", "confirmed": "Olayın doğrulanması",
              "informed": "Müşteriye ilk bildirim", "contained": "Sınırlandırma tamamlandı", "recovered": "Hizmete dönüş"}
 NARROW = ("red", "amber+strict")  # TLP: worth a word before the report goes to a customer
@@ -110,7 +111,13 @@ def gather(iid):
     for e in team["entries"]:
         for k in ("text", "who", "approver", "contact"):
             e[k] = fix(e[k])
-    return {"response": team, "inv": store.get_investigation(iid), "record": casefile.public(store.get_investigation(iid)), "hosts": hosts, "marks": marks,
+    proof = [x for x in custody.listing(iid) if not x["struck"]]
+    for x in proof:
+        x["moves"] = [m for m in x["moves"] if not m["struck"]]
+        for o, keys in ((x, ("name", "host", "tool", "who")), *((m, ("giver", "taker", "why")) for m in x["moves"])):
+            for k in keys:
+                o[k] = fix(o[k])
+    return {"response": team, "custody": proof, "inv": store.get_investigation(iid), "record": casefile.public(store.get_investigation(iid)), "hosts": hosts, "marks": marks,
             "supported": [x for x in items if x["status"] == "supported"], "open": sum(x["status"] == "open" for x in items),
             "iocs": iocs, "tasks": casetasks.listing(iid),
             "not_ready": [c["host"] or c["zip_name"] for c in inv["cases"] if store.case_db(c["id"]) is None]}
@@ -197,8 +204,14 @@ def _timeline(d):
 
 
 def _evidence(d):
-    rows = [[c["file"], f"{h['host']}\n{c['kind']}", local(c["collected"], "%Y-%m-%d %H:%M") or "bilinmiyor", c["sha256"]] for h in d["hosts"] for c in h["collections"]]
-    return [("table", ["Delil", "Sistem / tür", "Toplama (TRT)", "SHA-256"], rows, [25, 20, 17, 38])] if rows else NONE
+    """Where a piece is kept is for the team, not for the customer: it stays on the Custody tab."""
+    def lines(*parts): return "\n".join(p for p in parts if p)
+    rows = [[x["no"], lines(x["name"], EVIDENCE.get(x["kind"])), lines(x["host"], x["tool"]), lines(x["at_trt"] or "bilinmiyor", x["who"]), x["sha256"]] for x in d["custody"]]
+    if not rows:
+        return NONE
+    out = [("table", ["No", "Delil", "Kaynak / araç", "Toplama (TRT)", "SHA-256"], rows, [8, 24, 18, 18, 32])]
+    moves = [[x["no"], m["at_trt"], m["giver"], m["taker"], m["why"]] for x in d["custody"] for m in x["moves"]]
+    return out + ([("bold", "Teslim kayıtları"), ("table", ["No", "Tarih / Saat (TRT)", "Teslim eden", "Teslim alan", "Amaç"], moves, [8, 20, 21, 21, 30])] if moves else [])
 
 
 def phases(d):
@@ -376,6 +389,11 @@ def problems(d, said, names):
     if "response_times" in names and (at := phases(d)) and (gone := [responselog.TIMES[k].lower() for k in responselog.TIMES if k not in at]
                                                              + ([] if "informed" in at else ["customer first notified"])):
         know.append(f"{SECTIONS['response_times'][0]}: without a time, so not in the table: {', '.join(gone)}")
+    if "evidence" in names:
+        for text, bad in (("nobody is named as the collector of", lambda x: not x["who"]), ("no SHA-256 for", lambda x: not x["sha256"]),
+                          ("the file is no longer in this case:", lambda x: x["file"] and not x["here"]), ("check on the Custody tab", lambda x: x["odd"])):
+            if found := [x["no"] or x["name"] for x in d["custody"] if bad(x)]:
+                know.append(f"{SECTIONS['evidence'][0]}: {text} {', '.join(found[:20])}{' ...' if len(found) > 20 else ''}")
     if d["not_ready"]:
         know.append(f"Not parsed yet, so not in the report: {', '.join(d['not_ready'])}")
     if d["open"]:
@@ -432,7 +450,7 @@ def page(iid: str):
     first = drafts(d)
     stop, know = problems(d, said, names)
     counts = {"systems": len(d["hosts"]), "kill_chain": len(d["supported"]), "iocs": len(d["iocs"]["iocs"]), "timeline": len(events(d)),
-              "evidence": sum(len(h["collections"]) for h in d["hosts"]), "versions": len(versions(iid))}
+              "evidence": len(d["custody"]), "versions": len(versions(iid))}
     return {"sections": [{"key": k, "title": h, "in_template": k in names, "built": k in BUILT, "count": counts.get(k), "draft": first.get(k), "logged": bool(logged(d, k)),
                           **({"text": "", "updated": None, "updated_by": None} | {x: said[k][x] for x in ("text", "updated", "updated_by")} if k in said
                              else {"text": "", "updated": None, "updated_by": None})} for k, (h, _) in SECTIONS.items()],

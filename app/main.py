@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import auth, casefile, casetasks, chronicle as chron, combined, conclusions, dashboard, evidence, hxapi, hxstore, ioc, iocapi, iocseen, iris, irisapi, mfa, playbooks, report, responselog, rulebook, rulesapi, soarapi, spread, store, ti, tiapi, tihash, usersapi, wordreport
+from . import auth, casefile, casetasks, chronicle as chron, combined, conclusions, custody, dashboard, evidence, hxapi, hxstore, ioc, iocapi, iocseen, iris, irisapi, mfa, playbooks, report, responselog, rulebook, rulesapi, soarapi, spread, store, ti, tiapi, tihash, usersapi, wordreport
 
 STATIC = Path(__file__).parent / "static"
 app = FastAPI(title="Sungur", docs_url=None, redoc_url=None)
@@ -66,7 +66,9 @@ app.include_router(playbooks.router)
 casetasks.init()
 app.include_router(casetasks.router)
 responselog.init()
+custody.init()
 app.include_router(responselog.router)
+app.include_router(custody.router)
 report.init()
 app.include_router(report.router)
 wordreport.init()
@@ -344,6 +346,7 @@ def delete(cid: str, request: Request):
     c = need_case(cid)
     if c["status"] == "running":
         raise HTTPException(409, "case is running")
+    custody.follow(c["investigation"])
     store.delete_case(cid)
     hxstore.audit(request.state.user, "evidence.delete", None, c["host"] or c["name"], detail={"case": cid, "file": c["zip_name"], "sha256": c["evidence_sha256"]})
     inv = store.get_investigation(c["investigation"])
@@ -369,6 +372,7 @@ def move(cid: str, req: MoveReq, request: Request):
         if req.host:
             store.set_host(cid, req.host)
         else:
+            custody.follow(c["investigation"])
             store.move_case(cid, req.investigation, req.title)
     except ValueError as e:
         raise HTTPException(404, str(e))
@@ -448,6 +452,7 @@ def drop_investigation(iid):
     casefile.forget(iid)
     casetasks.forget(iid)
     responselog.forget(iid)
+    custody.forget(iid)
     iris.forget(iid)
     ioc.forget(iid)
     conclusions.forget(iid)

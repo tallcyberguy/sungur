@@ -638,11 +638,13 @@ def move_case(cid: str, investigation: str, title=""):
 
 
 def is_bare(inv) -> bool:
-    """No collection, no notes, no tasks and nothing on the case record: made by dropping a file, and the file is gone."""
+    """No collection, no notes, no tasks and nothing on the case record, in the response log or written on its evidence:
+    made by dropping a file, and the file is gone."""
     with db() as c:
-        if c.execute("SELECT 1 FROM sqlite_master WHERE name='case_tasks'").fetchone() and \
-                c.execute("SELECT 1 FROM case_tasks WHERE investigation=?", (inv["id"],)).fetchone():
-            return False
+        have = {r["name"] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        for table, where in (("case_tasks", ""), ("response_log", ""), ("response_times", ""), ("custody_items", " AND updated_by IS NOT NULL")):
+            if table in have and c.execute(f"SELECT 1 FROM {table} WHERE investigation=?{where}", (inv["id"],)).fetchone():
+                return False
     return not investigation_case_count(inv["id"]) and not (inv["notes"] or "").strip() and not inv["restricted"] \
         and not any(inv[k] for k in ("number", "customer", "itsm", "severity", "classification", "owner", "outcome"))
 
