@@ -640,3 +640,14 @@ pre.rulecode { white-space: pre-wrap; word-break: break-word; max-height: 320px;
 textarea.rulesql { width: 100%; box-sizing: border-box; font-family: var(--mono); font-size: 12px; color: var(--text);
   background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; resize: vertical; }
 table.ruletable td:nth-child(2) { width: 42%; min-width: 260px; }
+
+/* playbooks and the Tasks tab */
+.tasktable td:first-child { width: 118px; } .tasktable td:nth-child(3) { width: 130px; } .tasktable td:nth-child(4) { width: 120px; }
+.tasktable .tnote { width: 26%; min-width: 170px; }
+.tasktable textarea, .pbedit textarea, .form2 textarea { width: 100%; box-sizing: border-box; resize: vertical; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; }
+.tasktable textarea { field-sizing: content; max-height: 200px; }
+.tasktable tr.tdone .ttitle { color: var(--muted); text-decoration: line-through; }
+.pbrow { padding: 6px 0; border-bottom: 1px solid var(--line); } .pbrow:last-child { border-bottom: none; }
+.pbedit { display: flex; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.pbfields { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 6px; } .pbfields .wide { flex: 1 1 100%; } .pbfields .wide input { width: 100%; box-sizing: border-box; }
+.pbtools { white-space: nowrap; }
