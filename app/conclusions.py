@@ -27,9 +27,9 @@ CREATE TABLE IF NOT EXISTS conclusion_rows(id INTEGER PRIMARY KEY, conclusion TE
 CREATE TABLE IF NOT EXISTS case_questions(id TEXT PRIMARY KEY, investigation TEXT, text TEXT, created_by TEXT, created REAL);
 """
 TYPES = {"initial-access": "Initial access", "logon": "Logon", "execution": "Execution", "persistence": "Persistence",
-         "credential-access": "Credential access", "defense-evasion": "Defence evasion", "lateral-movement": "Lateral movement",
-         "command-and-control": "Command and control", "file-activity": "File created, changed or deleted",
-         "exfiltration": "Exfiltration", "other": "Other"}
+         "privilege-escalation": "Privilege escalation", "defense-evasion": "Defence evasion", "credential-access": "Credential access",
+         "discovery": "Discovery", "lateral-movement": "Lateral movement", "collection": "Collection", "command-and-control": "Command and control",
+         "exfiltration": "Exfiltration", "impact": "Impact", "file-activity": "File created, changed or deleted", "other": "Other"}
 STATUSES = ("open", "supported", "rejected")
 TECHNIQUE = re.compile(r"T\d{4}(\.\d{3})?")
 MAX_CONCLUSIONS, MAX_ROWS, MAX_QUESTIONS = 500, 200, 50

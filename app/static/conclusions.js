@@ -189,7 +189,8 @@ async function invReport(inv) {
     a.click();
   };
   const label = (t, el) => h("div", { style: "margin-bottom:10px" }, h("div", { class: "muted small" }, t), el);
-  main(h("div", { class: "page" }, msg, h("div", { class: "card" }, h("h3", {}, "Report"), label("Title", title), label("Prepared by", author), label("Summary", summary), said),
+  const word = await wordReport(inv);
+  main(h("div", { class: "page" }, word, h("h2", { style: "margin-top:26px" }, "Technical report (HTML)"), msg, h("div", { class: "card" }, h("h3", {}, "Report"), label("Title", title), label("Prepared by", author), label("Summary", summary), said),
     h("div", { class: "card", style: "margin-top:12px" }, h("h3", {}, "Sections"),
       ticks.map((t) => h("label", { style: "display:block;margin:4px 0;cursor:pointer" }, t.box, ` ${t.l}`, t.k === "notes" ? h("span", { class: "muted small" }, " (often internal)") : null)),
       h("div", { class: "frow", style: "margin-top:12px" }, h("button", { class: "primary", onclick: get("html", true) }, "Open report"), h("button", { onclick: get("html") }, "Download HTML"), h("button", { onclick: get("json") }, "Download JSON")),
