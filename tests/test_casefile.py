@@ -270,7 +270,7 @@ class Restricted(Base):
                 continue  # these name a controller, a job or a rule, and would call the controller
             for iid, cid in ((self.secret, self.c), (self.iid, self.a)):
                 url = path
-                for name, v in (("iid", iid), ("cid", cid), ("case", cid), ("node", "n"), ("row_id", "0"), ("jid", self.job), ("sid", "x")):
+                for name, v in (("iid", iid), ("cid", cid), ("case", cid), ("node", "n"), ("row_id", "0"), ("jid", self.job), ("sid", "x"), ("key", "pb-x")):
                     url = url.replace("/{%s}" % name, f"/{v}")
                 if path == "/api/investigations/{iid}/{cid}/next" or "conclusions" in path and "{cid}" in path:
                     url = url.replace(cid, "000000000000")

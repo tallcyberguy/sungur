@@ -15,9 +15,10 @@ async function invPage(iid, tab, arg) {
     inv.record.number ? h("span", { class: "mono small muted", style: "white-space:nowrap" }, inv.record.number) : null, lockPill(inv.record), shutPill(inv.status === "closed"));
   const t = $("#tabs");
   t.hidden = false;
-  t.replaceChildren(...[["overview", "Overview"], ["findings", "Findings"], ["timeline", "Timeline"], ["search", "Search"], ["connections", "Connections"], ["conclusions", "Conclusions"], ["iocs", "IOCs"], ["report", "Report"]]
+  t.replaceChildren(...[["overview", "Overview"], ["tasks", "Tasks"], ["findings", "Findings"], ["timeline", "Timeline"], ["search", "Search"], ["connections", "Connections"], ["conclusions", "Conclusions"], ["iocs", "IOCs"], ["report", "Report"]]
     .map(([k, l]) => h("a", { href: invUrl(iid, k), class: k === tab ? "active" : "" }, l)));
   if (tab === "timeline") return timelineView("", arg, inv);
+  if (tab === "tasks") return invTasks(inv);
   if (tab === "findings") return invFindings(inv);
   if (tab === "search") return invSearch(inv, arg);
   if (tab === "connections") return invConnections(inv, arg);
