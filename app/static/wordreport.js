@@ -4,7 +4,7 @@
 "use strict";
 
 const WR_FROM = { systems: ["hosts", "overview"], kill_chain: ["supported conclusions", "conclusions"], iocs: ["IOCs", "iocs"], timeline: ["marked rows and rows of supported conclusions", "timeline"],
-  evidence: ["collections", "overview"], versions: ["versions so far", null] };
+  evidence: ["pieces of evidence", "custody"], versions: ["versions so far", null] };
 const wrGaps = (s) => (s.match(/«[^»]*»/g) || []).length;
 
 async function wordReport(inv) {

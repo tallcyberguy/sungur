@@ -423,11 +423,26 @@ decisions. All times on it are Turkish time.
   the dashboard show the ones that ran out.
 - Analysts write, viewers read, and every change is in the audit log. A closed case refuses new entries.
 
+### Chain of custody
+The **Custody** tab of a case lists every piece of evidence with a number (E01, E02 ...): what it is, source host, tool, when and by whom it was
+collected, SHA-256, where it is kept and who has it now.
+
+- **Files in Sungur** are there by themselves. Their name, size and SHA-256 cannot be changed. Write the SHA-256 noted at collection next to it,
+  and Sungur says whether they are the same. A file that is deleted from the case or moved to another one leaves its entry behind.
+- A collection added by an old version of Sungur may have no SHA-256. It gets one, and its number, with **Parser log → Re-run pipeline**.
+- **Evidence outside Sungur** (a disk in a safe, an image in the evidence store) is added by hand. When its file is added to the case later,
+  the same SHA-256 joins the two.
+- **Handovers:** time, given by, taken by, purpose, new place. They cannot be changed. The tab points out what does not fit, such as a handover
+  by somebody who did not have it.
+- **Nothing disappears:** a wrong entry or handover is struck out with a reason. It stays on the tab, is not in the report, and its number is not used again.
+- Section 3.6 of the Word report has the evidence and the handovers. Where a piece is kept, and the notes, stay in Sungur.
+- Analysts write, viewers read, and every change is in the audit log. A closed case refuses changes.
+
 ### Incident report in Word
 The **Report** tab also makes the report that goes to a customer, as a Word file in Turkish, with times in Turkish time.
 
 - **Built from the case, new each time:** hosts, the kill chain (supported conclusions by ATT&CK tactic, with their evidence rows), IOCs, chronology,
-  evidence files with SHA-256, version history. Open and rejected conclusions stay out.
+  evidence with SHA-256 and handovers, version history. Open and rejected conclusions stay out.
 - **Built from the response log:** notifications, response times, containment, eradication, recovery. A text can stand above each table; without entries
   they are written like the sections below.
 - **Written by people:** summary, scope, classification, diamond model, root causes and recommendations. **Insert draft from the case** fills in what the case knows and leaves `«gaps»`. While the response log has nothing for containment, eradication or recovery, finished tasks become rows; their times are when the task
@@ -777,6 +792,7 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/`, tick it and click **Imp
 | `app/conclusions.py`, `app/static/conclusions.js` | Conclusions and questions of an investigation: storage and API; page and row panel |
 | `app/report.py` | Investigation report: collects the data, writes HTML and JSON |
 | `app/responselog.py`, `app/static/responselog.js` | What the team did in a case: log, milestones, time limits |
+| `app/custody.py`, `app/static/custody.js` | Chain of custody: evidence register and handovers |
 | `app/wordreport.py`, `app/wordfile.py` | Incident report in Word: sections, versions, pictures; filling and checking a template |
 | `app/evidence.py`, `app/evidence.yaml` | Evidence strength of a conclusion, and what a collection can answer |
 | `app/artifact_notes.yaml` | What each artifact proves and does not prove |
@@ -794,7 +810,7 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/`, tick it and click **Imp
 
 ## Development
 
-Tests: `python -m unittest tests.test_ti tests.test_tihash tests.test_security tests.test_tls tests.test_users tests.test_mfa tests.test_evidence tests.test_iris tests.test_conclusions tests.test_evidence_weight tests.test_report tests.test_wordreport tests.test_responselog tests.test_linux tests.test_windows tests.test_usb_logs tests.test_hives tests.test_alert_groups tests.test_rule_approval tests.test_soarapi` (needs `requirements.txt`) and `node --test tests/toolbox.test.js`.
+Tests: `python -m unittest tests.test_ti tests.test_tihash tests.test_security tests.test_tls tests.test_users tests.test_mfa tests.test_evidence tests.test_iris tests.test_conclusions tests.test_evidence_weight tests.test_report tests.test_wordreport tests.test_responselog tests.test_custody tests.test_linux tests.test_windows tests.test_usb_logs tests.test_hives tests.test_alert_groups tests.test_rule_approval tests.test_soarapi` (needs `requirements.txt`) and `node --test tests/toolbox.test.js`.
 CI runs both, plus `ruff check --select F`, on every pull request; the Security workflow adds Trivy and pip-audit.
 The Image scan workflow builds the Docker image and runs Trivy on it weekly and when the Dockerfile or `requirements.txt` changes.
 
