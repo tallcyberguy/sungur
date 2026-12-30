@@ -46,8 +46,19 @@ function caseFields(o, r, fresh) {
   f.owner.addEventListener("change", show);
   show();
   const row = (label, el) => [h("label", {}, label), el];
+  if (fresh) {
+    f.playbook = pick(r.playbook, [["", o.playbooks.length ? "none, or add one later" : "none in Sungur yet"], ...o.playbooks.map((p) => [p.key, p.title])]);
+    f.playbook.addEventListener("change", suggest);
+    suggest();
+  }
+  function suggest() {  // what is still empty comes from the playbook
+    const p = o.playbooks.find((x) => x.key === f.playbook.value);
+    if (p && !f.severity.value) f.severity.value = p.severity;
+    if (p && !f.classification.value) f.classification.value = p.classification;
+    if (p && p.restricted) { lock.checked = true; show(); }  // choosing another playbook afterwards does not open the case up again
+  }
   const rows = h("div", { class: "form2" }, h("datalist", { id: "caseClasses" }, o.classes.map((c) => h("option", { value: c }))),
-    row("Name", f.name), row("Customer", h("div", {}, f.customer,
+    row("Name", f.name), fresh ? row("Playbook", f.playbook) : null, row("Customer", h("div", {}, f.customer,
       r.number ? h("div", { class: "muted small" }, "The case number stays as it is.") : h("div", { class: "muted small" }, "Gives the case its number, which never changes afterwards."))),
     row("ITSM number", f.itsm), row("Severity", f.severity), row("Classification", f.classification), row("Owner", f.owner), row("Reviewer", f.reviewer),
     row("Phase", f.phase), row("Restricted", h("div", {}, lock, who, note)));
@@ -70,9 +81,10 @@ async function caseDialog(title, r, button, send) {
   form.rows, msg, h("div", { class: "frow", style: "margin-top:14px" }, h("div", { class: "spacer" }), h("button", { onclick: () => close() }, "Cancel"), go));
 }
 
-const newCaseDialog = () => caseDialog("Open a case", {}, "Open case", async (v) => {
-  const r = await jsend("/api/investigations", v);
-  location.hash = invUrl(r.id);
+/* pre: values to start with; related_to and reason when it is opened from another case. */
+const newCaseDialog = (pre = {}) => caseDialog(pre.related_to ? "Open a related case" : "Open a case", pre, "Open case", async (v) => {
+  const r = await jsend("/api/investigations", { ...v, related_to: pre.related_to || "", reason: pre.reason || "" });
+  location.hash = invUrl(r.id, v.playbook ? "tasks" : "overview");
 });
 
 function closeCaseDialog(inv, done) {
@@ -80,6 +92,7 @@ function closeCaseDialog(inv, done) {
   const outcome = h("select", {}, h("option", { value: "" }, "choose…"), Object.entries(OUTCOME_LABEL).map(([k, l]) => h("option", { value: k }, l)));
   const approver = h("input", { type: "text", maxlength: 200, autocomplete: "off", placeholder: "Name" });
   const close = modal(`Close ${caseTitle({ ...r, name: inv.name })}`,
+    r.tasks && r.tasks.done < r.tasks.total ? h("div", { class: "banner warn" }, `${r.tasks.total - r.tasks.done} of ${r.tasks.total} tasks are not finished. They stay as they are.`) : null,
     h("p", { class: "muted" }, "A closed case is read only: evidence, marks, IOCs, conclusions and notes stay as they are. Only an admin opens it again."),
     h("div", { class: "form2" }, h("label", {}, "Outcome"), outcome, h("label", {}, needsName ? "Approved by" : "Approved by (optional)"), approver),
     needsName ? h("p", { class: "muted small" }, `A ${r.severity} case is closed with an approval. Sungur keeps the name you write here; it does not ask that person.`) : null,
@@ -109,7 +122,7 @@ function caseCardOf(inv) {
         if (reason) act(() => jsend(`/api/investigations/${inv.id}/reopen`, { reason }));
       } }, "Reopen…") : null),
     msg,
-    kv([["Customer", r.customer_name || r.customer], ["ITSM number", r.itsm], ["Classification", r.classification], ["Owner", r.owner], ["Reviewer", r.reviewer], ["Phase", r.phase],
+    kv([["Customer", r.customer_name || r.customer], ["ITSM number", r.itsm], ["Classification", r.classification], ["Owner", r.owner], ["Reviewer", r.reviewer], ["Phase", r.phase], ["Tasks", r.tasks ? h("a", { href: invUrl(inv.id, "tasks") }, taskPill(shut ? { ...r.tasks, overdue: 0 } : r.tasks)) : null],
       ["Opened (TRT)", `${r.opened_trt}${r.created_by ? ` by ${r.created_by}` : ""}`], ["Seen by", r.restricted ? [r.owner, ...r.people].join(", ") : null],
       ["Closed (TRT)", shut ? [r.closed_trt, r.closed_by && `by ${r.closed_by}`].filter(Boolean).join(" ") || "before case records existed" : null], ["Outcome", OUTCOME_LABEL[r.outcome]], ["Approved by", r.approver]]),
     r.related.length || edit ? h("div", { style: "margin-top:12px" }, h("div", { class: "muted small" }, "Related cases"),

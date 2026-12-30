@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, HTTPException
 
-from . import access, hxstore, store
+from . import access, casetasks, hxstore, store
 
 router = APIRouter(prefix="/api")
 SLOTS = 8  # categorical colours; tenants past the 8th fold into "Other"
@@ -106,6 +106,7 @@ def dashboard(days: int = 30, tenant: str = ""):
 
         # forensic cases (not tenant-scoped)
         no = access.hidden(c)
+        overdue = sum(x["overdue"] for x in casetasks.counts(c).values())
         cases = [dict(r) for r in q("SELECT id, name, host, status, case_status, created, summary, source_format, investigation "
                                     "FROM cases ORDER BY created DESC") if r["investigation"] not in no]
     levels = {k: 0 for k in ("critical", "high", "medium", "low")}
@@ -144,7 +145,7 @@ def dashboard(days: int = 30, tenant: str = ""):
                  "tenants": sum(1 for t in tenants_out if t["enabled"]),
                  "tenants_ok": sum(1 for t in tenants_out if t["enabled"] and t["ok"]), "stale": stale,
                  "cases_open": sum(1 for k in cases if (k.get("case_status") or "open") != "closed"),
-                 "findings_open": levels},
+                 "findings_open": levels, "tasks_overdue": overdue},
         "days": day_list, "tenants": tenants_out,
         "by_source": [{"name": s, "n": n} for s, n in by_source],
         "by_status": [{"name": s, "n": n} for s, n in by_status],

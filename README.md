@@ -311,6 +311,23 @@ one too, and **Edit** on its Overview tab fills in the record later.
 - Only an admin deletes a case. An analyst can delete a collection; the case stays, unless it never had more than that one file.
 - **Related cases** are linked by number, with a reason.
 
+### Playbooks and tasks
+
+A playbook is a case template: a checklist for the first hour, tasks, and the text to read next to them (severity rules, decision points,
+queries, closing criteria, notes). Sungur ships none. An admin imports or writes them under Administration > Playbooks.
+
+- **Import** takes DFIR-IRIS case templates (JSON) and Sungur's own export. IRIS tasks have no phase or due time, and the first note
+  with `- [ ]` lines becomes the checklist. Add the rest with **Edit**. A file does not replace an existing playbook without asking.
+- **On a case:** choose the playbook in **Open a case**, or add it later on the **Tasks** tab. A case can have several. It gets a copy, so
+  editing or deleting a playbook does not change cases that have it. One added by mistake can be taken back until work on its tasks starts.
+- **Tasks:** status, assignee, due time and note. "Not needed" asks for a reason. Tasks of your own can be added. Every change is in the audit log.
+- **Due times** count from the opening of the case and depend on its severity, so they move when the severity changes. Without a severity
+  they do not run. A time set by hand stays. A day is 24 hours: weekends and holidays are not left out.
+- Overdue tasks are shown on the case, on the Cases page and on the dashboard. Nobody gets a message about them.
+- **A playbook for restricted cases** (an insider case, for example): with **Restricted** ticked in the playbook, a new case starts as restricted.
+  Whoever opens it can untick that. Adding such a playbook to a case that everybody sees does not restrict it, but the Tasks tab warns.
+- **Decision points** can set the severity or open a related case with another playbook. A related case of a restricted case starts as restricted.
+
 ### Restricted cases
 
 Everybody who signs in sees every case. A case marked **Restricted** is seen only by its owner and the people ticked on it. For everybody

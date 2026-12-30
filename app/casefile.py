@@ -16,7 +16,7 @@ import time
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
-from . import auth, hxstore, store, users
+from . import auth, hxstore, store
 from .hxapi import need
 
 router = APIRouter(prefix="/api")
@@ -96,8 +96,7 @@ def need_open(iid):
 
 def accounts():
     """[{name, role}] of everyone who can sign in."""
-    names = [*auth.accounts(), *(u["username"] for u in users.all_users())]
-    return [{"name": n, "role": auth.role(n)} for n in sorted(set(names), key=str.lower) if auth.role(n)]
+    return [{"name": n, "role": auth.role(n)} for n in auth.accounts_active()]
 
 
 # ---------------- writing ----------------
@@ -238,16 +237,33 @@ def remove_customer(code: str, request: Request):
 @router.get("/case-options")
 def options(request: Request):
     """What the forms offer."""
+    from . import playbooks
     need(request, "analyst")
-    return {"customers": customers(), "people": accounts(), "severities": SEVERITIES, "approved": APPROVED, "phases": PHASES,
+    return {"playbooks": playbooks.titles(), "customers": customers(), "people": accounts(), "severities": SEVERITIES, "approved": APPROVED, "phases": PHASES,
             "outcomes": OUTCOMES, "classes": CLASSES}
 
 
+class NewCase(Record):
+    playbook: str = ""
+    related_to: str = ""     # the case it was opened from, and why
+    reason: str = ""
+
+
 @router.post("/investigations")
-def open_case(req: Record, request: Request):
+def open_case(req: NewCase, request: Request):
     """A case without evidence, so that it exists in the first minutes. Files are added later, or never."""
+    from . import casetasks, playbooks
     user = need(request, "analyst")
-    f = checked(req, {}, user)
+    book = playbooks.get(req.playbook) if req.playbook else None
+    if req.playbook and not (book and book["active"]):
+        raise HTTPException(400, "choose a playbook from the list")
+    if req.related_to:
+        need_open(req.related_to)
+    if book and book["restricted"] and req.restricted is None:  # the form sends its box, already ticked; whoever unticks it means it
+        req.restricted = True
+    f = checked(Record(**req.model_dump(include=set(Record.model_fields))), {}, user)
+    if book:  # what the form left empty comes from the playbook
+        f = {**{k: book[k] for k in ("severity", "classification") if book[k]}, **f}
     if not f.get("name") or not f.get("customer"):
         raise HTTPException(400, "a case needs a name and a customer")
     f.setdefault("owner", user)
@@ -264,6 +280,10 @@ def open_case(req: Record, request: Request):
             c.execute("ROLLBACK")
             raise
     hxstore.audit(user, "case.open", None, f["name"], detail={"number": number, **f}, investigation=iid)
+    if book:
+        casetasks.attach(iid, req.playbook, user)
+    if req.related_to:
+        relate(req.related_to, Relation(other=iid, reason=req.reason), request)
     return {"id": iid, "number": number}
 
 
@@ -339,7 +359,7 @@ def relate(iid: str, req: Relation, request: Request):
     a, b = sorted((iid, other["id"]))
     with store.db() as c:
         c.execute("INSERT OR REPLACE INTO case_relations VALUES(?,?,?,?,?)", (a, b, req.reason.strip()[:300], user, time.time()))
-    hxstore.audit(user, "case.relate", None, inv["name"], detail={"other": other["id"], "number": other["number"], "reason": req.reason[:300]})
+    hxstore.audit(user, "case.relate", None, inv["name"], detail={"other": other["id"], "number": other["number"], "reason": req.reason[:300]}, investigation=iid)
     return {"related": related(iid)}
 
 

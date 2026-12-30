@@ -102,6 +102,12 @@ def has_role(user, need):
     return r is not None and ROLES.index(r) >= ROLES.index(need)
 
 
+def accounts_active():
+    """Names of everyone who can sign in."""
+    names = {*accounts(), *(u["username"] for u in users.all_users())}
+    return [n for n in sorted(names, key=str.lower) if role(n)]
+
+
 def default_password_in_use():
     return any(u == "admin" and p == "admin" for u, p in accounts().items())
 
