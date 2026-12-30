@@ -55,6 +55,7 @@ function caseFields(o, r, fresh) {
     const p = o.playbooks.find((x) => x.key === f.playbook.value);
     if (p && !f.severity.value) f.severity.value = p.severity;
     if (p && !f.classification.value) f.classification.value = p.classification;
+    if (p && p.restricted) { lock.checked = true; show(); }  // choosing another playbook afterwards does not open the case up again
   }
   const rows = h("div", { class: "form2" }, h("datalist", { id: "caseClasses" }, o.classes.map((c) => h("option", { value: c }))),
     row("Name", f.name), fresh ? row("Playbook", f.playbook) : null, row("Customer", h("div", {}, f.customer,

@@ -212,6 +212,37 @@ class Tasks(Base):
         b = self.open(playbook="pb-x", related_to=a, reason="it spreads")["id"]
         self.assertEqual([(x["id"], x["reason"]) for x in self.record(a)["related"]], [(b, "it spreads")])
 
+    def test_playbook_for_restricted_cases(self):
+        p = self.ok("root", "GET", "/api/playbooks/pb-x/export")
+        self.assertIs(p.pop("sungur_playbook") and p["restricted"], False)
+        self.ok("root", "PUT", "/api/playbooks", {"playbook": {**p, "restricted": True}, "base": 2})
+        self.assertIs(self.ok("ayse", "GET", "/api/case-options")["playbooks"][0]["restricted"], True)
+        iid = self.open(playbook="pb-x", name="Quiet matter")["id"]
+        r = self.record(iid)
+        self.assertEqual((r["restricted"], r["owner"], r["people"]), (True, "ayse", []))
+        for user in ("mert", "root", "deniz"):
+            self.no(404, user, "GET", f"/api/investigations/{iid}/record")
+        self.assertNotIn("Quiet matter", json.dumps(self.ok("root", "GET", "/api/hx/audit")))
+        other = self.open(playbook="pb-x", owner="mert")["id"]  # opened for somebody else: that person sees it too
+        self.assertEqual((self.record(other)["owner"], self.record(other)["people"]), ("mert", ["ayse"]))
+        self.assertFalse(self.record(self.open(playbook="pb-x", restricted=False)["id"])["restricted"])  # unticked on purpose
+        self.ok("mert", "POST", f"/api/investigations/{self.iid}/playbooks", {"playbook": "pb-x"})  # an open case stays open
+        self.assertFalse(self.record(self.iid, "mert")["restricted"])
+        # opened from another case: that case does not show it to others
+        b = self.open(playbook="pb-x", related_to=self.iid, reason="insider?", name="Quiet matter 2")["id"]
+        self.assertEqual([x["id"] for x in self.record(self.iid)["related"]], [b])
+        self.assertEqual(self.record(self.iid, "mert")["related"], [])
+        log = json.dumps(self.ok("root", "GET", "/api/hx/audit"))
+        self.assertEqual([w for w in ("insider?", "Quiet matter", b) if w in log], [])
+
+    def test_playbook_saved_before_the_setting_existed(self):
+        with store.db() as c:
+            for t in ("playbooks", "playbook_versions"):
+                c.execute(f"UPDATE {t} SET doc = json_remove(doc, '$.restricted')")
+        self.assertIs(self.ok("ayse", "GET", "/api/playbooks/pb-x/export")["restricted"], False)
+        self.assertIs(self.ok("ayse", "GET", "/api/playbooks")["playbooks"][0]["restricted"], False)
+        self.assertFalse(self.record(self.open(playbook="pb-x")["id"])["restricted"])
+
     def test_restricted_case(self):
         iid = self.open(playbook="pb-x", severity="P1", restricted=True, people=["deniz"], name="Quiet matter")["id"]
         self.ok("ayse", "POST", f"/api/investigations/{iid}/tasks", {"title": "Talk to HR quietly"})

@@ -259,6 +259,8 @@ def open_case(req: NewCase, request: Request):
         raise HTTPException(400, "choose a playbook from the list")
     if req.related_to:
         need_open(req.related_to)
+    if book and book["restricted"] and req.restricted is None:  # the form sends its box, already ticked; whoever unticks it means it
+        req.restricted = True
     f = checked(Record(**req.model_dump(include=set(Record.model_fields))), {}, user)
     if book:  # what the form left empty comes from the playbook
         f = {**{k: book[k] for k in ("severity", "classification") if book[k]}, **f}

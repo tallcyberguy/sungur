@@ -94,6 +94,7 @@ class Playbook(Part):
     summary: words(5000) = ""
     classification: words(100) = ""
     severity: Literal[("", *SEVERITIES)] = ""     # what a new case starts with
+    restricted: bool = False                      # a new case starts as restricted (an insider case, for example)
     monitoring_days: Annotated[int, Field(ge=0, le=3650)] = 0
     tasks: Annotated[list[Task], Field(max_length=200)] = []
     checklist: Annotated[list[Check], Field(max_length=100)] = []
@@ -163,14 +164,14 @@ def get(key, version=None):
     with store.db() as c:
         r = c.execute("SELECT p.active, v.* FROM playbooks p JOIN playbook_versions v ON v.key = p.key AND v.version = coalesce(?, p.version) "
                       "WHERE p.key=?", (version, key)).fetchone()
-    return {**json.loads(r["doc"]), "version": r["version"], "active": bool(r["active"])} if r else None
+    return {"restricted": False, **json.loads(r["doc"]), "version": r["version"], "active": bool(r["active"])} if r else None
 
 
 def titles():
     """[{key, title}] of those a case can use."""
     with store.db() as c:
-        return [{"key": r["key"], "title": r["title"], "severity": r["severity"], "classification": r["classification"]} for r in c.execute(
-            "SELECT key, doc ->> 'title' AS title, doc ->> 'severity' AS severity, doc ->> 'classification' AS classification "
+        return [{"key": r["key"], "title": r["title"], "severity": r["severity"], "classification": r["classification"], "restricted": bool(r["restricted"])} for r in c.execute(
+            "SELECT key, doc ->> 'title' AS title, doc ->> 'restricted' AS restricted, doc ->> 'severity' AS severity, doc ->> 'classification' AS classification "
             "FROM playbooks WHERE active=1 ORDER BY key")]
 
 
@@ -205,7 +206,7 @@ def listing():
     for r in rows:
         d = json.loads(r["doc"])
         out.append({**{k: d[k] for k in ("key", "title", "description", "classification", "severity")}, "tasks": len(d["tasks"]), "checklist": len(d["checklist"]),
-                    "timed": sum(bool(t["due"]) for t in d["tasks"] + d["checklist"]), "version": r["version"], "active": bool(r["active"]),
+                    "timed": sum(bool(t["due"]) for t in d["tasks"] + d["checklist"]), "version": r["version"], "active": bool(r["active"]), "restricted": d.get("restricted", False),
                     "updated": r["updated"], "updated_by": r["updated_by"]})
     return {"playbooks": out, "severities": SEVERITIES, "phases": PHASES, "actions": ACTIONS}
 

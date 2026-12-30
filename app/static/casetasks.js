@@ -113,6 +113,7 @@ async function invTasks(inv) {
         h("div", { class: "spacer" }), all.length ? [tick("left", "not finished"), tick("mine", "mine")] : null,
         edit && more.length ? [choose, h("button", { class: d.playbooks.length ? "" : "primary", onclick: () => (choose.value ? act(() => jsend(`${base}/playbooks`, { playbook: choose.value })) : choose.focus()) }, "Add playbook")] : null),
       !inv.record.severity && all.some((t) => t.timed && !t.by_hand) ? h("div", { class: "banner warn" }, "The case has no severity, so the playbook's due times do not run. Set it with Edit on the Overview tab.") : "",
+      edit && !inv.record.restricted && d.playbooks.some((p) => p.restricted) ? h("div", { class: "banner warn" }, "This playbook is meant for restricted cases, but everybody can see this case. Restrict it with Edit on the Overview tab.") : "",
       !all.length ? h("div", { class: "card muted" }, d.available.length ? "No tasks yet. Add a playbook, or write a task of your own below."
         : ["No tasks yet, and Sungur has no playbooks. ", can("admin") ? h("a", { href: "#/playbooks" }, "Import them") : "An admin imports them under Administration › Playbooks."]) : "",
       part("check").length ? h("div", { class: "card", style: "margin-bottom:12px" }, h("h3", {}, "Checklist for the first hour"), table(part("check"))) : "",
@@ -124,6 +125,8 @@ async function invTasks(inv) {
 }
 
 /* ---------------- Administration > Playbooks ---------------- */
+const startsLocked = (p) => (p.restricted ? h("span", { class: "pill warn", title: "A new case with this playbook starts as restricted" }, "restricted cases") : null);
+
 async function playbooksPage(key, mode) {
   const admin = can("admin"), msg = h("div"), box = h("div");
   crumbs(h("span", {}, "Administration"), h("span", {}, "›"), key ? h("a", { href: "#/playbooks", class: "muted" }, "Playbooks") : h("b", {}, "Playbooks"), ...(key ? [h("span", {}, "›"), h("b", {}, key === "+" ? "New" : key)] : []));
@@ -156,7 +159,7 @@ async function playbooksPage(key, mode) {
     const d = await api("/api/playbooks");
     const act = async (fn) => { try { await fn(); } catch (e) { err(msg, e); } draw(); };
     box.replaceChildren(d.playbooks.length ? h("div", { class: "card", style: "overflow-x:auto" }, h("table", { class: "t" }, h("tr", {}, ["Playbook", "Classification", "Severity", "Tasks", "Checklist", "With due time", "Version", ""].map((x) => h("th", {}, x))),
-      d.playbooks.map((p) => h("tr", {}, h("td", {}, h("a", { href: `#/playbooks/${p.key}` }, p.title), h("div", { class: "muted small mono" }, p.key)), h("td", { class: "small" }, p.classification), h("td", {}, sevPill(p.severity)),
+      d.playbooks.map((p) => h("tr", {}, h("td", {}, h("a", { href: `#/playbooks/${p.key}` }, p.title), h("div", { class: "muted small mono" }, p.key), startsLocked(p)), h("td", { class: "small" }, p.classification), h("td", {}, sevPill(p.severity)),
         h("td", { class: "num" }, p.tasks), h("td", { class: "num" }, p.checklist), h("td", { class: "num" }, p.timed ? `${p.timed} of ${p.tasks + p.checklist}` : "none"), h("td", { class: "small" }, `${p.version} · ${when(p.updated)} · ${p.updated_by}`),
         h("td", { style: "white-space:nowrap;text-align:right" }, p.active ? null : pill("off", "muted"), admin ? [" ", h("a", { class: "btn small", href: `#/playbooks/${p.key}/edit` }, "Edit"), " ",
           h("button", { class: "small", title: "A playbook that is off cannot be chosen for a case", onclick: () => act(() => jsend(`/api/playbooks/${p.key}`, { active: !p.active }, "PATCH")) }, p.active ? "Switch off" : "Switch on"), " ",
@@ -169,7 +172,7 @@ async function playbooksPage(key, mode) {
 function playbookView(p) {
   const list = (title, rows) => (rows.length ? h("div", { class: "card", style: "margin-top:12px" }, h("h3", {}, title), h("table", { class: "t" }, h("tr", {}, ["", "Task", "Phase", "Due after opening"].map((x) => h("th", {}, x))),
     rows.map((t, i) => h("tr", {}, h("td", { class: "muted" }, i + 1), h("td", {}, t.title, t.text ? h("div", { class: "muted small", style: "white-space:pre-wrap" }, t.text) : null), h("td", {}, t.phase || ""), h("td", { class: "small" }, dueLine(t.due)))))) : null);
-  main(h("div", { class: "page wide" }, h("div", { class: "frow" }, h("h2", { style: "margin:0" }, p.title), sevPill(p.severity), p.active ? null : pill("off", "muted"), h("div", { class: "spacer" }),
+  main(h("div", { class: "page wide" }, h("div", { class: "frow" }, h("h2", { style: "margin:0" }, p.title), sevPill(p.severity), startsLocked(p), p.active ? null : pill("off", "muted"), h("div", { class: "spacer" }),
     h("button", { onclick: async () => {
       const d = await api(`/api/playbooks/${p.key}/export`), url = URL.createObjectURL(new Blob([JSON.stringify(d, null, 1)], { type: "application/json" }));
       h("a", { href: url, download: `playbook-${p.key}.json` }).click();
@@ -217,6 +220,7 @@ async function playbookEditor(p) {
   const sev = [["", "not set"], ...o.severities.map((s) => [s, s])];
   const f = { title: input("title", { maxlength: 200 }), key: input("key", { class: "mono", maxlength: 40, disabled: !!old, placeholder: "for example pb-01" }), classification: input("classification", { maxlength: 100 }),
     severity: h("select", {}, sev.map(([v, l]) => h("option", { value: v, selected: v === (p.severity || "") }, l))), description: h("textarea", { rows: 2 }), summary: h("textarea", { rows: 3 }), monitoring_days: h("input", { type: "text", inputmode: "numeric", value: p.monitoring_days || 0 }) };
+  const lock = h("input", { type: "checkbox", checked: p.restricted });
   f.description.value = p.description || ""; f.summary.value = p.summary || "";
   const phases = [["", "no phase"], ...o.phases.map((x) => [x, x])], actions = [["", "opens nothing"], ...o.actions.filter(Boolean).map((a) => [a, `opens ${TASK_ACTIONS[a][0]}`])];
   const books = [["", "no related case"], ...o.playbooks.filter((x) => x.key !== p.key).map((x) => [x.key, `related case: ${x.title}`])];
@@ -235,12 +239,13 @@ async function playbookEditor(p) {
       const v = Object.fromEntries([...Object.entries(f).map(([k, x]) => [k, x.value]), ...Object.entries(parts).map(([k, x]) => [k, x.value()])]);
       v.monitoring_days = Number(v.monitoring_days);  // not a number: the server refuses it
       v.closing = v.closing.map((x) => x.text);
+      v.restricted = lock.checked;
       const r = await jsend("/api/playbooks", { playbook: v, base: old ? old.version : null }, "PUT");
       location.hash = `#/playbooks/${r.key}`;
     } catch (e) { err(msg, e); msg.scrollIntoView({ block: "center" }); }
   };
   const buttons = () => h("div", { class: "frow", style: "margin:12px 0" }, h("div", { class: "spacer" }), h("a", { class: "btn", href: old ? `#/playbooks/${old.key}` : "#/playbooks" }, "Cancel"), h("button", { class: "primary", onclick: save }, "Save"));
   main(h("div", { class: "page" }, h("h2", { style: "margin:0" }, old ? `Edit ${old.title}` : "New playbook"), old ? h("p", { class: "muted" }, "Saving makes a new version. Cases that have this playbook keep the version they got.") : null, buttons(), msg,
-    h("div", { class: "card" }, h("div", { class: "form2", style: "margin-top:0" }, [["Title", f.title], ["Key", f.key], ["Classification", f.classification], ["Severity of a new case", f.severity], ["Purpose", f.description], ["Summary", f.summary], ["Extra monitoring (days)", f.monitoring_days]].map(([l, x]) => [h("label", {}, l), x]))),
+    h("div", { class: "card" }, h("div", { class: "form2", style: "margin-top:0" }, [["Title", f.title], ["Key", f.key], ["Classification", f.classification], ["Severity of a new case", f.severity], ["Restricted", h("label", { style: "color:var(--text)" }, lock, " A new case starts as restricted: only its owner and the people named on it see it")], ["Purpose", f.description], ["Summary", f.summary], ["Extra monitoring (days)", f.monitoring_days]].map(([l, x]) => [h("label", {}, l), x]))),
     Object.values(parts).map((x) => x.el), buttons()));
 }

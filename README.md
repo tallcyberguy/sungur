@@ -324,6 +324,8 @@ queries, closing criteria, notes). Sungur ships none. An admin imports or writes
 - **Due times** count from the opening of the case and depend on its severity, so they move when the severity changes. Without a severity
   they do not run. A time set by hand stays. A day is 24 hours: weekends and holidays are not left out.
 - Overdue tasks are shown on the case, on the Cases page and on the dashboard. Nobody gets a message about them.
+- **A playbook for restricted cases** (an insider case, for example): with **Restricted** ticked in the playbook, a new case starts as restricted.
+  Whoever opens it can untick that. Adding such a playbook to a case that everybody sees does not restrict it, but the Tasks tab warns.
 - **Decision points** can set the severity or open a related case with another playbook. A related case of a restricted case starts as restricted.
 
 ### Restricted cases
