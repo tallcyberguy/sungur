@@ -249,9 +249,9 @@ class Deleting(Base):
     def test_shared_hunt_zip(self):
         r = add(upload("hunt.zip", velo_zip("a", "b")))
         path = Path(store.get_case(r["cases"][0])["zip_path"])
-        main.delete(r["cases"][0])
+        main.delete(r["cases"][0], req())
         self.assertTrue(path.is_file())
-        main.delete(r["cases"][1])
+        main.delete(r["cases"][1], req())
         self.assertFalse(path.parent.exists())
         self.assertEqual(store.list_investigations(), [])
 
@@ -266,7 +266,7 @@ class Deleting(Base):
         main.move(cid, main.MoveReq(investigation=iid), req())
         self.assertIsNone(store.get_investigation(old))
         self.assertTrue(z.is_file())
-        main.delete_investigation(iid)
+        main.delete_investigation(iid, req("admin"))
         self.assertFalse(z.exists())
         self.assertEqual(list(store.EVIDENCE.iterdir()), [])
 

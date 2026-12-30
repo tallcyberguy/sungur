@@ -10,7 +10,7 @@ import os
 import time
 import uuid
 
-from . import store
+from . import access, store
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS hx_tenants(
@@ -71,6 +71,8 @@ def init():
     with store.db() as c:
         c.executescript(SCHEMA)
         have = {r[1] for r in c.execute("PRAGMA table_info(hx_jobs)")}
+        if "investigation" not in {r[1] for r in c.execute("PRAGMA table_info(audit)")}:  # added with restricted cases
+            c.execute("ALTER TABLE audit ADD COLUMN investigation TEXT")
         if "case_id" not in have:  # added with the .mans parser
             c.execute("ALTER TABLE hx_jobs ADD COLUMN case_id TEXT")
         if "auto_case" not in have:  # added with importing controller acquisitions: parse right after download
@@ -129,11 +131,12 @@ def decrypt(token: str) -> str:
 
 # ---------------- audit ----------------
 
-def audit(user, action, tenant_id=None, target="", result="ok", detail=None):
+def audit(user, action, tenant_id=None, target="", result="ok", detail=None, investigation=None):
+    """investigation: only needed when the request path does not name it (or outside a request)."""
     with store.db() as c:
-        c.execute("INSERT INTO audit(ts,user,tenant_id,action,target,result,detail) VALUES(?,?,?,?,?,?,?)",
+        c.execute("INSERT INTO audit(ts,user,tenant_id,action,target,result,detail,investigation) VALUES(?,?,?,?,?,?,?,?)",
                   (time.time(), user or "system", tenant_id, action, str(target or "")[:500], str(result)[:200],
-                   json.dumps(detail, default=str)[:4000] if detail is not None else None))
+                   json.dumps(detail, default=str)[:4000] if detail is not None else None, investigation or access.about()))
 
 
 def list_audit(tenant_id=None, user=None, action=None, offset=0, limit=200):
@@ -145,8 +148,14 @@ def list_audit(tenant_id=None, user=None, action=None, offset=0, limit=200):
     if action:
         where.append("action LIKE ?")
         args.append(f"%{action}%")
-    sql = "FROM audit" + (" WHERE " + " AND ".join(where) if where else "")
     with store.db() as c:
+        cases, ids, names = access.hidden_words(c)  # restricted cases of others
+        if cases:
+            where.append("coalesce(investigation, '') NOT IN (SELECT value FROM json_each(?))")
+            where.append("coalesce(target, '') NOT IN (SELECT value FROM json_each(?))")
+            where.append("NOT EXISTS (SELECT 1 FROM json_each(?) WHERE instr(coalesce(detail, ''), value))")
+            args += [json.dumps(sorted(cases)), json.dumps(sorted(ids | names)), json.dumps(sorted(ids))]
+        sql = "FROM audit" + (" WHERE " + " AND ".join(where) if where else "")
         total = c.execute("SELECT count(*) " + sql, args).fetchone()[0]
         rows = [dict(r) for r in c.execute("SELECT * " + sql + " ORDER BY id DESC LIMIT ? OFFSET ?",
                                            (*args, limit, offset))]
@@ -513,8 +522,12 @@ def list_jobs(tenant_id=None, agent_id=None, active=False, limit=300):
     with store.db() as c:
         rows = [dict(r) for r in c.execute("SELECT * FROM hx_jobs" + (" WHERE " + " AND ".join(where) if where else "")
                                            + " ORDER BY created DESC LIMIT ?", (*args, limit))]
+        no = access.hidden(c)
+        secret = {r["id"] for r in c.execute("SELECT id, investigation FROM cases") if r["investigation"] in no} if no else ()
     for r in rows:
         r["params"] = json.loads(r["params"] or "{}")
+        if r["case_id"] in secret:
+            r["case_id"] = None
     return rows
 
 

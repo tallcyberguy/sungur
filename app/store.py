@@ -20,6 +20,8 @@ import zipfile
 from contextlib import contextmanager
 from pathlib import Path
 
+from . import access
+
 # Everything Sungur writes (evidence, extracted files, databases, keys) is owner-only: evidence can hold
 # private keys and credentials, and other accounts on the host have no business reading it. Every service
 # imports this module, and the parsers it starts inherit the mask.
@@ -43,6 +45,7 @@ CREATE TABLE IF NOT EXISTS cases(
 CREATE TABLE IF NOT EXISTS investigations(
   id TEXT PRIMARY KEY, name TEXT, zip_name TEXT, created REAL, updated REAL,
   status TEXT DEFAULT 'open', notes TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS restricted_gone(id TEXT PRIMARY KEY, owner TEXT, people TEXT);
 CREATE TABLE IF NOT EXISTS stages(
   case_id TEXT, stage TEXT, status TEXT, started REAL, ended REAL, message TEXT,
   PRIMARY KEY(case_id, stage));
@@ -74,6 +77,13 @@ CASE_COLUMNS = {"investigation": "TEXT", "host_dir": "TEXT", "zip_path": "TEXT",
                 # disk images only: parse the whole file system (1) instead of the triage artifact set (0)
                 "disk_full": "INTEGER DEFAULT 0"}
 CASE_STATUSES = ("open", "in review", "closed")
+# the case record of an investigation (casefile.py)
+INVESTIGATION_COLUMNS = {"number": "TEXT", "customer": "TEXT", "itsm": "TEXT DEFAULT ''", "severity": "TEXT DEFAULT ''",
+                         "classification": "TEXT DEFAULT ''", "owner": "TEXT DEFAULT ''", "reviewer": "TEXT DEFAULT ''",
+                         "phase": "TEXT DEFAULT ''", "outcome": "TEXT DEFAULT ''", "approver": "TEXT DEFAULT ''",
+                         "closed": "REAL", "closed_by": "TEXT", "created_by": "TEXT",
+                         # only the owner and these people (JSON list of user names) see the case: access.py
+                         "restricted": "INTEGER DEFAULT 0", "people": "TEXT DEFAULT '[]'"}
 
 
 def init():
@@ -85,10 +95,14 @@ def init():
         pass  # not the owner (unusual bind-mount setups); the umask still covers new files
     with db() as c:
         c.executescript(SCHEMA)
-        have = {r["name"] for r in c.execute("PRAGMA table_info(cases)")}
-        for col, typ in CASE_COLUMNS.items():
-            if col not in have:
-                c.execute(f"ALTER TABLE cases ADD COLUMN {col} {typ}")
+        c.execute("BEGIN IMMEDIATE")  # web and worker start at the same time
+        for table, columns in (("cases", CASE_COLUMNS), ("investigations", INVESTIGATION_COLUMNS)):
+            have = {r["name"] for r in c.execute(f"PRAGMA table_info({table})")}
+            for col, typ in columns.items():
+                if col not in have:
+                    c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
+        c.execute("CREATE UNIQUE INDEX IF NOT EXISTS investigation_number ON investigations(number)")
+        c.execute("COMMIT")
         # cases from before case management: one investigation each, ZIP stays in the case folder
         for r in c.execute("SELECT * FROM cases WHERE investigation IS NULL").fetchall():
             iid = uuid.uuid4().hex[:12]
@@ -105,12 +119,12 @@ def inv_dir(iid: str) -> Path:
     return INVESTIGATIONS / iid
 
 
-def new_investigation(name: str, zip_name: str) -> str:
+def new_investigation(name: str, zip_name: str, user=None) -> str:
     iid = uuid.uuid4().hex[:12]
     now = time.time()
     with db() as c:
-        c.execute("INSERT INTO investigations(id,name,zip_name,created,updated,status,notes) VALUES(?,?,?,?,?,'open','')",
-                  (iid, name, zip_name, now, now))
+        c.execute("INSERT INTO investigations(id,name,zip_name,created,updated,status,notes,created_by) VALUES(?,?,?,?,?,'open','',?)",
+                  (iid, name, zip_name, now, now, user))
     return iid
 
 
@@ -423,10 +437,11 @@ def drop_stage(sid: str):
 def find_evidence(sha256: str) -> list:
     """Cases made from a file with this hash, with their investigation's name."""
     with db() as c:
+        no = access.hidden(c)
         return [dict(r) for r in c.execute(
             "SELECT c.id, c.host, c.name, c.investigation, i.name AS investigation_name FROM cases c "
             "LEFT JOIN investigations i ON i.id = c.investigation WHERE c.evidence_sha256=? ORDER BY c.created",
-            (sha256,))]
+            (sha256,)) if r["investigation"] not in no]
 
 
 def _is_evtx(path) -> bool:
@@ -477,7 +492,7 @@ def add_evidence(files, investigation="", title="", password=None, user=None, fo
         f.unlink()
     if encrypted:
         save_password(path, password)
-    iid = investigation or new_investigation((title or "").strip()[:200] or path.stem, path.name)
+    iid = investigation or new_investigation((title or "").strip()[:200] or path.stem, path.name, user)
     return iid, cases_for_evidence(iid, path, kind, layout, disk_full=disk_full, evidence_sha256=sha,
                                    evidence_size=path.stat().st_size, uploaded_by=user)
 
@@ -617,20 +632,35 @@ def move_case(cid: str, investigation: str, title=""):
     update_case(cid, investigation=investigation, host_id=None, host_manual=0)
     finish_case(cid)
     old = get_investigation(c["investigation"])
-    if old and not investigation_case_count(old["id"]) and not (old["notes"] or "").strip():
+    if old and is_bare(old):
         delete_investigation(old["id"])  # nothing left in it, not even notes
     return investigation
+
+
+def is_bare(inv) -> bool:
+    """No collection, no notes and nothing on the case record: made by dropping a file, and the file is gone."""
+    return not investigation_case_count(inv["id"]) and not (inv["notes"] or "").strip() and not inv["restricted"] \
+        and not any(inv[k] for k in ("number", "customer", "itsm", "severity", "classification", "owner", "outcome"))
 
 
 def get_investigation(iid: str):
     with db() as c:
         row = c.execute("SELECT * FROM investigations WHERE id=?", (iid,)).fetchone()
-    return dict(row) if row else None
+        return dict(row) if row and iid not in access.hidden(c) else None
+
+
+def visible(any_id) -> bool:
+    """False for the id of a restricted case of others, or of a collection in one."""
+    with db() as c:
+        no = access.hidden(c)
+        r = c.execute("SELECT investigation FROM cases WHERE id=?", (any_id,)).fetchone() if no else None
+    return any_id not in no and not (r and r["investigation"] in no)
 
 
 def list_investigations():
     with db() as c:
-        invs = [dict(r) for r in c.execute("SELECT * FROM investigations ORDER BY created DESC")]
+        no = access.hidden(c)
+        invs = [dict(r) for r in c.execute("SELECT * FROM investigations ORDER BY created DESC") if r["id"] not in no]
         cases = [dict(r) for r in c.execute("SELECT * FROM cases ORDER BY host, created")]
     by = {}
     for k in cases:
@@ -658,6 +688,8 @@ def update_investigation(iid: str, **fields):
 def delete_investigation(iid: str):
     folder = inv_dir(iid)
     with db() as c:
+        # the audit log still names it: keep who may read those entries
+        c.execute("INSERT OR REPLACE INTO restricted_gone SELECT id, owner, people FROM investigations WHERE id=? AND restricted=1", (iid,))
         c.execute("DELETE FROM investigations WHERE id=?", (iid,))
         paths = [r["zip_path"] for r in c.execute("SELECT DISTINCT zip_path FROM cases WHERE zip_path IS NOT NULL")]
     if not any(folder in Path(p).parents for p in paths):  # older evidence lives here; its case may have moved
@@ -709,7 +741,7 @@ def queue_case(cid: str, scope: str = "full"):
 def get_case(cid: str):
     with db() as c:
         row = c.execute("SELECT * FROM cases WHERE id=?", (cid,)).fetchone()
-        if not row:
+        if not row or row["investigation"] in access.hidden(c):
             return None
         stages = c.execute("SELECT stage,status,started,ended,message FROM stages WHERE case_id=?",
                            (cid,)).fetchall()
@@ -722,7 +754,8 @@ def get_case(cid: str):
 
 def list_cases():
     with db() as c:
-        return [dict(r) for r in c.execute("SELECT * FROM cases ORDER BY created DESC")]
+        no = access.hidden(c)
+        return [dict(r) for r in c.execute("SELECT * FROM cases ORDER BY created DESC") if r["investigation"] not in no]
 
 
 def delete_case(cid: str):

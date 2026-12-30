@@ -24,6 +24,7 @@ function answersTable(hosts) {
     h("td", { class: "small wrap" }, a.missing.length ? h("div", {}, `Missing: ${a.missing.join(", ")}`) : null,
       a.since ? h("div", {}, `Goes back only to ${a.since.slice(0, 16)} UTC (${a.since_source})`) : null)))
     : [h("tr", {}, h("td", {}, h("b", {}, x.host)), h("td", { class: "muted small", colspan: 3 }, "Not worked out: Trellix HX package, or not parsed yet"))]));
+  if (!hosts.length) return h("div", { class: "muted" }, "No evidence yet.");
   return h("table", { class: "t" }, h("tr", {}, [...(hosts[0].host ? ["Host"] : []), "Question", "Evidence", "Limits"].map((t) => h("th", {}, t))), rows);
 }
 

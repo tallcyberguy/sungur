@@ -106,6 +106,6 @@ class Report(Base):
 
     def test_deleted_with_the_investigation(self):
         report.save(self.iid, report.Head(title="t"), req())
-        main.delete_investigation(self.iid)
+        main.delete_investigation(self.iid, req("root"))
         with store.db() as c:
             self.assertEqual(c.execute("SELECT count(*) FROM investigation_reports").fetchone()[0], 0)

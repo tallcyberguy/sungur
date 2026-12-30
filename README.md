@@ -296,6 +296,33 @@ The Timeline tab filters the way Kibana Discover does:
 - Histogram: click a bar to zoom into it, or press and drag across bars to select any range (Esc cancels). **Zoom out**
   steps back through earlier ranges; **All time** resets.
 
+## Case record
+
+An investigation is a case. **Open a case** on the Cases page makes one before there is any evidence; dropping files still makes
+one too, and **Edit** on its Overview tab fills in the record later.
+
+- **Number:** `1121-ACME-2027-001`: day of opening in Turkish time (month and day), customer code, year, and a counter per customer
+  and year. It is given with the first customer and never changes, also when the customer is corrected. A deleted case's number is not used again.
+- **Customers** are kept by an admin under Administration > Customers. The code cannot be changed, because it is in the numbers.
+- **Closing** needs an outcome (resolved, false positive, handed over to IT, not confirmed). With a number it also needs a severity, and
+  P1 and P2 need the name of the person who approved it. Sungur keeps that name, it does not ask that person.
+- **A closed case is read only**, for admins too: evidence, marks, IOCs, conclusions, notes. Only an admin opens it again, with a reason.
+  Investigations that were already closed before this version are locked as well.
+- Only an admin deletes a case. An analyst can delete a collection; the case stays, unless it never had more than that one file.
+- **Related cases** are linked by number, with a reason.
+
+### Restricted cases
+
+Everybody who signs in sees every case. A case marked **Restricted** is seen only by its owner and the people ticked on it. For everybody
+else, admins included, it does not exist: lists, IOCs ("also in"), search, dashboard, exports and the audit log leave it out, and its
+address answers "not found". Only the owner changes who sees it. It cannot be sent to IRIS.
+
+- Open the case as restricted first, then add the files to it. A file dropped into a new investigation is visible until you restrict it.
+- What is outside the case stays visible: files in the inbox, and HX alerts, acquisitions, sweeps and containment of its hosts.
+- A gap in the case numbers can be seen, for example 002 without 001.
+- Whoever has access to the server can read everything in `data/`. When the owner's account is gone, that person lets someone in:
+  `docker compose exec web python -m app.casefile allow <case number> <user>`
+
 ## All hosts of an investigation together
 
 Click the name of an investigation on the Cases page, or **Timeline** and **Connections** beside it.

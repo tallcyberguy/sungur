@@ -198,8 +198,8 @@ async function iocView(iid) {
       }, title: !d.keyed ? "Add a key on Administration > Settings first" : `Asks VirusTotal and AbuseIPDB. Only public IPs and hashes are sent, nothing with TLP:red.${look.length < use.length ? ` ${use.length - look.length} of ${use.length} are left out.` : ""}` }, `Look up threat intel (${look.length})`) : null,
       edit && d.hx ? h("button", { class: "small", disabled: !terms.size, title: "Opens a new HX sweep with these IOCs. You choose the tenants and start it there.", onclick: () => {
         if (terms.size > IOC_HX_MAX) { flash(msg, `One sweep takes ${IOC_HX_MAX} IOCs at most, these are ${terms.size}. Tick or filter fewer.`, "warn"); return; }
-        const cases = [...new Set(use.map((e) => e.case))];
-        hxSweepWith = { name: `IOCs: ${cases.length === 1 ? cases[0] : `${cases.length} cases`}`, terms: [...terms.values()] };
+        const cases = [...new Set(use.map((e) => e.case))], quiet = use.some((e) => d.restricted.includes(e.investigation));  // everybody sees sweeps
+        hxSweepWith = { name: quiet ? "IOCs" : `IOCs: ${cases.length === 1 ? cases[0] : `${cases.length} cases`}`, terms: [...terms.values()] };
         location.hash = "#/hx/sweeps";
       } }, `Sweep in HX (${terms.size})`) : null,
       h("button", { class: "small", title: "The IOCs with verdict, hosts, times and threat intel. Values are not defanged.", onclick: () => {

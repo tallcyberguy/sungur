@@ -71,7 +71,7 @@ class Lookup(Base):
         ti._set("bulk_cap", 2)
         r = iocapi.lookup(ask, req())
         self.assertEqual((r["queued"], r["over_cap"]), (2, 1))
-        main.delete_investigation(self.iid)  # what is still queued is not sent
+        main.delete_investigation(self.iid, req("root"))  # what is still queued is not sent
         self.assertEqual((ti.get_job(r["job"])["state"], self.queue()), ("cancelled", []))
 
 

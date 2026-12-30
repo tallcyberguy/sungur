@@ -222,7 +222,7 @@ class Lists(test_iris.Base):
         self.add("evil.exe")
         for c in next(i for i in store.list_investigations() if i["id"] == self.iid)["cases"]:
             store.delete_case(c["id"])
-        main.delete_investigation(self.iid)
+        main.delete_investigation(self.iid, req("root"))
         self.assertEqual(ioc.stored(self.iid), {})
 
     def test_command_in_the_host_note(self):

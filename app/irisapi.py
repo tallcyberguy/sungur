@@ -164,6 +164,8 @@ class SendReq(BaseModel):
 def send(iid: str, req: SendReq, request: Request):
     user = need(request, "analyst")
     inv, items, _ = investigation(iid)
+    if store.get_investigation(iid)["restricted"]:
+        raise HTTPException(409, "this case is restricted: IRIS would show it to others")
     if iris.active_job(iid):
         raise HTTPException(409, "this investigation is being sent already")
     by, out = {i["key"]: i for i in items}, []
