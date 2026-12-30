@@ -17,6 +17,7 @@ async function wordReport(inv) {
   function state(s) {
     if (s.built) return h("span", { class: "muted small" }, `${s.key === "versions" ? d.versions.length : s.count} ${WR_FROM[s.key][0]}`);
     const n = wrGaps(s.text);
+    if (s.logged && !n) return pill("from the response log", "ok");
     return !s.text ? pill("not written", "muted") : n ? pill(`${n} to fill in`, "warn") : pill("written", "ok");
   }
   function pictureRow(p) {
@@ -54,6 +55,7 @@ async function wordReport(inv) {
         return p;
       };
       area.addEventListener("change", save);
+      if (s.logged) parts.push(h("p", { class: "muted small" }, "The table comes from the response log. A text here stands above it. ", h("a", { href: invUrl(inv.id, "response") }, "Open the log")));
       parts.push(area, h("div", { class: "frow", style: "margin-top:6px" }, edit && s.draft ? h("button", { class: "small", title: "Text prefilled from the case, with «gaps» to fill in", onclick: () => {
         if (area.value.trim() && !confirm("Replace the text of this section with the draft?")) return;
         area.value = s.draft; area.rows = Math.min(22, s.draft.split("\n").length + 2); save();

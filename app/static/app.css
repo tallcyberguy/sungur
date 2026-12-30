@@ -651,3 +651,8 @@ table.ruletable td:nth-child(2) { width: 42%; min-width: 260px; }
 .pbedit { display: flex; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--line); }
 .pbfields { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 6px; } .pbfields .wide { flex: 1 1 100%; } .pbfields .wide input { width: 100%; box-sizing: border-box; }
 .pbtools { white-space: nowrap; }
+
+/* the Response tab */
+.logform textarea { width: 100%; box-sizing: border-box; resize: vertical; margin: 8px 0; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; }
+input[type=datetime-local] { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; }
+.logform input[type=text] { min-width: 180px; } .milestones td:first-child { width: 210px; }

@@ -411,13 +411,26 @@ HTML to get a PDF.
 - Nothing is looked up for the report. IOCs that are also in another investigation do not say so.
 - Every export is in the audit log.
 
+### Response log
+The **Response** tab of a case says what the team did and when: customer notifications, containment, eradication, recovery, and other entries such as
+decisions. All times on it are Turkish time.
+
+- **From Trellix HX by itself:** a request for containment or release can name the case. Once an admin approves it and the controller took it, the log has
+  it with both names. These facts cannot be changed, the text can. A case of a customer with another HX tenant cannot be chosen.
+- **Milestones:** attack started, detected, first response, confirmed, contained, back in service. The first notification comes from the log.
+- **Time limits** by severity for the first response, the first notification and the next status update (Administration > Time limits, admin). Sungur has none
+  of its own. They count from the detection, or from the opening of the case while no detection time is set; days are calendar days. The list of cases and
+  the dashboard show the ones that ran out.
+- Analysts write, viewers read, and every change is in the audit log. A closed case refuses new entries.
+
 ### Incident report in Word
 The **Report** tab also makes the report that goes to a customer, as a Word file in Turkish, with times in Turkish time.
 
 - **Built from the case, new each time:** hosts, the kill chain (supported conclusions by ATT&CK tactic, with their evidence rows), IOCs, chronology,
   evidence files with SHA-256, version history. Open and rejected conclusions stay out.
-- **Written by people:** summary, scope, notifications, classification, response times, diamond model, containment, eradication, recovery, root causes and
-  recommendations. **Insert draft from the case** fills in what the case knows and leaves `«gaps»`. Finished tasks become rows; their times are when the task
+- **Built from the response log:** notifications, response times, containment, eradication, recovery. A text can stand above each table; without entries
+  they are written like the sections below.
+- **Written by people:** summary, scope, classification, diamond model, root causes and recommendations. **Insert draft from the case** fills in what the case knows and leaves `«gaps»`. While the response log has nothing for containment, eradication or recovery, finished tasks become rows; their times are when the task
   was ticked off, so check them. Lines with `- ` become a list, lines in `| bars |` a table, text between ` ``` ` lines an evidence box.
 - **Pictures** (PNG, JPEG) with a caption are numbered in the order of the report.
 - **Versions:** drafts are 0.1, 0.2 and so on, final ones 1.0, 2.0. Each file is kept as it was made, with its SHA-256. A final version needs every section
@@ -763,6 +776,7 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/`, tick it and click **Imp
 | `app/combined.py`, `app/static/investigation.js` | All hosts of an investigation: overview, timeline and connections, API and pages |
 | `app/conclusions.py`, `app/static/conclusions.js` | Conclusions and questions of an investigation: storage and API; page and row panel |
 | `app/report.py` | Investigation report: collects the data, writes HTML and JSON |
+| `app/responselog.py`, `app/static/responselog.js` | What the team did in a case: log, milestones, time limits |
 | `app/wordreport.py`, `app/wordfile.py` | Incident report in Word: sections, versions, pictures; filling and checking a template |
 | `app/evidence.py`, `app/evidence.yaml` | Evidence strength of a conclusion, and what a collection can answer |
 | `app/artifact_notes.yaml` | What each artifact proves and does not prove |
@@ -780,7 +794,7 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/`, tick it and click **Imp
 
 ## Development
 
-Tests: `python -m unittest tests.test_ti tests.test_tihash tests.test_security tests.test_tls tests.test_users tests.test_mfa tests.test_evidence tests.test_iris tests.test_conclusions tests.test_evidence_weight tests.test_report tests.test_wordreport tests.test_linux tests.test_windows tests.test_usb_logs tests.test_hives tests.test_alert_groups tests.test_rule_approval tests.test_soarapi` (needs `requirements.txt`) and `node --test tests/toolbox.test.js`.
+Tests: `python -m unittest tests.test_ti tests.test_tihash tests.test_security tests.test_tls tests.test_users tests.test_mfa tests.test_evidence tests.test_iris tests.test_conclusions tests.test_evidence_weight tests.test_report tests.test_wordreport tests.test_responselog tests.test_linux tests.test_windows tests.test_usb_logs tests.test_hives tests.test_alert_groups tests.test_rule_approval tests.test_soarapi` (needs `requirements.txt`) and `node --test tests/toolbox.test.js`.
 CI runs both, plus `ruff check --select F`, on every pull request; the Security workflow adds Trivy and pip-audit.
 The Image scan workflow builds the Docker image and runs Trivy on it weekly and when the Dockerfile or `requirements.txt` changes.
 

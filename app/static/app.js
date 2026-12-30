@@ -95,6 +95,8 @@ async function route() {
       await customersPage();
     } else if (parts[0] === "playbooks") {
       await playbooksPage(parts[1], parts[2]);
+    } else if (parts[0] === "time-limits") {
+      await timeLimitsPage();
     } else {
       await home();
     }
@@ -149,7 +151,7 @@ async function home() {
     return h("div", { class: `inv ${inv.status === "closed" ? "closed" : ""}` },
       h("div", { class: "invhead" },
         h("a", { class: "invname", href: invUrl(inv.id), title: "All hosts together: timeline, connections, IOCs" }, h("b", {}, inv.name)),
-        inv.number ? h("span", { class: "mono small" }, inv.number) : null, sevPill(inv.severity), lockPill(inv), inv.status === "closed" ? null : taskPill(inv.tasks),
+        inv.number ? h("span", { class: "mono small" }, inv.number) : null, sevPill(inv.severity), lockPill(inv), inv.status === "closed" ? null : [taskPill(inv.tasks), limitPill(inv.limits_overdue)],
         inv.customer_name || inv.owner ? h("span", { class: "muted small" }, [inv.customer_name, inv.owner && `owner ${inv.owner}`, inv.phase].filter(Boolean).join(" · ")) : null,
         h("span", { class: "muted" }, `${plural(groups.length, "host")}${inv.cases.length > groups.length ? ` · ${plural(inv.cases.length, "collection")}` : ""} · ${done} done · ${when(inv.created)}`),
         h("div", { class: "spacer" }),

@@ -34,7 +34,7 @@ const NAV = [
   ["Trellix HX", [["#/hx", "Overview", "hx"], ["#/hx/alerts", "Alerts", "alerts"], ["#/hx/hosts", "Hosts", "hosts"],
     ["#/hx/acquisitions", "Acquisitions", "acq"], ["#/hx/sweeps", "IOC sweeps", "sweeps"],
     ["#/hx/searches", "Enterprise searches", "searches"], ["#/hx/rules", "Rules", "rules"], ["#/hx/containment", "Containment", "cont"]]],
-  ["Administration", [["#/hx/tenants", "Tenants", "tenants"], ["#/customers", "Customers", "customers"], ["#/playbooks", "Playbooks", "playbooks"], ["#/users", "Users", "users", "admin"], ["#/rules", "Detection rules", "detrules"], ["#/settings", "Settings", "settings"], ["#/hx/audit", "Audit log", "audit"]]],
+  ["Administration", [["#/hx/tenants", "Tenants", "tenants"], ["#/customers", "Customers", "customers"], ["#/playbooks", "Playbooks", "playbooks"], ["#/time-limits", "Time limits", "limits"], ["#/users", "Users", "users", "admin"], ["#/rules", "Detection rules", "detrules"], ["#/settings", "Settings", "settings"], ["#/hx/audit", "Audit log", "audit"]]],
 ];
 function navBuild() {
   const nav = $("#sidenav");
@@ -45,7 +45,7 @@ function navBuild() {
 }
 function navMark() {
   const hsh = location.hash || "#/";
-  const key = hsh.startsWith("#/settings") ? "settings" : hsh.startsWith("#/users") ? "users" : hsh.startsWith("#/customers") ? "customers" : hsh.startsWith("#/playbooks") ? "playbooks" : hsh.startsWith("#/rules") ? "detrules" : hsh.startsWith("#/dashboard") ? "dash" : hsh.startsWith("#/iocs") ? "iocs" : hsh.startsWith("#/case") || hsh.startsWith("#/inv/") || hsh === "#/" || hsh === "#" ? "cases"
+  const key = hsh.startsWith("#/settings") ? "settings" : hsh.startsWith("#/users") ? "users" : hsh.startsWith("#/customers") ? "customers" : hsh.startsWith("#/playbooks") ? "playbooks" : hsh.startsWith("#/time-limits") ? "limits" : hsh.startsWith("#/rules") ? "detrules" : hsh.startsWith("#/dashboard") ? "dash" : hsh.startsWith("#/iocs") ? "iocs" : hsh.startsWith("#/case") || hsh.startsWith("#/inv/") || hsh === "#/" || hsh === "#" ? "cases"
     : { "": "hx", alerts: "alerts", hosts: "hosts", host: "hosts", acquisitions: "acq", sweeps: "sweeps", sweep: "sweeps", searches: "searches", search: "searches", rules: "rules", containment: "cont", tenants: "tenants", audit: "audit" }[(hsh.split("/")[2] || "")];
   document.querySelectorAll("#sidenav a").forEach((a) => a.classList.toggle("active", a.dataset.key === key));
 }
@@ -325,9 +325,7 @@ async function hxHost(tid, aid) {
     h("div", { class: "frow" }, h("b", { style: "width:120px" }, "Containment"),
       pending ? h("span", {}, pill(`${pending.action} pending approval`, "warn"), ` requested by ${pending.requested_by}. `, h("a", { href: "#/hx/containment" }, "Containment queue ›"))
         : h("button", { class: /contain/.test(cstate || "") && cstate !== "normal" ? "" : "danger", onclick: () => {
-          const release = cstate && cstate !== "normal";
-          const reason = prompt(`${release ? "Release" : "Contain"} ${name}: reason (ticket, alert or finding). Another admin approves it on the Containment page.`);
-          if (reason) act(() => jsend("/api/hx/containment", { tenant_id: tid, agent_id: aid, action: release ? "release" : "contain", reason }));
+          containDialog(tid, aid, name, !!cstate && cstate !== "normal", () => { reload(); navBadges(); }).catch((e) => err(msg, e));
         } }, cstate && cstate !== "normal" ? "Request release" : "Request containment")),
     msg) : null;
   const acq = [...(d.jobs || []).map((j) => ({ when: j.created, kind: j.kind, what: j.kind === "file" ? j.params.path : j.params.req_timestamp ? `around ${j.params.req_timestamp}` : "standard", state: j.state, by: j.params.imported ? `${j.params.original_actor || "HX console"} → ${j.requested_by}` : j.requested_by, src: j.params.imported ? "Imported" : "Sungur", job: j })),
@@ -513,14 +511,16 @@ function containTable(rows, onChange) {
     rows.map((r) => h("tr", {},
       h("td", { class: "small" }, when(r.requested_at)), h("td", {}, r.tenant || ""),
       h("td", {}, h("a", { href: `#/hx/host/${r.tenant_id}/${r.agent_id}` }, r.hostname || r.agent_id)),
-      h("td", {}, pill(r.action, r.action === "contain" ? "bad" : "ok")), h("td", { class: "small", style: "max-width:300px" }, r.reason),
+      h("td", {}, pill(r.action, r.action === "contain" ? "bad" : "ok")), h("td", { class: "small", style: "max-width:300px" }, r.reason, r.case ? h("div", {}, h("a", { href: invUrl(r.case.id, "response") }, r.case.number || r.case.name)) : null),
       h("td", { class: "muted" }, r.requested_by), h("td", {}, pill(r.state, STATE_CLS(r.state))),
       h("td", { class: "muted small" }, r.decided_by ? `${r.decided_by} · ${when(r.decided_at)}` : "", r.message ? h("div", {}, r.message) : null),
       h("td", { class: "num" }, r.state !== "pending" ? null : [
         can("admin") && !(ME.four_eyes && r.requested_by === ME.user) ? h("button", { class: "primary", onclick: async (e) => {
           if (!confirm(`${r.action === "contain" ? "CONTAIN" : "RELEASE"} ${r.hostname} (${r.tenant}) now?\n\nReason: ${r.reason}`)) return;
           e.target.disabled = true;
-          try { await jsend(`/api/hx/containment/${r.id}/approve`); } catch (x) { err(msg, x); }
+          let x;
+          try { x = await jsend(`/api/hx/containment/${r.id}/approve`); } catch (y) { err(msg, y); }
+          if (x && x.logged === false) alert("Done on the controller, but not written into the response log of the case (closed, deleted or an error). Add it by hand.");
           onChange(); navBadges();
         } }, "Approve") : null,
         can("admin") && r.requested_by !== ME.user ? h("button", { onclick: async () => { const why = prompt("Reason for rejecting"); if (why === null) return; await jsend(`/api/hx/containment/${r.id}/reject`, { reason: why }); onChange(); navBadges(); } }, "Reject") : null,

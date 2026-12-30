@@ -13,7 +13,7 @@ import duckdb
 
 from . import test_iris
 
-from app import access, auth, casefile, conclusions, hxstore, iocseen, main, store, ti  # noqa: E402
+from app import access, auth, casefile, conclusions, hxstore, iocseen, main, responselog, store, ti  # noqa: E402
 
 ROLES = {"ayse": "analyst", "mert": "analyst", "deniz": "viewer", "root": "admin", "other": "admin"}
 SECRET = ("Quiet matter", "HOST-QUIET", "quiet.example.net", "0101-QUIETCO", "quiet-file.zip")
@@ -55,9 +55,9 @@ def call(user, method, url, body=None):
 class Base(test_iris.Base):
     def setUp(self):
         super().setUp()
-        casefile.init(), conclusions.init()
+        casefile.init(), conclusions.init(), responselog.init()
         with store.db() as c:
-            for t in ("customers", "case_counters", "case_relations", "restricted_gone", "conclusions", "conclusion_rows", "hx_jobs", "ti_jobs"):
+            for t in ("customers", "case_counters", "case_relations", "restricted_gone", "conclusions", "conclusion_rows", "hx_jobs", "ti_jobs", "hx_contain", "response_log", "response_times", "response_limits"):
                 c.execute(f"DELETE FROM {t}")
         rank = {"viewer": 0, "analyst": 1, "admin": 2}
         for p in (mock.patch.object(auth, "account", account), mock.patch.object(auth, "accounts", lambda: dict.fromkeys(ROLES, "x")),

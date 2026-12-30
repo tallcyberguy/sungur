@@ -274,7 +274,7 @@ function render(root, d, p, shownTenant) {
     tile("Acquisitions running", nfmt(k.active_jobs), `${nfmt(k.running_sweeps)} sweeps running`, { href: "#/hx/acquisitions", icon: "⇩" }),
     tile("Detection rules", nfmt(k.rules_active), `${nfmt(k.rule_deployments)} tenant deployments`, { href: "#/hx/rules", icon: "⚑" }),
     tile("Tenants healthy", `${k.tenants_ok}/${k.tenants}`, k.stale.length ? `not syncing: ${k.stale.join(", ")}` : "all syncing", { href: "#/hx/tenants", tone: k.stale.length ? "t-warn" : "t-ok", icon: "◉" }),
-    tile("Open cases", nfmt(k.cases_open), `${k.tasks_overdue ? `${nfmt(k.tasks_overdue)} overdue tasks · ` : ""}${nfmt((k.findings_open.critical || 0) + (k.findings_open.high || 0))} critical/high findings`, { href: "#/", tone: k.tasks_overdue ? "t-warn" : "", icon: "▣" }));
+    tile("Open cases", nfmt(k.cases_open), `${k.tasks_overdue ? `${nfmt(k.tasks_overdue)} overdue tasks · ` : ""}${k.limits_overdue ? `${nfmt(k.limits_overdue)} past a time limit · ` : ""}${nfmt((k.findings_open.critical || 0) + (k.findings_open.high || 0))} critical/high findings`, { href: "#/", tone: k.tasks_overdue || k.limits_overdue ? "t-warn" : "", icon: "▣" }));
 
   // ---- alerts over time, stacked by tenant (fold past 8 into Other)
   const series = d.tenants.filter((t) => t.slot).map((t) => ({ name: t.name, color: slot(t), values: t.series, total: t.period }));

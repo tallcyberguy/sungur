@@ -3,6 +3,8 @@
 - Tables, the kill chain and the case data are always built new from the case. Written sections are stored as text and never overwritten.
 - Only conclusions that are "supported" get into the kill chain. What is left out is said on the page, not in the file.
 - Times in the report are Turkish time; evidence is stored in UTC.
+- What was done and who was told, with the times, comes from the response log (responselog.py); a text can stand above it. Without
+  entries these sections are written like the others.
 - A version is kept as it was sent out: the file itself, with its SHA-256.
 
 The report is in Turkish. Roles: viewer reads and downloads versions; analyst writes; admin changes the template.
@@ -18,7 +20,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel
 
-from . import casefile, casetasks, combined, conclusions, hxstore, report, store, wordfile
+from . import casefile, casetasks, combined, conclusions, hxstore, report, responselog, store, wordfile
 from .casefile import TRT, trt
 from .hxapi import need
 
@@ -43,6 +45,7 @@ SECTIONS = {
     "eradication": ("7. Yok etme", 1), "recovery": ("8. Kurtarma", 1), "root_causes": ("9.1. Kök nedenler", 2), "recommendations": ("9.2. Öneriler", 2)}
 BUILT = ("versions", "systems", "kill_chain", "iocs", "timeline", "evidence")
 WRITTEN = [k for k in SECTIONS if k not in BUILT]
+LOGGED = {"notifications": "notification", "containment": "containment", "eradication": "eradication", "recovery": "recovery"}  # section: kind of entry
 VALUES = {"customer": "Müşteri", "case_name": "Vaka", "case_number": "Vaka no", "itsm": "ITSM no", "severity": "Önem derecesi", "class": "Rapor sınıfı",
           "case_class": "Olay sınıfı", "playbook": "Playbook", "opened": "Vaka açılışı (TRT)", "date": "Rapor tarihi", "version": "Sürüm", "author": "Yazan",
           "owner": "Vaka sahibi", "reviewer": "Kontrol eden", "approver": "Onaylayan"}
@@ -57,6 +60,8 @@ IOC_TYPES = {"ip": "IP", "domain": "Alan adı", "url": "URL", "email": "E-posta"
              "filename": "Dosya adı", "file-path": "Dosya yolu", "regkey": "Kayıt defteri"}
 VERDICTS = {"confirmed": "doğrulandı", "suspicious": "şüpheli", "": "işaretli delilden"}  # benign ones are not in the report
 KINDS = {"Event logs": "Windows olay günlükleri", "Trellix HX triage": "Trellix HX triage", "Evidence": "Delil dosyası"}
+PHASES_TR = {"started": "İlk şüpheli etkinlik", "detected": "Tespit", "opened": "Vaka açılışı", "responded": "İlk müdahale", "confirmed": "Olayın doğrulanması",
+             "informed": "Müşteriye ilk bildirim", "contained": "Sınırlandırma tamamlandı", "recovered": "Hizmete dönüş"}
 NARROW = ("red", "amber+strict")  # TLP: worth a word before the report goes to a customer
 
 
@@ -101,7 +106,11 @@ def gather(iid):
             r["summary"] = fix(r["summary"])
     for m in marks:
         m["title"], m["summary"] = fix(m["title"]), fix(m["summary"])
-    return {"inv": store.get_investigation(iid), "record": casefile.public(store.get_investigation(iid)), "hosts": hosts, "marks": marks,
+    team = responselog.state(store.get_investigation(iid))
+    for e in team["entries"]:
+        for k in ("text", "who", "approver", "contact"):
+            e[k] = fix(e[k])
+    return {"response": team, "inv": store.get_investigation(iid), "record": casefile.public(store.get_investigation(iid)), "hosts": hosts, "marks": marks,
             "supported": [x for x in items if x["status"] == "supported"], "open": sum(x["status"] == "open" for x in items),
             "iocs": iocs, "tasks": casetasks.listing(iid),
             "not_ready": [c["host"] or c["zip_name"] for c in inv["cases"] if store.case_db(c["id"]) is None]}
@@ -192,6 +201,35 @@ def _evidence(d):
     return [("table", ["Delil", "Sistem / tür", "Toplama (TRT)", "SHA-256"], rows, [25, 20, 17, 38])] if rows else NONE
 
 
+def phases(d):
+    """{milestone: epoch} for the table of response times; empty while nobody set one or notified the customer."""
+    r = d["response"]
+    at = {m["key"]: m["at"] for m in r["milestones"] if m["at"]} | ({"informed": r["informed"]} if r["informed"] else {})
+    return at and {**at, "opened": r["opened"]}
+
+
+def _span(minutes):
+    parts = [(minutes // 1440, "gün"), (minutes // 60 % 24, "sa"), (minutes % 60, "dk")]
+    return " ".join(f"{n} {u}" for n, u in parts if n) or "0 dk"
+
+
+def logged(d, k):
+    """The table of a section that comes from the response log; [] when there is nothing for it."""
+    if k == "response_times":
+        at = phases(d)
+        found = at.get("detected")
+        # whole minutes on both sides, so that the difference is the one a reader gets from the two times
+        return [("table", ["Aşama", "Tarih / Saat (TRT)", "Tespitten itibaren"], [
+            [name, trt(at[p]), _span(int(at[p] // 60 - found // 60)) if found and p != "detected" and at[p] >= found else ""]
+            for p, name in sorted(((p, name) for p, name in PHASES_TR.items() if p in at), key=lambda x: at[x[0]] // 60)], [40, 32, 28])] if at else []
+    rows = [e for e in d["response"]["entries"] if e["kind"] == LOGGED.get(k)]
+    if not rows:
+        return []
+    if k == "notifications":
+        return [("table", ["Zaman (TRT)", "Bildirim", "Kime / nasıl", "Bildiren"], [[e["at_trt"], e["text"], e["contact"], e["who"]] for e in rows], [18, 42, 24, 16])]
+    return [("table", ["Tarih / Saat (TRT)", "İşlem", "Uygulayan", "Onaylayan"], [[e["at_trt"], e["text"], e["who"], e["approver"]] for e in rows], [18, 48, 17, 17])]
+
+
 # ---------------- first texts for the written sections ----------------
 
 def _table_text(head, rows): return "\n".join("| " + " | ".join(flat(c).replace("|", "/") for c in r) + " |" for r in [head, *rows])
@@ -213,7 +251,7 @@ def drafts(d):
     infra = ", ".join(report._defang(e["value"], e["type"]) for e in d["iocs"]["iocs"] if e["type"] in ("ip", "domain", "url"))[:1500]
     how = next((x["title"] for x in d["supported"] if x["kind"] == "initial-access"), "«ilk erişim»")
     books = ", ".join(p["title"] for p in d["tasks"]["playbooks"])
-    return {
+    out = {
         "summary": f"{who} sistemlerinde «olayın tek cümlelik özeti» tespit edilmiştir. «Nasıl tespit edildi, müşteriye ne zaman bildirildi.»\n\n"
                    f"«Saldırgan nasıl girdi ve ne yaptı.»\n\n«Etki: veri sızdırıldığına dair kanıt var mı, yok mu.»\n\n"
                    f"Doğrulanan etkinlik aralığı: {first or '«başlangıç»'} – {last or '«bitiş»'} (TRT).",
@@ -230,6 +268,7 @@ def drafts(d):
         "containment": _done(d, "containment"), "eradication": _done(d, "eradication"), "recovery": _done(d, "recovery"),
         "root_causes": "- «olaya imkân veren yapılandırma veya süreç eksikliği»",
         "recommendations": _table_text(["#", "Öneri", "Öncelik", "Sorumlu", "Hedef tarih"], [["1", "«öneri»", "«Yüksek / Orta / Düşük»", "«sorumlu»", "«tarih»"]])}
+    return {k: "" if logged(d, k) else v for k, v in out.items()}  # the log says it already
 
 
 # ---------------- written text to blocks ----------------
@@ -325,13 +364,18 @@ def problems(d, said, names):
     for k in WRITTEN:
         if k not in names:
             continue
-        text = (said.get(k) or {}).get("text") or ""
-        if not text:
+        text, table = (said.get(k) or {}).get("text") or "", logged(d, k)
+        if table and re.search(r"^\s*\|", text, re.M):
+            know.append(f"{SECTIONS[k][0]}: has a table in its text and the one from the response log. Check that nothing is said twice")
+        if not text and not table:
             stop.append(f"{SECTIONS[k][0]}: not written yet")
         elif n := len(GAP.findall(text)):
             stop.append(f"{SECTIONS[k][0]}: {n} «gap{'s' if n > 1 else ''}» to fill in")
     if not d["record"]["reviewer"]:
         stop.append("The case has no reviewer (Edit on the Overview tab)")
+    if "response_times" in names and (at := phases(d)) and (gone := [responselog.TIMES[k].lower() for k in responselog.TIMES if k not in at]
+                                                             + ([] if "informed" in at else ["customer first notified"])):
+        know.append(f"{SECTIONS['response_times'][0]}: without a time, so not in the table: {', '.join(gone)}")
     if d["not_ready"]:
         know.append(f"Not parsed yet, so not in the report: {', '.join(d['not_ready'])}")
     if d["open"]:
@@ -353,7 +397,7 @@ def build(d, said, have, label, final, user):
         if k in make:
             blocks[k] = make[k](d)
         elif k != "versions":
-            blocks[k] = markup((said.get(k) or {}).get("text")) or [("text", "«Bu bölüm henüz yazılmadı.»")]
+            blocks[k] = markup((said.get(k) or {}).get("text")) + logged(d, k) or [("text", "«Bu bölüm henüz yazılmadı.»")]
     blocks["versions"] = [("table", ["Sürüm", "Tarih", "Yazan", "Açıklama"], [
         [v["label"] + ("" if v["final"] else " (taslak)"), v["made_trt"][:10], v["author"], v["note"]] for v in have], [18, 17, 25, 40])]
     figure = 0
@@ -389,7 +433,7 @@ def page(iid: str):
     stop, know = problems(d, said, names)
     counts = {"systems": len(d["hosts"]), "kill_chain": len(d["supported"]), "iocs": len(d["iocs"]["iocs"]), "timeline": len(events(d)),
               "evidence": sum(len(h["collections"]) for h in d["hosts"]), "versions": len(versions(iid))}
-    return {"sections": [{"key": k, "title": h, "in_template": k in names, "built": k in BUILT, "count": counts.get(k), "draft": first.get(k),
+    return {"sections": [{"key": k, "title": h, "in_template": k in names, "built": k in BUILT, "count": counts.get(k), "draft": first.get(k), "logged": bool(logged(d, k)),
                           **({"text": "", "updated": None, "updated_by": None} | {x: said[k][x] for x in ("text", "updated", "updated_by")} if k in said
                              else {"text": "", "updated": None, "updated_by": None})} for k, (h, _) in SECTIONS.items()],
             "pictures": pictures(iid), "versions": versions(iid), "stop": stop, "know": know, "techniques": techniques(d),
