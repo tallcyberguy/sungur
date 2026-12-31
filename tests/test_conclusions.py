@@ -6,15 +6,15 @@ import duckdb
 import yaml
 from fastapi import HTTPException
 
-from . import test_iris
-from .test_iris import req
+from . import base
+from .base import req
 
 from app import conclusions as con, hxstore, main, store  # noqa: E402
 
 ROW = con.RowReq
 
 
-class Base(test_iris.Base):
+class Base(base.Base):
     def setUp(self):
         super().setUp()
         con.init()

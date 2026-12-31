@@ -7,7 +7,7 @@ from unittest import mock
 import duckdb
 
 from .test_conclusions import ROW, Base
-from .test_iris import req
+from .base import req
 
 from app import conclusions as con, hxstore, main, report, store, ti  # noqa: E402
 

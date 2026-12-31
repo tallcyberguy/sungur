@@ -6,7 +6,7 @@
 - Verdict "benign" means "not an IOC": the value stays out, also when it is found again.
 
 Values are written by attackers. A value with <, >, a quote or control characters is refused: no real indicator needs
-them, and DFIR-IRIS shows values in places where they could do harm.
+them, and the systems a list is copied to may show values in places where they could do harm.
 """
 import ipaddress
 import json
@@ -170,7 +170,7 @@ def _internal_name(name, own_domains):
 
 
 def warning(kind, value, own_domains=()):
-    """Why this value should not go to IRIS by itself: IRIS modules may look up a new IOC on the internet."""
+    """Why this value should not be shared without a look: whoever gets it may look it up on the internet."""
     host = value
     if kind == "url":
         u = urlsplit(value)
@@ -219,7 +219,7 @@ def _strings(value, column=""):
 
 def indicators(row, node="", own_domain=""):
     """{value: kind} of the file hashes, public IPs and domains in an evidence row. Private addresses and internal
-    names stay out: IRIS modules may look up every new IOC on the internet."""
+    names stay out: they are no indicators, and whoever gets the list may look them up on the internet."""
     out = {}
 
     def add(value, kind):

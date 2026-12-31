@@ -4,7 +4,7 @@ import unittest
 import duckdb
 
 from .test_conclusions import ROW, Base
-from .test_iris import req
+from .base import req
 
 from app import conclusions as con, evidence as ev, main, store  # noqa: E402
 

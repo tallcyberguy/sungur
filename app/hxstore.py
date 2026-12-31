@@ -74,6 +74,8 @@ def init():
     HX_DIR.mkdir(parents=True, exist_ok=True)
     with store.db() as c:
         c.executescript(SCHEMA)
+        for t in ("settings", "links", "items", "declined", "jobs"):  # the DFIR-IRIS connector is gone, its API key goes too
+            c.execute(f"DROP TABLE IF EXISTS iris_{t}")
         have = {r[1] for r in c.execute("PRAGMA table_info(hx_jobs)")}
         if "investigation" not in {r[1] for r in c.execute("PRAGMA table_info(audit)")}:  # added with restricted cases
             c.execute("ALTER TABLE audit ADD COLUMN investigation TEXT")

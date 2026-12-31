@@ -8,7 +8,7 @@ from unittest import mock
 from fastapi import HTTPException
 
 from . import test_iocseen  # first: it sets the data folder that app reads when it is imported
-from .test_iris import req
+from .base import req
 
 from app import hxapi, hxclient, hxstore, hxsync, iocapi, main, store, ti
 

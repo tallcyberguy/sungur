@@ -6,7 +6,7 @@ from datetime import datetime
 import duckdb
 
 from .test_conclusions import ROW, Base
-from .test_iris import req
+from .base import req
 
 from app import conclusions as con, evidence as ev, store  # noqa: E402
 from app.pipeline import detect, registry, usb  # noqa: E402
