@@ -306,6 +306,12 @@ one too, and **Edit** on its Overview tab fills in the record later.
 - **Customers** are kept by an admin under Administration > Customers. The code cannot be changed, because it is in the numbers.
 - **Closing** needs an outcome (resolved, false positive, handed over to IT, not confirmed). With a number it also needs a severity, and
   P1 and P2 need the name of the person who approved it. Sungur keeps that name, it does not ask that person.
+- **Closing check:** the closing dialog lists what is still open. Sungur looks by itself at failed collections, hosts still contained on HX,
+  unfinished tasks, open conclusions, evidence without a collector, a missing final report (P1 to P3), and response times and lessons learned (P1 and P2).
+  People tick the closing criteria of the playbook; each tick keeps the name and time. Any analyst can close a case with open points, but only with a
+  closing note. The note and the open points stay on the case and in the audit log.
+- After a false positive or a case that was not confirmed, only collections, contained hosts and tasks are looked at.
+- **Lessons learned** (Overview tab or the closing dialog): date, who took part, what went well, what to improve. They are not in the Word report.
 - **A closed case is read only**, for admins too: evidence, marks, IOCs, conclusions, notes. Only an admin opens it again, with a reason.
   Investigations that were already closed before this version are locked as well.
 - Only an admin deletes a case. An analyst can delete a collection; the case stays, unless it never had more than that one file.
@@ -793,6 +799,7 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/`, tick it and click **Imp
 | `app/report.py` | Investigation report: collects the data, writes HTML and JSON |
 | `app/responselog.py`, `app/static/responselog.js` | What the team did in a case: log, milestones, time limits |
 | `app/custody.py`, `app/static/custody.js` | Chain of custody: evidence register and handovers |
+| `app/closing.py`, `app/static/closing.js` | Closing a case: open points, closing criteria, lessons learned |
 | `app/wordreport.py`, `app/wordfile.py` | Incident report in Word: sections, versions, pictures; filling and checking a template |
 | `app/evidence.py`, `app/evidence.yaml` | Evidence strength of a conclusion, and what a collection can answer |
 | `app/artifact_notes.yaml` | What each artifact proves and does not prove |
@@ -810,7 +817,7 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/`, tick it and click **Imp
 
 ## Development
 
-Tests: `python -m unittest tests.test_ti tests.test_tihash tests.test_security tests.test_tls tests.test_users tests.test_mfa tests.test_evidence tests.test_iris tests.test_conclusions tests.test_evidence_weight tests.test_report tests.test_wordreport tests.test_responselog tests.test_custody tests.test_linux tests.test_windows tests.test_usb_logs tests.test_hives tests.test_alert_groups tests.test_rule_approval tests.test_soarapi` (needs `requirements.txt`) and `node --test tests/toolbox.test.js`.
+Tests: `python -m unittest tests.test_ti tests.test_tihash tests.test_security tests.test_tls tests.test_users tests.test_mfa tests.test_evidence tests.test_iris tests.test_conclusions tests.test_evidence_weight tests.test_report tests.test_wordreport tests.test_responselog tests.test_custody tests.test_closing tests.test_linux tests.test_windows tests.test_usb_logs tests.test_hives tests.test_alert_groups tests.test_rule_approval tests.test_soarapi` (needs `requirements.txt`) and `node --test tests/toolbox.test.js`.
 CI runs both, plus `ruff check --select F`, on every pull request; the Security workflow adds Trivy and pip-audit.
 The Image scan workflow builds the Docker image and runs Trivy on it weekly and when the Dockerfile or `requirements.txt` changes.
 

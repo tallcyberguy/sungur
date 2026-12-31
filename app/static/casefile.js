@@ -87,21 +87,6 @@ const newCaseDialog = (pre = {}) => caseDialog(pre.related_to ? "Open a related 
   location.hash = invUrl(r.id, v.playbook ? "tasks" : "overview");
 });
 
-function closeCaseDialog(inv, done) {
-  const r = inv.record, msg = h("div"), needsName = ["P1", "P2"].includes(r.severity);
-  const outcome = h("select", {}, h("option", { value: "" }, "choose…"), Object.entries(OUTCOME_LABEL).map(([k, l]) => h("option", { value: k }, l)));
-  const approver = h("input", { type: "text", maxlength: 200, autocomplete: "off", placeholder: "Name" });
-  const close = modal(`Close ${caseTitle({ ...r, name: inv.name })}`,
-    r.tasks && r.tasks.done < r.tasks.total ? h("div", { class: "banner warn" }, `${r.tasks.total - r.tasks.done} of ${r.tasks.total} tasks are not finished. They stay as they are.`) : null,
-    h("p", { class: "muted" }, "A closed case is read only: evidence, marks, IOCs, conclusions and notes stay as they are. Only an admin opens it again."),
-    h("div", { class: "form2" }, h("label", {}, "Outcome"), outcome, h("label", {}, needsName ? "Approved by" : "Approved by (optional)"), approver),
-    needsName ? h("p", { class: "muted small" }, `A ${r.severity} case is closed with an approval. Sungur keeps the name you write here; it does not ask that person.`) : null,
-    msg, h("div", { class: "frow", style: "margin-top:14px" }, h("div", { class: "spacer" }), h("button", { onclick: () => close() }, "Cancel"),
-      h("button", { class: "primary", onclick: async () => {
-        try { await jsend(`/api/investigations/${inv.id}/close`, { outcome: outcome.value, approver: approver.value }); close(); done(); } catch (e) { err(msg, e); }
-      } }, "Close case")));
-}
-
 /* The card on the Overview tab of an investigation. */
 function caseCardOf(inv) {
   const r = inv.record, msg = h("div"), shut = inv.status === "closed", edit = can("analyst") && !shut;
@@ -124,7 +109,8 @@ function caseCardOf(inv) {
     msg,
     kv([["Customer", r.customer_name || r.customer], ["ITSM number", r.itsm], ["Classification", r.classification], ["Owner", r.owner], ["Reviewer", r.reviewer], ["Phase", r.phase], ["Tasks", r.tasks ? h("a", { href: invUrl(inv.id, "tasks") }, taskPill(shut ? { ...r.tasks, overdue: 0 } : r.tasks)) : null],
       ["Opened (TRT)", `${r.opened_trt}${r.created_by ? ` by ${r.created_by}` : ""}`], ["Seen by", r.restricted ? [r.owner, ...r.people].join(", ") : null],
-      ["Closed (TRT)", shut ? [r.closed_trt, r.closed_by && `by ${r.closed_by}`].filter(Boolean).join(" ") || "before case records existed" : null], ["Outcome", OUTCOME_LABEL[r.outcome]], ["Approved by", r.approver]]),
+      ["Closed (TRT)", shut ? [r.closed_trt, r.closed_by && `by ${r.closed_by}`].filter(Boolean).join(" ") || "before case records existed" : null], ["Outcome", OUTCOME_LABEL[r.outcome]], ["Approved by", r.approver], ...closedWith(shut && r.closing),
+      ["Lessons learned", r.number && (["P1", "P2"].includes(r.severity) || r.lessons) ? h("a", { href: "#", onclick: (e) => { e.preventDefault(); act(() => lessonsDialog(inv, route)); } }, r.lessons ? `${r.lessons.held || "no date yet"}${r.lessons.complete ? "" : ", not complete"}` : edit ? "Write them down…" : "not written") : null]]),
     r.related.length || edit ? h("div", { style: "margin-top:12px" }, h("div", { class: "muted small" }, "Related cases"),
       r.related.map((x) => h("div", { class: "frow", style: "margin-top:4px" }, h("a", { href: invUrl(x.id) }, caseTitle(x)), pill(x.status, CASE_STATUS_CLS[x.status]), h("span", { class: "muted" }, x.reason),
         edit ? h("button", { class: "ghost small", title: "Remove this relation", onclick: () => act(() => api(`/api/investigations/${inv.id}/related?other=${x.id}`, { method: "DELETE" })) }, "Remove") : null)),
