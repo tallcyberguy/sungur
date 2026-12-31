@@ -1,6 +1,9 @@
 """Case databases are let go when nobody uses them, and never during a request. python -m unittest tests.test_casedb"""
 import hashlib
 import os
+import subprocess
+import sys
+import tempfile
 import threading
 import time
 from unittest import mock
@@ -108,6 +111,76 @@ class CaseDb(test_combined.Base):
         self.assertEqual(got, [7])
         with self.assertRaises(duckdb.Error):
             self.read(cur)
+
+    def second_holder(self):
+        """Open the case, and keep its database in memory with a connection Sungur does not know of: what a cursor does that Python
+        has already reported as gone, while DuckDB is still freeing it."""
+        seen, real = [], duckdb.connect
+
+        def connect(*a, **k):
+            seen.append((a, k))
+            return real(*a, **k)
+        with mock.patch.object(duckdb, "connect", connect):
+            self.assertEqual(self.read(store.case_db(self.a)), 0)
+        return real(*seen[0][0], **seen[0][1])
+
+    def test_a_replaced_file_that_is_still_in_memory(self):
+        held = self.second_holder()
+        self.build(self.a, 7)
+        threading.Timer(0.3, held.close).start()
+        self.assertEqual(self.read(store.case_db(self.a)), 7)
+
+    def test_no_old_data_when_it_never_leaves_the_memory(self):
+        held = self.second_holder()
+        self.build(self.a, 7)
+        with mock.patch.object(store, "REBUILD_WAIT", 0.1), self.assertRaises(duckdb.Error):
+            store.case_db(self.a)
+        held.close()
+        self.assertEqual(self.read(store.case_db(self.a)), 7)
+
+    def long_query(self):
+        """A query of a second or more on the case; returns once it is running."""
+        done = []
+        q = "SELECT count(*) FROM range(3000000) a, range(1500) b WHERE a.range % 7 = b.range % 5"
+        t = threading.Thread(target=lambda: done.append(store.case_db(self.a).execute(q).fetchone()[0]))
+        t.start()
+        time.sleep(0.2)
+        self.assertEqual(done, [])
+        return t, done
+
+    def test_a_long_query_on_the_old_version(self):
+        t, done = self.long_query()
+        self.build(self.a, 7)
+        with mock.patch.object(store, "REBUILD_WAIT", 0.1), self.assertRaises(duckdb.Error):
+            store.case_db(self.a)
+        self.assertEqual(self.read(store.case_db(self.a)), 7)   # with the normal wait
+        t.join()
+        self.assertGreater(done[0], 0)                          # and the query finished
+
+    def test_closing_during_a_long_query(self):
+        t, done = self.long_query()
+        store.close_case_db(self.a)
+        self.assertNotIn(self.a, store._open)
+        t.join()
+        self.assertGreater(done[0], 0)
+
+    def test_exit_while_the_sweeper_frees_a_case(self):
+        code = """if 1:
+            import os, time, duckdb
+            from app import store
+            for cid in "abcdef":
+                store.case_dir(cid).mkdir(parents=True)
+                duckdb.connect(str(store.case_dir(cid) / "case.duckdb")).close()
+                store.case_db(cid)
+            store.CASE_IDLE = 0
+            store._sweeper = None
+            store._start_sweeper()
+            while len(store._open) == 6: pass"""
+        with tempfile.TemporaryDirectory() as folder:
+            for _ in range(4):
+                with tempfile.TemporaryDirectory(dir=folder) as data:
+                    r = subprocess.run([sys.executable, "-c", code], env={**os.environ, "SUNGUR_DATA": data}, capture_output=True, text=True, timeout=60)
+                    self.assertEqual((r.returncode, r.stderr), (0, ""))
 
     def test_many_users_while_cases_close_all_the_time(self):
         errors = []
