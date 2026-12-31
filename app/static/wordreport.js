@@ -18,6 +18,8 @@ async function wordReport(inv) {
     if (s.built) return h("span", { class: "muted small" }, `${s.key === "versions" ? d.versions.length : s.count} ${WR_FROM[s.key][0]}`);
     const n = wrGaps(s.text);
     if (s.logged && !n) return pill("from the response log", "ok");
+    const on = (s.alerts || []).filter((g) => g.in_report).length;
+    if (on && !n) return pill(`${on} HX alert${on > 1 ? "s" : ""}`, "ok");
     return !s.text ? pill("not written", "muted") : n ? pill(`${n} to fill in`, "warn") : pill("written", "ok");
   }
   function pictureRow(p) {
@@ -36,6 +38,20 @@ async function wordReport(inv) {
       } }, "Add")));
   }
   const opened = new Set();
+  /* The HX alerts of the case, with a tick for those in the report. */
+  function alertPicks(s, st) {
+    if (!s.alerts.length) return h("p", { class: "muted small" }, "HX alerts of the case are put here by themselves. This case has none; “Open case…” on an alert in ", h("a", { href: "#/hx/alerts" }, "HX alerts"), " adds them. Alerts of other systems are written in the text.");
+    const pick = (g) => h("input", { type: "checkbox", checked: g.in_report, disabled: !edit, "aria-label": `${g.title} on ${g.host} in the report`, onchange: async (e) => {
+      const box = e.target, on = box.checked;
+      box.disabled = true;
+      try { await jsend(`/api/investigations/${inv.id}/alerts/report`, { tenant_id: g.tenant_id, alert_id: g.alert_id, on }); g.in_report = on; st.replaceChildren(state(s)); await check(); } catch (x) { box.checked = g.in_report; err(msg, x); }
+      box.disabled = false;
+    } });
+    return h("div", { style: "margin-bottom:10px" }, h("p", { class: "muted small" }, "HX alerts of the case. Ticked ones are in the report, each with host, time, user and command line, below the text."),
+      s.alerts.map((g) => h("label", { class: "frow", style: "align-items:flex-start;flex-wrap:nowrap;margin:6px 0;color:inherit" }, pick(g), h("span", { style: "min-width:0;overflow-wrap:anywhere" },
+        h("b", {}, g.host), " ", g.n > 1 ? h("span", { class: "acount" }, `${g.n}×`) : null, g.title, h("span", { class: "muted small" }, ` ${g.first_trt || "time unknown"}`),
+        g.what.slice(0, 2).map((w) => h("div", { class: "mono small muted" }, w.length > 200 ? `${w.slice(0, 200)}…` : w))))));
+  }
   function section(s) {
     const mine = d.pictures.filter((p) => p.section === s.key), st = h("span", {}, state(s)), said = h("span", { class: "muted small" });
     const parts = [];
@@ -56,6 +72,7 @@ async function wordReport(inv) {
       };
       area.addEventListener("change", save);
       if (s.logged) parts.push(h("p", { class: "muted small" }, "The table comes from the response log. A text here stands above it. ", h("a", { href: invUrl(inv.id, "response") }, "Open the log")));
+      if (s.alerts) parts.push(alertPicks(s, st));
       parts.push(area, h("div", { class: "frow", style: "margin-top:6px" }, edit && s.draft ? h("button", { class: "small", title: "Text prefilled from the case, with «gaps» to fill in", onclick: () => {
         if (area.value.trim() && !confirm("Replace the text of this section with the draft?")) return;
         area.value = s.draft; area.rows = Math.min(22, s.draft.split("\n").length + 2); save();

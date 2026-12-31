@@ -5,6 +5,7 @@
 - "Detected" of a new case is the time HX reported the first of the alerts, unless the analyst writes another one.
 - With "collect a triage package" the host is asked for one, and it goes into the case once it is downloaded (hxsync.py).
 - When the case is closed the alerts can be closed with it (closing.py).
+- An alert group is in the Word report (wordreport.py) unless somebody takes it out there.
 
 Roles: viewer reads; analyst writes. A case that somebody may not see is not mentioned to them, neither on the alert nor in a list.
 """
@@ -41,14 +42,16 @@ def _seconds(text):
 # ---------------- reading ----------------
 
 def groups(iid):
-    """The alerts of a case, repeats together, first one first. status: how many have which SOC status now."""
+    """The alerts of a case, repeats together, first one first. status: how many have which SOC status now. in_report: until one of them
+    is taken out; repeats added later follow the group."""
     with store.db() as c:
-        rows = c.execute("SELECT k.*, a.soc_status FROM case_alerts k LEFT JOIN hx_alerts a ON a.tenant_id = k.tenant_id AND a.alert_id = k.alert_id "
+        rows = c.execute("SELECT k.*, a.soc_status, h.ip FROM case_alerts k LEFT JOIN hx_alerts a ON a.tenant_id = k.tenant_id AND a.alert_id = k.alert_id "
+                         "LEFT JOIN hx_hosts h ON h.tenant_id = k.tenant_id AND h.agent_id = k.agent_id "
                          "WHERE k.investigation=? ORDER BY k.reported_at, k.alert_id", (iid,)).fetchall()
     names, out = hxstore.tenant_names(), {}
     for r in rows:
         g = out.setdefault(tuple(r[k] for k in SAME) if r["agent_id"] else r["alert_id"], {
-            **{k: r[k] for k in SAME}, "tenant": names.get(r["tenant_id"]), "host": r["hostname"] or r["agent_id"] or "", "n": 0, "what": [], "status": {},
+            **{k: r[k] for k in SAME}, "tenant": names.get(r["tenant_id"]), "host": r["hostname"] or r["agent_id"] or "", "ip": r["ip"] or "", "n": 0, "what": [], "users": [], "status": {}, "in_report": True,
             "first_trt": trt(_seconds(r["reported_at"])), "added_by": r["by"]})
         g["n"] += 1
         g["last_trt"], g["alert_id"] = trt(_seconds(r["reported_at"])), r["alert_id"]
@@ -56,6 +59,9 @@ def groups(iid):
         g["status"][s] = g["status"].get(s, 0) + 1
         if r["what"] and r["what"] not in g["what"] and len(g["what"]) < 5:
             g["what"].append(r["what"])
+        if r["user"] and r["user"] not in g["users"] and len(g["users"]) < 5:
+            g["users"].append(r["user"])
+        g["in_report"] = g["in_report"] and bool(r["in_report"])
     return list(out.values())
 
 
@@ -191,17 +197,37 @@ class One(BaseModel):
     alert_id: int
 
 
+def _group(c, iid, req):
+    """(the alert, SQL and its arguments for the alert and its repeats in this case)"""
+    a = c.execute("SELECT * FROM case_alerts WHERE investigation=? AND tenant_id=? AND alert_id=?", (iid, req.tenant_id, req.alert_id)).fetchone()
+    if not a:
+        raise HTTPException(404, "alert not found")
+    keys = SAME if a["agent_id"] else ("tenant_id", "alert_id")
+    return a, " AND ".join(["investigation=?", *(f"{k} IS ?" for k in keys)]), (iid, *(a[k] for k in keys))
+
+
+class Report(One):
+    on: bool
+
+
+@router.post("/investigations/{iid}/alerts/report")
+def in_report(iid: str, req: Report, request: Request):
+    """Put an alert and its repeats into the Word report, or leave them out."""
+    user, inv = need(request, "analyst"), casefile.need_open(iid)
+    with store.db() as c:
+        a, same, args = _group(c, iid, req)
+        c.execute(f"UPDATE case_alerts SET in_report=? WHERE {same}", (int(req.on), *args))
+    hxstore.audit(user, "case.alerts.report", req.tenant_id, inv["name"], detail={"title": a["title"], "host": a["hostname"], "in_report": req.on}, investigation=iid)
+    return {"groups": groups(iid)}
+
+
 @router.post("/investigations/{iid}/alerts/remove")
 def remove(iid: str, req: One, request: Request):
     """Take an alert and its repeats out of the case. Their SOC status stays."""
     user, inv = need(request, "analyst"), casefile.need_open(iid)
     with store.db() as c:
-        a = c.execute("SELECT * FROM case_alerts WHERE investigation=? AND tenant_id=? AND alert_id=?", (iid, req.tenant_id, req.alert_id)).fetchone()
-        if not a:
-            raise HTTPException(404, "alert not found")
-        same = " AND ".join(f"{k} IS ?" for k in SAME) if a["agent_id"] else "tenant_id=? AND alert_id=?"
-        gone = [r[0] for r in c.execute(f"DELETE FROM case_alerts WHERE investigation=? AND {same} RETURNING alert_id",
-                                        (iid, *((a[k] for k in SAME) if a["agent_id"] else (a["tenant_id"], a["alert_id"]))))]
+        a, same, args = _group(c, iid, req)
+        gone = [r[0] for r in c.execute(f"DELETE FROM case_alerts WHERE {same} RETURNING alert_id", args)]
     hxstore.audit(user, "case.alerts.remove", req.tenant_id, inv["name"], detail={"title": a["title"], "host": a["hostname"], "alerts": gone}, investigation=iid)
     return {"groups": groups(iid)}
 
