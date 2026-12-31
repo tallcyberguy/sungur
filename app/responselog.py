@@ -242,7 +242,7 @@ def set_time(iid: str, key: str, req: At, request: Request):
         else:
             c.execute("DELETE FROM response_times WHERE investigation=? AND key=?", (iid, key))
     if at != old:
-        hxstore.audit(user, "response.time", None, inv["name"], detail={"milestone": TIMES[key], "from": trt(old), "to": trt(at)})
+        hxstore.audit(user, "response.time", None, inv["name"], detail={"milestone": TIMES[key], "from": trt(old), "to": trt(at)}, investigation=iid)
     return page(iid)
 
 

@@ -16,9 +16,9 @@ import time
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
-from . import casetasks, custody, hxstore, responselog, store, wordreport
+from . import casealerts, casetasks, custody, hxstore, responselog, store, wordreport
 from .casefile import APPROVED, OUTCOMES, TRT, need_open, record, the_case, trt
-from .hxapi import need
+from .hxapi import FAILED, need
 
 router = APIRouter(prefix="/api/investigations/{iid}")
 NOTHING = ("false_positive", "not_confirmed")  # outcomes after which there is nothing to report or to learn from
@@ -54,13 +54,13 @@ def few(names, n=5): return ", ".join(names[:n]) + (f" and {len(names) - n} more
 
 def hosts_on_hx(iid):
     """(hosts of the case that are still contained, hosts with a request nobody has decided). A host belongs to the case when a
-    containment was asked for it from here, or a collection from HX is in it. The state is the last one Sungur read."""
+    containment was asked for it from here, or an alert or a collection from HX is in it. The state is the last one Sungur read."""
     with store.db() as c:
         still = c.execute("SELECT DISTINCT h.hostname, h.agent_id FROM hx_hosts h JOIN ("
-                          "SELECT tenant_id, agent_id FROM hx_contain WHERE investigation=? UNION "
+                          "SELECT tenant_id, agent_id FROM hx_contain WHERE investigation=? UNION SELECT tenant_id, agent_id FROM case_alerts WHERE investigation=? UNION "
                           "SELECT j.tenant_id, j.agent_id FROM hx_jobs j JOIN cases k ON k.id = j.case_id WHERE k.investigation=?) x "
                           "ON x.tenant_id = h.tenant_id AND x.agent_id = h.agent_id "
-                          "WHERE h.containment_state NOT IN ('normal', '') ORDER BY h.hostname", (iid, iid)).fetchall()
+                          "WHERE h.containment_state NOT IN ('normal', '') ORDER BY h.hostname", (iid, iid, iid)).fetchall()
         asked = c.execute("SELECT DISTINCT hostname, agent_id FROM hx_contain WHERE investigation=? AND state='pending' ORDER BY hostname", (iid,)).fetchall()
     return [r["hostname"] or r["agent_id"] for r in still], [r["hostname"] or r["agent_id"] for r in asked]
 
@@ -95,6 +95,10 @@ def look(inv):
         out.append({"key": key, "ok": not bad, "text": bad or good, "more": more if bad else "", "tab": tab, "always": always})
     failed = [c["host"] or c["zip_name"] for c in store.list_cases() if c["investigation"] == iid and c["status"] == "failed"]
     point("evidence", "overview", "All collections are processed", failed and f"{len(failed)} collection{'s' if len(failed) > 1 else ''} could not be processed", few(failed), True)
+    with store.db() as c:
+        coming = [r["hostname"] for r in c.execute("SELECT DISTINCT hostname, state FROM hx_jobs WHERE investigation=? AND case_id IS NULL ORDER BY hostname", (iid,)) if r["state"] not in FAILED]
+    if coming:
+        point("coming", "acquisitions", "", f"A triage package is still on its way: {few(coming)}", "Once the case is closed, it no longer goes into it", True)
     still, asked = hosts_on_hx(iid)
     point("contained", "response", "No host of the case is contained on HX", still and f"Still contained on HX: {few(still)}", "As Sungur last read it from the controller", True)
     if asked:
@@ -142,7 +146,9 @@ def card(iid):
 @router.get("/closing")
 def page(iid: str):
     inv = the_case(iid)
-    return {"points": look(inv), "criteria": criteria(iid), "lessons": lessons(iid), "short": NOTHING}
+    with store.db() as c:
+        alerts = len(casealerts.still_open(c, iid))
+    return {"points": look(inv), "criteria": criteria(iid), "lessons": lessons(iid), "short": NOTHING, "alerts": alerts, "close_as": casealerts.CLOSE_AS}
 
 
 # ---------------- writing ----------------
@@ -202,6 +208,7 @@ class Closing(BaseModel):
     outcome: str
     approver: str = ""
     note: str = ""
+    alerts: bool = False  # close its HX alerts as well
 
 
 @router.post("/close")
@@ -225,4 +232,6 @@ def close(iid: str, req: Closing, request: Request):
         c.execute("INSERT INTO closings VALUES(?,?,?,?,?,?)", (iid, now, user, req.outcome, note, json.dumps(points, ensure_ascii=False)))
     store.update_investigation(iid, status="closed", outcome=req.outcome, approver=approver, closed=now, closed_by=user)
     hxstore.audit(user, "case.close", None, inv["name"], detail={"number": inv["number"], "outcome": req.outcome, "approver": approver, "note": note, "open": [p[:300] for p in points[:50]]})
+    if req.alerts:
+        casealerts.close_with(iid, req.outcome, user)
     return record(iid)

@@ -49,6 +49,10 @@ CREATE TABLE IF NOT EXISTS hx_sweeps(
 CREATE TABLE IF NOT EXISTS hx_contain(
   id TEXT PRIMARY KEY, tenant_id TEXT, agent_id TEXT, hostname TEXT, action TEXT, reason TEXT,
   requested_by TEXT, requested_at REAL, decided_by TEXT, decided_at REAL, state TEXT, message TEXT);
+CREATE TABLE IF NOT EXISTS case_alerts(
+  investigation TEXT, tenant_id TEXT, alert_id INTEGER, agent_id TEXT, hostname TEXT, source TEXT, event_type TEXT, title TEXT,
+  reported_at TEXT, what TEXT, user TEXT, added REAL, by TEXT, PRIMARY KEY(investigation, tenant_id, alert_id));
+CREATE INDEX IF NOT EXISTS case_alerts_host ON case_alerts(tenant_id, agent_id);
 CREATE TABLE IF NOT EXISTS audit(
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, user TEXT, tenant_id TEXT, action TEXT, target TEXT,
   result TEXT, detail TEXT);
@@ -78,6 +82,8 @@ def init():
         if "auto_case" not in have:  # added with importing controller acquisitions: parse right after download
             c.execute("ALTER TABLE hx_jobs ADD COLUMN auto_case INTEGER DEFAULT 0")
         c.execute("BEGIN IMMEDIATE")  # web and hxsync start at the same time
+        if "investigation" not in {r[1] for r in c.execute("PRAGMA table_info(hx_jobs)")}:  # added with cases from alerts: where the package goes
+            c.execute("ALTER TABLE hx_jobs ADD COLUMN investigation TEXT")
         if "investigation" not in {r[1] for r in c.execute("PRAGMA table_info(hx_contain)")}:  # added with the response log
             c.execute("ALTER TABLE hx_contain ADD COLUMN investigation TEXT")
         c.execute(SWEEP_RUNS)
@@ -530,6 +536,8 @@ def list_jobs(tenant_id=None, agent_id=None, active=False, limit=300):
         r["params"] = json.loads(r["params"] or "{}")
         if r["case_id"] in secret:
             r["case_id"] = None
+        if r["investigation"] in no:
+            r["investigation"] = None
     return rows
 
 
@@ -556,6 +564,13 @@ def open_job_case(j):
     src = Path(j["local_path"])
     if HX_DIR.resolve() not in src.resolve().parents:
         raise ValueError("bad path")
+    iid = j.get("investigation") or ""  # asked for from a case
+    if iid:
+        inv = store.get_investigation(iid)
+        if not inv:  # a restricted case: do not mention it
+            raise ValueError("this package cannot be opened as a case")
+        if inv["status"] == "closed":
+            raise ValueError("the case it was requested for is not open any more")
     sid = store.new_stage()
     target = store.STAGE / sid / src.name
     try:
@@ -563,7 +578,7 @@ def open_job_case(j):
             os.link(src, target)
         except OSError:
             shutil.copy2(src, target)
-        cids = store.add_evidence([target], title=f"{j.get('hostname') or j['agent_id']} HX triage",
+        cids = store.add_evidence([target], investigation=iid, title=f"{j.get('hostname') or j['agent_id']} HX triage",
                                   user=j.get("requested_by"))[1]
     except store.DuplicateEvidence as e:
         cids = [e.cases[0]["id"]]  # the same package is a case already: open that one
