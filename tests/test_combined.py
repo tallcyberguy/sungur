@@ -10,7 +10,7 @@ from unittest import mock
 
 import duckdb
 
-from . import test_iris  # first: it sets the data folder that app reads when it is imported
+from . import base  # first: it sets the data folder that app reads when it is imported
 
 from fastapi import HTTPException
 
@@ -22,7 +22,7 @@ T = "2026-12-10 10:%02d:%02d"
 def at(minute, second=0): return T % (minute, second)
 
 
-class Base(test_iris.Base):
+class Base(base.Base):
     def setUp(self):
         super().setUp()
         twins._failed.clear()

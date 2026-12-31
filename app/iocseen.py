@@ -38,7 +38,7 @@ def _state(inv, saved, searched):
 def lists(save=True):
     """([(investigation, state, entries, collections still to search)], [names of unreadable ones]), newest first."""
     import duckdb
-    from . import iris
+    from . import marked
     global _lists
     with store.db() as c:
         saved = {r["investigation"]: tuple(r) for r in c.execute("SELECT investigation, count(*), max(id), max(updated) FROM iocs GROUP BY investigation")}
@@ -51,7 +51,7 @@ def lists(save=True):
         state, hit = _state(inv, saved.get(inv["id"]), searched), _lists.get(inv["id"])
         if not hit or hit[0] != state:
             try:
-                built = iris.build(inv["id"], inv, save)[0]
+                built = marked.investigation(inv["id"], inv, save)
             except duckdb.Error:  # one unreadable case must not hide the others
                 if inv["id"] not in no:
                     failed.append(inv["name"])

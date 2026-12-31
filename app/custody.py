@@ -18,7 +18,7 @@ import time
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
-from . import access, auth, hxstore, iris, store
+from . import access, auth, hxstore, marked, store
 from .casefile import epoch, the_case, trt
 from .hxapi import need
 
@@ -76,7 +76,7 @@ def files(c, iid):
 
 def _utc(text):
     """Collection time in the evidence as epoch seconds; None when it is not a time that can be shown."""
-    s = iris.utc(text)
+    s = marked.utc(text)
     return dt.datetime.fromisoformat(s + "+00:00").timestamp() if s and "2000" <= s[:4] < "2100" else None
 
 

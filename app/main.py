@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import auth, casealerts, casefile, casetasks, chronicle as chron, closing, combined, conclusions, custody, dashboard, evidence, hxapi, hxstore, ioc, iocapi, iocseen, iris, irisapi, mfa, playbooks, report, responselog, rulebook, rulesapi, soarapi, spread, store, ti, tiapi, tihash, usersapi, wordreport
+from . import auth, casealerts, casefile, casetasks, chronicle as chron, closing, combined, conclusions, custody, dashboard, evidence, hxapi, hxstore, ioc, iocapi, iocseen, mfa, playbooks, report, responselog, rulebook, rulesapi, soarapi, spread, store, ti, tiapi, tihash, usersapi, wordreport
 
 STATIC = Path(__file__).parent / "static"
 app = FastAPI(title="Sungur", docs_url=None, redoc_url=None)
@@ -52,8 +52,6 @@ app.include_router(hxapi.router)
 app.include_router(dashboard.router)
 ti.init()
 app.include_router(tiapi.router)
-iris.init()
-app.include_router(irisapi.router)
 ioc.init()
 app.include_router(iocapi.router)
 conclusions.init()
@@ -402,11 +400,10 @@ class InvPatch(BaseModel):
 
 @app.get("/api/investigations")
 def investigations():
-    sent = iris.links()
     names = {u["code"]: u["name"] for u in casefile.customers()}
     with store.db() as c:
         tasks, late = casetasks.counts(c), responselog.overdue(c)
-    return [{**i, **casefile.public(i, names), "iris": sent.get(i["id"]), "tasks": tasks.get(i["id"]), "limits_overdue": late.get(i["id"], [])} for i in store.list_investigations()]
+    return [{**i, **casefile.public(i, names), "tasks": tasks.get(i["id"]), "limits_overdue": late.get(i["id"], [])} for i in store.list_investigations()]
 
 
 @app.patch("/api/cases/{cid}")
@@ -456,7 +453,6 @@ def drop_investigation(iid):
     casetasks.forget(iid)
     responselog.forget(iid)
     custody.forget(iid)
-    iris.forget(iid)
     ioc.forget(iid)
     conclusions.forget(iid)
     report.forget(iid)

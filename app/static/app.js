@@ -81,8 +81,6 @@ async function route() {
       await hxRoute(parts.slice(1));
     } else if (parts[0] === "settings") {
       await settingsPage();
-    } else if (parts[0] === "iris" && parts[1]) {
-      await irisPage(parts[1]);
     } else if (parts[0] === "inv" && parts[1]) {
       await invPage(parts[1], parts[2] || "overview", parts[3] || "");
     } else if (parts[0] === "iocs") {
@@ -116,7 +114,6 @@ async function home() {
   crumbs();
   const list = h("div");
   let invs = [];
-  const irisOn = (await api("/api/iris/settings").catch(() => ({}))).configured;
   const panel = evidencePanel((item) => {
     if (view.name !== "home") return;
     const r = item.result;  // one file, one host, new investigation: straight to its progress, as there is nothing to compare
@@ -158,9 +155,7 @@ async function home() {
         edit ? h("button", { class: "ghost", title: "Add files to this investigation", onclick: () => panel.target(inv.id) }, "Add evidence") : null,
         done ? h("a", { class: "btn ghost", href: invUrl(inv.id, "timeline"), title: "One timeline of all hosts and collections" }, "Timeline") : null,
         done ? h("a", { class: "btn ghost", href: invUrl(inv.id, "connections"), title: "Who went from which computer to which" }, "Connections") : null,
-        inv.iris ? h("a", { class: "pill info", href: inv.iris.url, target: "_blank", rel: "noopener noreferrer", title: `${inv.iris.name} · ${inv.iris.customer}` }, `IRIS #${inv.iris.id} ↗`) : null,
         h("a", { class: "btn ghost", href: `#/iocs/${inv.id}`, title: "IOCs found in marked items or added by hand" }, "IOCs"),
-        irisOn && edit && !inv.restricted ? h("a", { class: "btn ghost", href: `#/iris/${inv.id}`, title: "Preview, then send hosts, marked items, IOCs, evidence entries and notes to a DFIR-IRIS case" }, inv.iris ? "Update IRIS" : "Send to IRIS") : null,
         statusSel,
         h("button", { class: "ghost", title: "Notes", onclick: () => { notes.hidden = !notes.hidden; if (!notes.hidden) notes.focus(); } }, "Notes"),
         edit ? h("button", { class: "ghost", title: "Rename", onclick: async () => {

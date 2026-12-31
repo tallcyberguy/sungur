@@ -11,7 +11,7 @@ import logging
 import time
 
 from . import store
-from .iris import utc
+from .marked import utc
 
 log = logging.getLogger("sungur.twins")
 RETRY = 600  # seconds before a failed pair is tried again

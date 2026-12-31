@@ -16,7 +16,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel
 
-from . import combined, conclusions, evidence, hxstore, iocapi, iris, spread, store, twins
+from . import combined, conclusions, evidence, hxstore, iocapi, marked, spread, store, twins
 from .hxapi import need
 
 router = APIRouter(prefix="/api/investigations")
@@ -66,14 +66,14 @@ def _hosts(inv):
                 info = main.info(cur)
                 infos.insert(0, info.get("host") or {})
                 health = (info.get("health") or {}).get("states") or {}
-                mine += iris._marks(cur, c, save=False)
+                mine += marked.marks(cur, c, save=False)
             collections.append({"file": c["zip_name"], "sha256": c["evidence_sha256"] or "", "size": c["evidence_size"],
-                                "kind": iris.SOURCES.get(c["source_format"], c["source_format"] or "Evidence"),
-                                "collected": iris.utc((c["facts"] or {}).get("collected"), "%Y-%m-%d %H:%M:%S"), "status": c["status"],
+                                "kind": marked.SOURCES.get(c["source_format"], c["source_format"] or "Evidence"),
+                                "collected": marked.utc((c["facts"] or {}).get("collected"), "%Y-%m-%d %H:%M:%S"), "status": c["status"],
                                 "files_missing": sum((health.get(s) or {}).get("files", 0) for s in ("not_uploaded", "missing_in_zip"))})
-        hosts.append({"host": name, **iris._host_facts(infos), "collections": collections})
+        hosts.append({"host": name, **marked.host_facts(infos), "collections": collections})
         marks += [{"host": name, **_pick(m, "verdict", "title", "level", "ts", "node_label", "summary", "mitre", "note", "tags", "row")}
-                  for m in iris._once(mine)]
+                  for m in marked.once(mine)]
     return hosts, sorted(marks, key=lambda m: m["ts"] or "9")
 
 

@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 import duckdb
 
-from . import test_iris
+from . import base
 
 from app import access, auth, casefile, conclusions, hxstore, iocseen, main, responselog, store, ti  # noqa: E402
 
@@ -52,7 +52,7 @@ def call(user, method, url, body=None):
         return out["status"], text
 
 
-class Base(test_iris.Base):
+class Base(base.Base):
     def setUp(self):
         super().setUp()
         casefile.init(), conclusions.init(), responselog.init()
@@ -350,11 +350,6 @@ class Restricted(Base):
         self.ok("root", "DELETE", f"/api/investigations/{self.secret}")
         self.assertEqual(self.leaks(self.ok("other", "GET", "/api/hx/audit")), [])
         self.assertIn(SECRET[0], self.leaks(self.ok("ayse", "GET", "/api/hx/audit")))
-
-    def test_never_to_iris(self):
-        d = test_iris.irisapi.preview(self.secret, test_iris.req())
-        picks = [{"key": x["key"], "hash": x["hash"]} for x in d["items"]]
-        self.assertIn("restricted", self.no(409, "ayse", "POST", f"/api/iris/investigations/{self.secret}/send", {"items": picks, "new": self.NEW}))
 
     def test_someone_else_is_let_in_on_the_server(self):
         self.assertIn("no active account", casefile.allow(self.number, "nobody"))

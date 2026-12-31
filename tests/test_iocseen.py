@@ -9,13 +9,13 @@ from unittest import mock
 
 import duckdb
 
-from . import test_iris  # first: it sets the data folder that app reads when it is imported
-from .test_iris import req
+from . import base  # first: it sets the data folder that app reads when it is imported
+from .base import req
 
-from app import ioc, iocapi, iocseen, iris, main, store
+from app import ioc, iocapi, iocseen, main, store
 
 
-class Base(test_iris.Base):
+class Base(base.Base):
     def setUp(self):
         super().setUp()
         with store.db() as c:
@@ -107,14 +107,12 @@ class Work(Base):
 
     def test_hosts_of_each_ioc(self):
         self.add("evil.exe", "9.9.9.9", "nothing.example")
-        self.assertEqual((iocapi.listing(self.iid)["searching"], self.preview()["searching"]), (2, 2))
+        self.assertEqual(iocapi.listing(self.iid)["searching"], 2)
         self.assertEqual(self.run_all(), 2)
         self.assertEqual(iocapi.listing(self.iid)["searching"], 0)
         self.assertEqual(self.seen(), {"evil.exe": [("PC-1", "t", 2)], "9.9.9.9": [("PC-1", "t", 1), ("PC-2", "u", 1)], "nothing.example": []})
         e = {e["value"]: e["hosts"] for e in iocapi.everywhere()["iocs"]}
         self.assertEqual(e, {"evil.exe": ["PC-1"], "9.9.9.9": ["PC-1", "PC-2"], "nothing.example": []})
-        note = next(i for i in iris.build(self.iid)[1] if i["title"] == "Summary: Case one")["body"]["content"]
-        self.assertIn("- `9.9.9.9`: ip, suspicious, on `PC-1`, `PC-2`", note)
 
     def test_only_what_is_missing_is_searched(self):
         calls, real = [], iocseen.search

@@ -122,7 +122,6 @@ async function iocView(iid) {
   main(h("div", { class: "page" }, h("h2", {}, "IOCs"), msg, box));
   const ticked = new Set(), id = (e) => `${e.investigation} ${e.key}`;
   const acts = h("div", { class: "frow", style: "gap:8px;flex-wrap:wrap;margin-bottom:10px" }), span = (iid ? 5 : 6) + (edit ? 1 : 0);
-  const irisOn = iid && edit && (await api("/api/iris/settings").catch(() => ({}))).configured;
   const bar = h("div", { class: "frow", style: "gap:8px;flex-wrap:wrap;margin-bottom:10px" }), on = h("div"), off = h("div"), count = h("span", { class: "muted" });
   const busy = h("span", { class: "muted small", hidden: true }, h("span", { class: "spin" }), h("span", {}));
   let d, limit = IOC_SHOWN;
@@ -153,7 +152,7 @@ async function iocView(iid) {
         onchange: (ev) => { ticked[ev.target.checked ? "add" : "delete"](id(e)); buttons(); } })) : null,
       h("td", { style: iid ? "min-width:200px" : "min-width:150px" }, h("div", { class: "mono", style: "overflow-wrap:anywhere" }, e.value), h("span", { class: "muted small" }, e.type), " ",
         h("button", { class: "ghost small", title: "Copy, defanged", onclick: () => navigator.clipboard && navigator.clipboard.writeText(["ip", "domain", "url", "email"].includes(e.type) ? TB.defang(e.value) : e.value) }, "Copy"),
-        e.warning ? h("div", { class: "small", style: "color:var(--warn)" }, `${e.warning}: not sent to IRIS unless you tick it`) : null,
+        e.warning ? h("div", { class: "small", style: "color:var(--warn)" }, `${e.warning}: check before you share it`) : null,
         e.also.length ? h("div", { class: "muted small" }, "also in ", e.also.slice(0, 5).map((x, i) => [i ? ", " : "", h("a", { href: `#/iocs/${x.id}` }, x.name), x.verdict === "suspicious" || !x.verdict ? "" : ` (${IOC_VERDICT[x.verdict]})`]),
           e.also.length > 5 ? ` and ${e.also.length - 5} more` : "") : null),
       iid ? null : h("td", { style: "min-width:90px" }, h("a", { href: `#/iocs/${e.investigation}`, title: "The IOC list of this case" }, e.case)),
@@ -219,7 +218,7 @@ async function iocView(iid) {
     const all = d.iocs.filter((e) => e.verdict !== "benign").length, wasOpen = !!off.querySelector("details[open]");
     count.textContent = `${good.length === all ? "" : `${good.length} of `}${all} IOC${all === 1 ? "" : "s"}`;
     on.replaceChildren(good.length ? table(good) : h("div", { class: "muted" }, all ? "No IOC matches the filters." : "No IOCs yet."));
-    off.replaceChildren(bad.length ? h("details", { class: "card", open: wasOpen }, h("summary", { style: "cursor:pointer" }, `Not an IOC (${bad.length}): kept out of IRIS`), table(bad)) : "");
+    off.replaceChildren(bad.length ? h("details", { class: "card", open: wasOpen }, h("summary", { style: "cursor:pointer" }, `Not an IOC (${bad.length}): kept out of the report`), table(bad)) : "");
     buttons();
   }
   function selects() {
@@ -261,7 +260,6 @@ async function iocView(iid) {
     if (!(await load())) return;
     box.replaceChildren(h("div", { class: "card", style: "margin-bottom:14px" },
       h("div", { class: "frow", style: "margin-bottom:8px;gap:8px;flex-wrap:wrap" }, h("b", {}, iid ? d.name : "All cases"), count, busy, h("div", { class: "spacer" }),
-        irisOn ? h("a", { class: "btn ghost", href: `#/iris/${iid}` }, d.iris ? "Update IRIS" : "Send to IRIS") : null,
         edit ? h("button", { class: "primary", onclick: () => iocDialog(iid || "", "", null, (r) => { iocSaid(r); load().catch((x) => err(msg, x)); }) }, "Add IOCs") : null),
       h("p", { class: "muted" }, "File hashes, public IPs and domains in items marked suspicious or confirmed are listed by themselves. Set those that are harmless to \"not an IOC\". You can also add one from the panel of an evidence row, from selected text there, or from the Toolbox. Sungur searches all collections of the case for each IOC."),
       bar, acts, on), off);

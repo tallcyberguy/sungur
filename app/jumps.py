@@ -7,7 +7,7 @@ GAP apart are one jump.
 """
 import ipaddress
 
-from .iris import _ip
+from .marked import ip as without_port
 
 GAP = 300            # seconds
 MAX_GROUPS = 20_000  # per collection
@@ -41,7 +41,7 @@ def machine(user):
 def address(value):
     """The address in its usual form, or "" when it says nothing about a computer."""
     try:
-        ip = ipaddress.ip_address(_ip(value).split("%")[0])
+        ip = ipaddress.ip_address(without_port(value).split("%")[0])
     except ValueError:
         return ""
     ip = getattr(ip, "ipv4_mapped", None) or ip

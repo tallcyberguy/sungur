@@ -109,7 +109,7 @@ def comparing(inv):
 
 @router.get("/{iid}")
 def overview(iid: str):
-    from . import casealerts, casefile, casetasks, closing, iris, main
+    from . import casealerts, casefile, casetasks, closing, main
     inv = investigation(iid)
     got = {s.id: s for s in sources(inv)}
 
@@ -129,7 +129,7 @@ def overview(iid: str):
             | {"collected": (c["facts"] or {}).get("collected"), "timeline": done.get(c["id"])} for c in cases]})
     with store.db() as c:
         task_counts = casetasks.counts(c)
-    return {**{k: inv[k] for k in ("id", "name", "status", "notes", "created")}, "record": {**casefile.public(inv), "related": casefile.related(iid), "tasks": task_counts.get(iid), **closing.card(iid)}, "alerts": casealerts.groups(iid), "iris": iris.links().get(iid),
+    return {**{k: inv[k] for k in ("id", "name", "status", "notes", "created")}, "record": {**casefile.public(inv), "related": casefile.related(iid), "tasks": task_counts.get(iid), **closing.card(iid)}, "alerts": casealerts.groups(iid),
             "hosts": hosts, "comparing": comparing(inv), "failed": failed}
 
 

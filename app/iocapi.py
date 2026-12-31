@@ -4,7 +4,7 @@ import ipaddress
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
-from . import hxstore, ioc, iocseen, iris, store, ti
+from . import hxstore, ioc, iocseen, marked, store, ti
 from .hxapi import need
 
 router = APIRouter(prefix="/api/iocs")
@@ -12,7 +12,7 @@ router = APIRouter(prefix="/api/iocs")
 
 def built(iid):
     try:
-        return iris.build(iid)[0]
+        return marked.investigation(iid)
     except KeyError:
         raise HTTPException(404, "investigation not found")
 
@@ -56,7 +56,7 @@ def everywhere():
 @router.get("/{iid}")
 def listing(iid: str):
     inv = built(iid)
-    return {**actions(iid), "name": inv["name"], "iocs": shown(inv, everyone(iocseen.lists()[0])), "searching": inv["searching"], "restricted": [iid] if store.get_investigation(iid)["restricted"] else [], "types": ioc.TYPES, "tlps": ioc.TLPS, "iris": iris.links().get(iid)}
+    return {**actions(iid), "name": inv["name"], "iocs": shown(inv, everyone(iocseen.lists()[0])), "searching": inv["searching"], "restricted": [iid] if store.get_investigation(iid)["restricted"] else [], "types": ioc.TYPES, "tlps": ioc.TLPS}
 
 
 @router.get("/row/{cid}/{node}/{row_id}")
@@ -72,7 +72,7 @@ def in_row(cid: str, node: str, row_id: int):
     if not values:
         raise HTTPException(404, "row not found")
     row = {k: main.jv(v) for k, v in zip(names, values) if v is not None and k != "row_id"}
-    own, have = iris._host_facts([main.info(cur).get("host") or {}])["domain"], ioc.stored(c["investigation"])
+    own, have = marked.host_facts([main.info(cur).get("host") or {}])["domain"], ioc.stored(c["investigation"])
     return {"investigation": c["investigation"],
             "iocs": [{"type": k, "value": v, "verdict": have.get(ioc.fold(v), {}).get("verdict", ""),
                       "listed": ioc.fold(v) in have} for k, v in ioc.of_row(row, node, own)]}

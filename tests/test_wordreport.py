@@ -12,7 +12,7 @@ from docx import Document
 
 from . import test_casefile as tc
 from .test_conclusions import ROW
-from .test_iris import req
+from .base import req
 
 from app import casetasks, conclusions as con, ioc, playbooks, report, store, wordfile, wordreport as wr  # noqa: E402
 
