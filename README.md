@@ -455,7 +455,9 @@ The **Report** tab also makes the report that goes to a customer, as a Word file
 
 - **Built from the case, new each time:** hosts, the kill chain (supported conclusions by ATT&CK tactic, with their evidence rows), IOCs, chronology,
   evidence with SHA-256 and handovers, version history. Open and rejected conclusions stay out.
-- **Built from the response log:** notifications, response times, containment, eradication, recovery. A text can stand above each table; without entries
+- **HX alerts of the case** (section 3.2): a box for each detection on a host, with time, number of repeats, user and command line. All are in until you take the
+  tick away on the tab. Alerts of other systems, a SIEM for example, are written in the text above them.
+- **Built from the response log:** notifications (section 3.2 as well), response times, containment, eradication, recovery. A text can stand above each table; without entries
   they are written like the sections below.
 - **Written by people:** summary, scope, classification, diamond model, root causes and recommendations. **Insert draft from the case** fills in what the case knows and leaves `«gaps»`. While the response log has nothing for containment, eradication or recovery, finished tasks become rows; their times are when the task
   was ticked off, so check them. Lines with `- ` become a list, lines in `| bars |` a table, text between ` ``` ` lines an evidence box.

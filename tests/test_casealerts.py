@@ -5,10 +5,10 @@ import time
 import zipfile
 from unittest import mock
 
-from . import test_closing as tcl
+from . import test_closing as tcl, test_wordreport as tw
 from .test_alert_groups import alert
 
-from app import hxapi, hxclient, hxstore, hxsync, store  # noqa: E402
+from app import hxapi, hxclient, hxstore, hxsync, store, wordreport as wr  # noqa: E402
 from app.casefile import trt  # noqa: E402
 
 T, T2 = "tenant-a", "tenant-b"
@@ -222,6 +222,97 @@ class ClosingToo(Base):
             c.execute("UPDATE hx_hosts SET containment_state='contained' WHERE agent_id='agent1'")
         points = {p["key"]: p for p in self.ok("ayse", "GET", f"/api/investigations/{r['id']}/closing")["points"]}
         self.assertEqual(points["contained"]["text"], "Still contained on HX: SRV-1")
+
+
+class InReport(Base):
+    """Section 3.2 of the Word report."""
+    def setUp(self):
+        super().setUp()
+        with store.db() as c:
+            c.execute("UPDATE hx_hosts SET ip='192.0.2.10' WHERE agent_id='agent1'")
+
+    def add(self, *ids): self.ok("ayse", "POST", f"{self.i}/alerts", {"tenant_id": T, "ids": list(ids)})
+    def tick(self, on, aid=1, user="ayse"): return self.ok(user, "POST", f"{self.i}/alerts/report", {"tenant_id": T, "alert_id": aid, "on": on})["groups"]
+    def text(self): return tw.words(self.preview())
+    def part(self): return next(s for s in self.page()["sections"] if s["key"] == "notifications")
+
+    def test_what_a_box_says(self):
+        hxstore.insert_alerts(T, [alert(20, title="RULE B", cmd="whoami\n/all")])
+        self.add(1, 2, 3), self.add(20)
+        text = self.text()
+        text = text[text.index("3.2."):text.index("3.3.")]
+        for w in ("Alarm 1: RULE A", "Trellix HX (IOC)", "SRV-1 (192.0.2.10)", "2026-12-01 03:01 (ilk), 2026-12-01 03:03 (son)", ": 3", "LAB\\svc", "powershell -enc AAAA",
+                  "Alarm 2: RULE B", ": 2026-12-01 03:20", "whoami /all"):
+            self.assertIn(w, text)
+        self.assertEqual(text.count("Tekrar"), 1)  # one alert is no repeat
+
+    def test_taken_out_and_put_back(self):
+        hxstore.insert_alerts(T, [alert(20, title="RULE B")])
+        self.add(1, 2), self.add(20)
+        self.assertEqual([g["in_report"] for g in self.groups(self.iid)], [True, True])
+        self.assertEqual([g["in_report"] for g in self.tick(False)], [False, True])
+        text = self.text()
+        self.assertTrue("Alarm 1: RULE B" in text and "RULE A" not in text)
+        self.add(3)  # a later repeat follows its group
+        self.assertNotIn("RULE A", self.text())
+        self.tick(True, aid=2)
+        self.assertIn("RULE A", self.text())
+        with store.db() as c:
+            rows = [json.loads(r[0]) for r in c.execute("SELECT detail FROM audit WHERE action='case.alerts.report' AND investigation=? ORDER BY id", (self.iid,))]
+        self.assertEqual([(r["title"], r["in_report"]) for r in rows], [("RULE A", False), ("RULE A", True)])
+
+    def test_alert_without_a_host(self):
+        hxstore.insert_alerts(T, [alert(30, agent=None, title="NO HOST"), alert(31, agent=None, title="NO HOST")])
+        self.add(30), self.add(31)
+        self.tick(False, aid=30)
+        self.assertEqual({g["alert_id"]: g["in_report"] for g in self.groups(self.iid)}, {30: False, 31: True})
+        self.assertNotIn("Sistem      :", self.text())
+
+    def test_final_version(self):
+        self.write_all()
+        self.write("notifications", "", base=wr.texts(self.iid)["notifications"]["updated"])
+        self.assertEqual(len(self.page()["stop"]), 1)
+        self.add(1)
+        self.assertEqual((self.page()["stop"], self.part()["draft"], self.part()["logged"]), ([], "", False))
+        self.tick(False)
+        self.assertEqual(len(self.page()["stop"]), 1)
+        self.assertIn("Alarm", self.part()["draft"])
+
+    def test_text_stands_above_and_is_not_said_twice(self):
+        self.add(1)
+        self.write("notifications", "From the SIEM as well.")
+        text = self.text()
+        self.assertLess(text.index("From the SIEM"), text.index("Alarm 1: RULE A"))
+        self.assertFalse(any("said twice" in k for k in self.page()["know"]))
+        self.write("notifications", "```\nRULE A\n```", base=wr.texts(self.iid)["notifications"]["updated"])
+        self.assertTrue(any("1 HX alert of the case" in k for k in self.page()["know"]))
+
+    def test_hostile_and_known_addresses(self):
+        self.ok("ayse", "POST", f"/api/iocs/{self.iid}", {"iocs": [{"value": "198.51.100.7"}]})
+        hxstore.insert_alerts(T, [alert(20, title=tw.EVIL, cmd="curl http://198.51.100.7/a " + "x" * 900)])
+        self.add(20)
+        text = self.text()
+        self.assertIn("{{ customer }} <w:p>", text)
+        self.assertIn("hxxp://198[.]51[.]100[.]7/a", text)
+        self.assertTrue("x..." in text and "x" * 600 not in text)
+
+    def test_roles_closed_and_other_cases(self):
+        self.add(1)
+        way = ("POST", f"{self.i}/alerts/report", {"tenant_id": T, "alert_id": 1, "on": False})
+        self.no(403, "deniz", *way)
+        self.no(404, "ayse", "POST", f"{self.i}/alerts/report", {"tenant_id": T, "alert_id": 2, "on": False})
+        other = self.start((1,))["id"]
+        self.tick(False)
+        self.assertEqual(self.groups(other)[0]["in_report"], True)  # of this case only
+        self.shut(note="agreed")
+        self.no(409, "ayse", *way)
+
+    def test_upgrade(self):
+        self.add(1)
+        with store.db() as c:
+            c.execute("ALTER TABLE case_alerts DROP COLUMN in_report")
+        hxstore.init(), hxstore.init()
+        self.assertEqual(self.groups(self.iid)[0]["in_report"], True)
 
 
 class Access(Base):

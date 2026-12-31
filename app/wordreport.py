@@ -5,6 +5,7 @@
 - Times in the report are Turkish time; evidence is stored in UTC.
 - What was done and who was told, with the times, comes from the response log (responselog.py); a text can stand above it. Without
   entries these sections are written like the others.
+- Section 3.2 also has the HX alerts of the case (casealerts.py), except those that somebody took out of the report.
 - A version is kept as it was sent out: the file itself, with its SHA-256.
 
 The report is in Turkish. Roles: viewer reads and downloads versions; analyst writes; admin changes the template.
@@ -20,7 +21,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel
 
-from . import casefile, casetasks, combined, conclusions, custody, hxstore, report, responselog, store, wordfile
+from . import casealerts, casefile, casetasks, combined, conclusions, custody, hxstore, report, responselog, store, wordfile
 from .casefile import TRT, trt
 from .hxapi import need
 
@@ -39,7 +40,7 @@ GAP = re.compile("«[^»]*»")  # a gap that somebody has to fill in
 # {{ name }}: heading in the plain template, and its level. Written by people, except those in BUILT.
 SECTIONS = {
     "versions": ("Sürüm geçmişi", 2), "summary": ("1. Yönetici özeti", 1), "scope": ("2. Giriş ve kapsam", 1), "systems": ("3.1. İncelenen sistemler", 2),
-    "notifications": ("3.2. Müşteriye iletilen bildirimler", 2), "kill_chain": ("3.3. İnceleme detayları", 2), "iocs": ("3.4. Göstergeler (IOC)", 2),
+    "notifications": ("3.2. SOC alarmları ve bildirimler", 2), "kill_chain": ("3.3. İnceleme detayları", 2), "iocs": ("3.4. Göstergeler (IOC)", 2),
     "timeline": ("3.5. Kronoloji", 2), "evidence": ("3.6. Delil kayıtları", 2), "classification": ("4. Sınıflandırma", 1),
     "response_times": ("4.1. Müdahale süreleri", 2), "diamond": ("5. Diamond model", 1), "containment": ("6. Sınırlandırma", 1),
     "eradication": ("7. Yok etme", 1), "recovery": ("8. Kurtarma", 1), "root_causes": ("9.1. Kök nedenler", 2), "recommendations": ("9.2. Öneriler", 2)}
@@ -111,13 +112,16 @@ def gather(iid):
     for e in team["entries"]:
         for k in ("text", "who", "approver", "contact"):
             e[k] = fix(e[k])
+    alerts = casealerts.groups(iid)
+    for g in alerts:
+        g["title"], g["what"], g["users"] = fix(g["title"]), [fix(w) for w in g["what"]], [fix(u) for u in g["users"]]
     proof = [x for x in custody.listing(iid) if not x["struck"]]
     for x in proof:
         x["moves"] = [m for m in x["moves"] if not m["struck"]]
         for o, keys in ((x, ("name", "host", "tool", "who")), *((m, ("giver", "taker", "why")) for m in x["moves"])):
             for k in keys:
                 o[k] = fix(o[k])
-    return {"response": team, "custody": proof, "inv": store.get_investigation(iid), "record": casefile.public(store.get_investigation(iid)), "hosts": hosts, "marks": marks,
+    return {"response": team, "alerts": alerts, "custody": proof, "inv": store.get_investigation(iid), "record": casefile.public(store.get_investigation(iid)), "hosts": hosts, "marks": marks,
             "supported": [x for x in items if x["status"] == "supported"], "open": sum(x["status"] == "open" for x in items),
             "iocs": iocs, "tasks": casetasks.listing(iid),
             "not_ready": [c["host"] or c["zip_name"] for c in inv["cases"] if store.case_db(c["id"]) is None]}
@@ -214,6 +218,18 @@ def _evidence(d):
     return out + ([("bold", "Teslim kayıtları"), ("table", ["No", "Tarih / Saat (TRT)", "Teslim eden", "Teslim alan", "Amaç"], moves, [8, 20, 21, 21, 30])] if moves else [])
 
 
+def _alerts(d):
+    """The HX alerts of the case that are in the report: a box for each detection on a host."""
+    out = []
+    for i, g in enumerate((g for g in d["alerts"] if g["in_report"]), 1):
+        first, last = g["first_trt"] or "zaman bilgisi yok", g["last_trt"] or ""
+        lines = [("Kaynak", " ".join(x for x in ("Trellix HX", g["source"] and f"({g['source']})") if x)), ("Sistem", g["host"] + (f" ({g['ip']})" if g["ip"] else "")),
+                 ("Zaman (TRT)", first if g["n"] == 1 or last == first else f"{first} (ilk), {last} (son)"), ("Tekrar", str(g["n"]) if g["n"] > 1 else ""), ("Kullanıcı", ", ".join(g["users"])),
+                 *(("Ayrıntı" if not n else "", w[:600] + ("..." if len(w) > 600 else "")) for n, w in enumerate(g["what"]))]
+        out += [("bold", f"Alarm {i}: {flat(g['title']) or 'adsız'}"), ("code", "\n".join(f"{k:<12}: {flat(v)}" if k else f"{'':<12}  {flat(v)}" for k, v in lines if flat(v)))]
+    return out
+
+
 def phases(d):
     """{milestone: epoch} for the table of response times; empty while nobody set one or notified the customer."""
     r = d["response"]
@@ -243,6 +259,11 @@ def logged(d, k):
     return [("table", ["Tarih / Saat (TRT)", "İşlem", "Uygulayan", "Onaylayan"], [[e["at_trt"], e["text"], e["who"], e["approver"]] for e in rows], [18, 48, 17, 17])]
 
 
+def from_case(d, k):
+    """What Sungur puts under the text of a written section; [] when there is nothing."""
+    return logged(d, k) + (_alerts(d) if k == "notifications" else [])
+
+
 # ---------------- first texts for the written sections ----------------
 
 def _table_text(head, rows): return "\n".join("| " + " | ".join(flat(c).replace("|", "/") for c in r) + " |" for r in [head, *rows])
@@ -269,7 +290,7 @@ def drafts(d):
                    f"«Saldırgan nasıl girdi ve ne yaptı.»\n\n«Etki: veri sızdırıldığına dair kanıt var mı, yok mu.»\n\n"
                    f"Doğrulanan etkinlik aralığı: {first or '«başlangıç»'} – {last or '«bitiş»'} (TRT).",
         "scope": f"İncelenen sistemler: {hosts}.\nİncelenen veri: {kinds}.\n\n«Müşteri tarafındaki irtibat ve incelemenin sınırları.»",
-        "notifications": _table_text(["Zaman (TRT)", "Bildirim", "Kime / nasıl"], [["«tarih, saat»", "«alarm veya konu»", "«kişi, kanal»"]]),
+        "notifications": _table_text(["Zaman (TRT)", "Alarm", "Kaynak / sistem"], [["«tarih, saat»", "«alarm adı»", "«kaynak, sistem»"]]),
         "classification": _table_text(["Alan", "Değer"], [
             ["Olay sınıfı", r["classification"] or "«sınıf»"], ["Önem derecesi", f"{r['severity'] or '«P1-P4»'} «gerekçe»"], ["Playbook", books or "«yok»"],
             ["İlk erişim", how], ["Etkilenen sistemler", hosts], ["Veri etkisi", "«kanıt var / yok»"],
@@ -281,7 +302,7 @@ def drafts(d):
         "containment": _done(d, "containment"), "eradication": _done(d, "eradication"), "recovery": _done(d, "recovery"),
         "root_causes": "- «olaya imkân veren yapılandırma veya süreç eksikliği»",
         "recommendations": _table_text(["#", "Öneri", "Öncelik", "Sorumlu", "Hedef tarih"], [["1", "«öneri»", "«Yüksek / Orta / Düşük»", "«sorumlu»", "«tarih»"]])}
-    return {k: "" if logged(d, k) else v for k, v in out.items()}  # the log says it already
+    return {k: "" if from_case(d, k) else v for k, v in out.items()}  # the case says it already
 
 
 # ---------------- written text to blocks ----------------
@@ -380,7 +401,9 @@ def problems(d, said, names):
         text, table = (said.get(k) or {}).get("text") or "", logged(d, k)
         if table and re.search(r"^\s*\|", text, re.M):
             know.append(f"{SECTIONS[k][0]}: has a table in its text and the one from the response log. Check that nothing is said twice")
-        if not text and not table:
+        if k == "notifications" and (n := len([g for g in d["alerts"] if g["in_report"]])) and re.search(r"^\s*(\||```)", text, re.M):
+            know.append(f"{SECTIONS[k][0]}: has a table or a box in its text and {n} HX alert{'s' if n > 1 else ''} of the case. Check that nothing is said twice")
+        if not text and not from_case(d, k):
             stop.append(f"{SECTIONS[k][0]}: not written yet")
         elif n := len(GAP.findall(text)):
             stop.append(f"{SECTIONS[k][0]}: {n} «gap{'s' if n > 1 else ''}» to fill in")
@@ -415,7 +438,7 @@ def build(d, said, have, label, final, user):
         if k in make:
             blocks[k] = make[k](d)
         elif k != "versions":
-            blocks[k] = markup((said.get(k) or {}).get("text")) + logged(d, k) or [("text", "«Bu bölüm henüz yazılmadı.»")]
+            blocks[k] = markup((said.get(k) or {}).get("text")) + from_case(d, k) or [("text", "«Bu bölüm henüz yazılmadı.»")]
     blocks["versions"] = [("table", ["Sürüm", "Tarih", "Yazan", "Açıklama"], [
         [v["label"] + ("" if v["final"] else " (taslak)"), v["made_trt"][:10], v["author"], v["note"]] for v in have], [18, 17, 25, 40])]
     figure = 0
@@ -451,7 +474,7 @@ def page(iid: str):
     stop, know = problems(d, said, names)
     counts = {"systems": len(d["hosts"]), "kill_chain": len(d["supported"]), "iocs": len(d["iocs"]["iocs"]), "timeline": len(events(d)),
               "evidence": len(d["custody"]), "versions": len(versions(iid))}
-    return {"sections": [{"key": k, "title": h, "in_template": k in names, "built": k in BUILT, "count": counts.get(k), "draft": first.get(k), "logged": bool(logged(d, k)),
+    return {"sections": [{"key": k, "title": h, "in_template": k in names, "built": k in BUILT, "count": counts.get(k), "draft": first.get(k), "logged": bool(logged(d, k)), **({"alerts": casealerts.groups(iid)} if k == "notifications" else {}),
                           **({"text": "", "updated": None, "updated_by": None} | {x: said[k][x] for x in ("text", "updated", "updated_by")} if k in said
                              else {"text": "", "updated": None, "updated_by": None})} for k, (h, _) in SECTIONS.items()],
             "pictures": pictures(iid), "versions": versions(iid), "stop": stop, "know": know, "techniques": techniques(d),
