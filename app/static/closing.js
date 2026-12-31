@@ -11,12 +11,13 @@ const markOf = (ok) => h("span", { class: `cmark ${ok ? "ok" : "warn"}`, role: "
 async function closeCaseDialog(inv, done, kept) {
   const r = inv.record, base = `/api/investigations/${inv.id}`, needsName = ["P1", "P2"].includes(r.severity);
   let d = await api(`${base}/closing`);
-  const v = { outcome: "", approver: "", note: "", ...kept }, msg = h("div"), list = h("div"), count = h("span", { class: "muted", "aria-live": "polite" });
+  const v = { outcome: "", approver: "", note: "", alerts: true, ...kept }, msg = h("div"), list = h("div"), count = h("span", { class: "muted", "aria-live": "polite" });
   const outcome = h("select", { onchange: () => { v.outcome = outcome.value; draw(); } }, h("option", { value: "" }, "choose…"),
     Object.entries(OUTCOME_LABEL).map(([k, l]) => h("option", { value: k, selected: k === v.outcome }, l)));
   const approver = h("input", { type: "text", maxlength: 200, autocomplete: "off", placeholder: "Name", value: v.approver, style: "width:100%", oninput: () => { v.approver = approver.value; } });
   const note = h("textarea", { rows: 2, maxlength: 2000, oninput: () => { v.note = note.value; } });
   note.value = v.note;
+  const withAlerts = h("input", { type: "checkbox", checked: v.alerts, onchange: () => { v.alerts = withAlerts.checked; } }), alerts = h("div");
   const go = h("button", { class: "primary", onclick: async () => {
     go.disabled = true;
     try { await jsend(`${base}/close`, v); close(); done(); } catch (e) {
@@ -31,7 +32,7 @@ async function closeCaseDialog(inv, done, kept) {
     const open = points.filter((p) => !p.ok).length + crit.filter((x) => !x.done).length, books = [...new Set(crit.map((x) => x.playbook))];
     list.replaceChildren(h("h4", { class: "dsub" }, "Checked by Sungur"),
       ...points.map((p) => h("div", { class: "crow" }, markOf(p.ok), h("div", { class: "grow" }, p.text, p.more ? h("div", { class: "muted small" }, p.more) : null),
-        p.ok ? null : p.tab === "lessons" ? h("button", { class: "small", onclick: lessons }, "Write them down…") : h("a", { href: invUrl(inv.id, p.tab), onclick: () => close() }, "Open"))),
+        p.ok ? null : p.tab === "lessons" ? h("button", { class: "small", onclick: lessons }, "Write them down…") : h("a", { href: p.tab === "acquisitions" ? "#/hx/acquisitions" : invUrl(inv.id, p.tab), onclick: () => close() }, "Open"))),
       ...(crit.length ? [h("h4", { class: "dsub" }, "Confirmed by a person")] : []),
       ...books.flatMap((b) => [books.length > 1 ? h("div", { class: "muted small" }, b) : null, ...crit.filter((x) => x.playbook === b).map((x) => {
         const tick = h("input", { type: "checkbox", checked: x.done, onchange: async () => {
@@ -41,6 +42,9 @@ async function closeCaseDialog(inv, done, kept) {
         } });
         return h("label", { class: "crow" }, tick, h("div", { class: "grow" }, x.text, x.done ? h("div", { class: "muted small" }, `${x.by}, ${x.at_trt}`) : null));
       })].filter(Boolean)));
+    const as = d.close_as[v.outcome];
+    alerts.replaceChildren(!d.alerts || !v.outcome ? "" : as ? h("label", { class: "crow", style: "margin-top:12px" }, withAlerts, h("div", { class: "grow" }, `Close the ${d.alerts} open HX alert${d.alerts > 1 ? "s" : ""} of this case as “${as.replace("closed: ", "")}”`,
+      h("div", { class: "muted small" }, "In Sungur only, not on the HX controller."))) : h("p", { class: "muted small" }, `The ${d.alerts} open HX alert${d.alerts > 1 ? "s" : ""} of this case stay as they are: this outcome does not say what they were.`));
     count.textContent = open ? `${open} open point${open > 1 ? "s" : ""}: the closing note has to say why` : "Nothing is open";
     note.placeholder = open ? "Why the case is closed with open points" : v.outcome === "false_positive" ? "Why it is a false positive (optional)" : "Optional";
     go.textContent = open ? "Close with open points" : "Close case";
@@ -49,7 +53,7 @@ async function closeCaseDialog(inv, done, kept) {
     h("p", { class: "muted" }, "A closed case is read only: evidence, marks, IOCs, conclusions and notes stay as they are. Only an admin opens it again."),
     h("div", { class: "form2" }, h("label", {}, "Outcome"), h("div", {}, outcome), h("label", {}, needsName ? "Approved by" : "Approved by (optional)"),
       h("div", {}, approver, needsName ? h("div", { class: "muted small" }, `A ${r.severity} case is closed with an approval. Sungur keeps the name; it does not ask that person.`) : null)),
-    list, h("div", { class: "form2" }, h("label", {}, "Closing note"), note), msg,
+    list, alerts, h("div", { class: "form2" }, h("label", {}, "Closing note"), note), msg,
     h("div", { class: "frow", style: "margin-top:14px" }, count, h("div", { class: "spacer" }), h("button", { onclick: () => close() }, "Cancel"), go));
   draw();
 }

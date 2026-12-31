@@ -316,6 +316,12 @@ one too, and **Edit** on its Overview tab fills in the record later.
   Investigations that were already closed before this version are locked as well.
 - Only an admin deletes a case. An analyst can delete a collection; the case stays, unless it never had more than that one file.
 - **Related cases** are linked by number, with a reason.
+- **From HX alerts:** **Open case...** in an alert's drawer opens a case from the alert or its whole group, or adds them to an open case of the same
+  customer. Name, customer and *Detected* (the time HX reported the first alert) are filled in. New alerts become "investigating" and are assigned to you.
+  If you tick the box, the host is asked for a triage package, which goes into the case once it is downloaded.
+  The Overview tab lists the alerts, and the case keeps its own copy of what they said. The alert list shows the case number, also on later repeats of the
+  same detection ("repeats of ..."); those are not added by themselves. The closing dialog offers to close the alerts too: resolved as true positive,
+  false positive as false positive, other outcomes leave them. All of this is SOC status in Sungur; nothing changes on the HX controller except the collection.
 
 ### Playbooks and tasks
 
@@ -800,6 +806,7 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/`, tick it and click **Imp
 | `app/responselog.py`, `app/static/responselog.js` | What the team did in a case: log, milestones, time limits |
 | `app/custody.py`, `app/static/custody.js` | Chain of custody: evidence register and handovers |
 | `app/closing.py`, `app/static/closing.js` | Closing a case: open points, closing criteria, lessons learned |
+| `app/casealerts.py`, `app/static/casealerts.js` | HX alerts of a case: open a case from alerts, add them to one, close them with it |
 | `app/wordreport.py`, `app/wordfile.py` | Incident report in Word: sections, versions, pictures; filling and checking a template |
 | `app/evidence.py`, `app/evidence.yaml` | Evidence strength of a conclusion, and what a collection can answer |
 | `app/artifact_notes.yaml` | What each artifact proves and does not prove |
@@ -817,7 +824,7 @@ Large ZIPs: `scp file.zip user@host:sungur/data/inbox/`, tick it and click **Imp
 
 ## Development
 
-Tests: `python -m unittest tests.test_ti tests.test_tihash tests.test_security tests.test_tls tests.test_users tests.test_mfa tests.test_evidence tests.test_iris tests.test_conclusions tests.test_evidence_weight tests.test_report tests.test_wordreport tests.test_responselog tests.test_custody tests.test_closing tests.test_linux tests.test_windows tests.test_usb_logs tests.test_hives tests.test_alert_groups tests.test_rule_approval tests.test_soarapi` (needs `requirements.txt`) and `node --test tests/toolbox.test.js`.
+Tests: `python -m unittest tests.test_ti tests.test_tihash tests.test_security tests.test_tls tests.test_users tests.test_mfa tests.test_evidence tests.test_iris tests.test_conclusions tests.test_evidence_weight tests.test_report tests.test_wordreport tests.test_responselog tests.test_custody tests.test_closing tests.test_casealerts tests.test_linux tests.test_windows tests.test_usb_logs tests.test_hives tests.test_alert_groups tests.test_rule_approval tests.test_soarapi` (needs `requirements.txt`) and `node --test tests/toolbox.test.js`.
 CI runs both, plus `ruff check --select F`, on every pull request; the Security workflow adds Trivy and pip-audit.
 The Image scan workflow builds the Docker image and runs Trivy on it weekly and when the Dockerfile or `requirements.txt` changes.
 

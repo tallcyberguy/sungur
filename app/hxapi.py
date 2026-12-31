@@ -259,13 +259,16 @@ def _days(days):
 def alerts(tenant: str = "", status: str = "", source: str = "", q: str = "", days: str = "",
            offset: int = 0, limit: int = 100, group: bool = False):
     """group: repeats of one detection on one host as one row; total then counts groups, and alerts the alerts."""
+    from . import casealerts
     f = dict(tenant_id=tenant or None, status=status or None, source=source or None, q=q or None, days=_days(days),
              offset=max(0, offset), limit=max(1, min(500, limit)))
     if group:
         res = hxstore.list_alert_groups(**f)
+        casealerts.mark(res["rows"])
         groups_ti(res["rows"])
     else:
         res = hxstore.list_alerts(**f)
+        casealerts.mark(res["rows"])
         alerts_ti(res["rows"])
     res["statuses"] = hxstore.ALERT_STATUSES
     res["sources"] = hxstore.alert_sources()
@@ -279,7 +282,8 @@ def alert(tid: str, aid: int):
         raise HTTPException(404, "alert not found")
     a["host"] = hxstore.get_host(tid, a["agent_id"]) if a.get("agent_id") else None
     a["tenant_name"] = (hxstore.get_tenant(tid) or {}).get("name")
-    return a
+    from . import casealerts
+    return casealerts.mark([a])[0]
 
 
 # what an alert is about, per event type: the first value present tells the alerts of a group apart
@@ -627,7 +631,7 @@ def _case_fits(inv, tid):
 
 @router.get("/containment/cases")
 def containment_cases(tenant_id: str, agent_id: str, request: Request):
-    """Open cases a containment can belong to. likely: the one of the last request for this host, else the only one with its evidence."""
+    """Open cases a containment can belong to. likely: the one of the last request for this host, else the only one with its evidence or alerts."""
     need(request, "analyst")
     check_agent(agent_id)
     out = [i for i in store.list_investigations() if i["status"] != "closed" and _case_fits(i, tenant_id)]
@@ -635,8 +639,8 @@ def containment_cases(tenant_id: str, agent_id: str, request: Request):
     with store.db() as c:
         last = c.execute("SELECT investigation FROM hx_contain WHERE tenant_id=? AND agent_id=? AND investigation IS NOT NULL ORDER BY requested_at DESC LIMIT 1",
                          (tenant_id, agent_id)).fetchone()
-        seen = {r[0] for r in c.execute("SELECT DISTINCT k.investigation FROM hx_jobs j JOIN cases k ON k.id = j.case_id WHERE j.tenant_id=? AND j.agent_id=?",
-                                        (tenant_id, agent_id))} & ids
+        seen = {r[0] for r in c.execute("SELECT k.investigation FROM hx_jobs j JOIN cases k ON k.id = j.case_id WHERE j.tenant_id=? AND j.agent_id=? UNION "
+                                        "SELECT investigation FROM case_alerts WHERE tenant_id=? AND agent_id=?", (tenant_id, agent_id, tenant_id, agent_id))} & ids
     likely = last[0] if last and last[0] in ids else next(iter(seen)) if len(seen) == 1 else None
     return {"cases": [{k: i[k] for k in ("id", "name", "number")} for i in out], "likely": likely}
 

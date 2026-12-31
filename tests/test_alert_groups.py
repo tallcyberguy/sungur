@@ -28,6 +28,7 @@ def alert(i, agent="agent1", title="RULE A", cmd="powershell -enc AAAA", at=None
 
 class Groups(unittest.TestCase):
     def setUp(self):
+        store.init()  # the alert list names the cases of an alert
         hxapi._IND.clear()
         with store.db() as c:
             for t in ("hx_alerts", "hx_hosts", "hx_tenants", "audit"):

@@ -642,7 +642,7 @@ def is_bare(inv) -> bool:
     made by dropping a file, and the file is gone."""
     with db() as c:
         have = {r["name"] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        for table, where in (("case_tasks", ""), ("response_log", ""), ("response_times", ""), ("lessons", ""), ("custody_items", " AND updated_by IS NOT NULL")):
+        for table, where in (("case_tasks", ""), ("response_log", ""), ("response_times", ""), ("lessons", ""), ("case_alerts", ""), ("custody_items", " AND updated_by IS NOT NULL")):
             if table in have and c.execute(f"SELECT 1 FROM {table} WHERE investigation=?{where}", (inv["id"],)).fetchone():
                 return False
     return not investigation_case_count(inv["id"]) and not (inv["notes"] or "").strip() and not inv["restricted"] \
