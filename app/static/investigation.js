@@ -62,7 +62,7 @@ function invOverview(inv) {
             h("td", { class: "muted small ellip", style: "max-width:200px" }, c.notes || ""));
         })))));
   }
-  main(h("div", { class: "page" }, caseCardOf(inv), box, h("div", { class: "card", style: "margin-top:12px" }, h("h3", {}, "Notes"), notes)));
+  main(h("div", { class: "page" }, caseCardOf(inv), caseAlertsCard(inv), box, h("div", { class: "card", style: "margin-top:12px" }, h("h3", {}, "Notes"), notes)));
   draw();
   if (invBusy(inv)) setPoll(async () => {
     const n = await api(`/api/investigations/${inv.id}`);
